@@ -1241,10 +1241,14 @@ GIT_CONFIG_VALUE_2" — which is what failed the coverage gate on
 variables also leaked, since nothing unset them.
 
 Write the identity into a temporary file and point `GIT_CONFIG_GLOBAL`
-at it, as `git_identity` does. One variable cannot tear: the worst a
-race does is point a test at another test's file, which says the same
-thing. Keep the returned handle alive for the test, or the file is gone
-before git reads it.
+at it, as `git_identity` does. One variable cannot tear.
+
+Make that file once per test binary and keep it until the binary exits
+(`git_identity` holds it in a `static OnceLock`), and set the variable
+once. With a file per test, the variable named whichever test set it
+last, and that file was deleted when its test ended, so another test's
+`git commit` read a missing global config and, on a CI runner with no
+other identity, exited with 128 (issue #341).
 
 The same applies to anything else a test has to tell a child process:
 prefer one variable over several that only make sense together, and

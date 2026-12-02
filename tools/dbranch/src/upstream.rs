@@ -977,7 +977,7 @@ mod tests {
         // clone, and clone() spawns git itself, so it has to come from
         // the environment.
         let ui = ui();
-        let _identity = git_identity();
+        git_identity();
         clone(&ui, &opts).unwrap();
         assert_eq!(git::current_branch(&dir).unwrap(), "debian/latest");
         assert_eq!(git::remotes(&dir), ["upstream"]);
@@ -1055,7 +1055,8 @@ mod tests {
     }
 
     /// An identity for the commits a clone makes, in one file that
-    /// `GIT_CONFIG_GLOBAL` points at.
+    /// `GIT_CONFIG_GLOBAL` points at, shared by every test in this
+    /// binary and kept until it exits.
     ///
     /// The count form — `GIT_CONFIG_COUNT` with a key and value per
     /// setting — needs seven variables set together, and this binary is
@@ -1063,24 +1064,40 @@ mod tests {
     /// value sees three settings and two values, and dies with "missing
     /// config value GIT_CONFIG_VALUE_2". That failed the coverage gate
     /// on 2026-10-01 and passed on the re-run (issue #29). One variable
-    /// cannot tear: the worst a race does now is point a test at
-    /// another test's file, which says the same thing.
+    /// cannot tear.
     ///
-    /// The returned handle keeps the file alive for the test's life.
-    fn git_identity() -> tempfile::NamedTempFile {
-        use std::io::Write as _;
-        let mut config = tempfile::NamedTempFile::new().expect("a temp git config");
-        write!(
-            config,
-            "[user]\n\tname = T\n\temail = t@x\n[commit]\n\tgpgsign = false\n"
-        )
-        .expect("writing the identity");
-        // SAFETY: one variable, written with a path that is valid for
-        // as long as the returned handle lives.
-        unsafe {
-            std::env::set_var("GIT_CONFIG_GLOBAL", config.path());
-        }
-        config
+    /// The file is made once and never dropped. With a file per test,
+    /// the variable named whichever test set it last, and that file was
+    /// deleted when its test ended: another test's `git commit` then
+    /// read a missing global config and, on a CI runner with no other
+    /// identity, exited with 128 (issue #341).
+    fn git_identity() -> &'static std::path::Path {
+        static IDENTITY: std::sync::OnceLock<tempfile::NamedTempFile> = std::sync::OnceLock::new();
+        IDENTITY
+            .get_or_init(|| {
+                use std::io::Write as _;
+                let mut config = tempfile::NamedTempFile::new().expect("a temp git config");
+                write!(
+                    config,
+                    "[user]\n\tname = T\n\temail = t@x\n[commit]\n\tgpgsign = false\n"
+                )
+                .expect("writing the identity");
+                // SAFETY: one variable, set once, to a file that lives
+                // until the process exits.
+                unsafe {
+                    std::env::set_var("GIT_CONFIG_GLOBAL", config.path());
+                }
+                config
+            })
+            .path()
+    }
+
+    #[test]
+    fn the_git_identity_is_one_file_that_outlives_its_callers() {
+        let first = git_identity().to_path_buf();
+        assert_eq!(git_identity(), first);
+        assert!(first.exists());
+        assert_eq!(std::env::var_os("GIT_CONFIG_GLOBAL"), Some(first.into()));
     }
 
     /// What dpkg-source needs, reported in the order listed so the
@@ -1107,7 +1124,7 @@ mod tests {
         add_upstream_packaging(up.path());
         let theirs = git::rev_parse(up.path(), "debian/latest").unwrap();
         let work = tempfile::tempdir().unwrap();
-        let _identity = git_identity();
+        git_identity();
         let opts = |dir: &str, packaging: Option<bool>| CloneOptions {
             url: up.path().to_string_lossy().into_owned(),
             dir: Some(work.path().join(dir)),
