@@ -34,6 +34,7 @@ buildds = "buildds"
 cna = "cna"                  # CVE Numbering Authority
 CNA = "CNA"
 debbugs = "debbugs"          # Debian's bug tracker
+fpr = "fpr"                  # gpg --with-colons fingerprint record (contrib/debusine-add-repo)
 hpe = "hpe"                  # an NVD vendor name
 IST = "IST"                  # a time-zone abbreviation
 MENA = "MENA"                # Middle East and North Africa

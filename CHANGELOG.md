@@ -16,6 +16,24 @@ credentials and the NVD key are still saved together at the end of
 the run, so a failed JIRA check still loses what was typed for JIRA
 (Fixes #333).
 
+### A script enables a Debusine repository as an apt source
+
+Installing `dbranch`'s builds from its Debusine repository meant copying
+an apt source, signing key and all, from the README or the workspace
+page onto every machine, and the `debusine` client has no command for
+it (as of 0.16.2). `contrib/debusine-add-repo/debusine_add_repo.py
+<workspace>` does it the way `add-apt-repository` does for a PPA: it
+reads the source Debusine publishes for the workspace's suite, prints
+the signing key's fingerprint (and with `--fingerprint`, refuses any
+other key), installs the source with an apt pin at priority 100 (as
+backports have), and runs `apt-get update`. It prints
+each command before running it, `--dry-run` only prints them, and
+`--remove` undoes it. It is a standalone Python script with no
+dependencies beyond the standard library, so it runs without the
+`debusine` client, and could later move to that client (Resolves
+#340).
+
+
 ### sandogasa-report names a note after when the work was done
 
 A note written after the work it records was named after the time it

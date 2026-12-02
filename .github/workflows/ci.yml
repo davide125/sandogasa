@@ -45,6 +45,7 @@ jobs:
       - run: make check-guidelines-test
       - run: make check-names-test
       - run: make contributors-test
+      - run: make contrib-test
       - run: make check-release-assets-test
 
   packaging:

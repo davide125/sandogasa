@@ -135,6 +135,10 @@ contributors: ## List who contributed since the last tag, for the tag message (n
 contributors-test: ## Test the contributors script
 	python3 -B -m unittest discover -s scripts/contributors
 
+.PHONY: contrib-test
+contrib-test: ## Test the contrib scripts
+	python3 -B -m unittest discover -s contrib/debusine-add-repo
+
 .PHONY: check-deprecated
 check-deprecated: ## Fail on deprecated API use, with all features on
 	./scripts/check-deprecated.sh
@@ -189,6 +193,7 @@ check: ## Everything a pull request should pass
 	$(MAKE) check-guidelines-test
 	$(MAKE) check-names-test
 	$(MAKE) contributors-test
+	$(MAKE) contrib-test
 	$(MAKE) check-release-assets-test
 	$(MAKE) packaging-test
 

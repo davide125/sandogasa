@@ -71,9 +71,26 @@ Fedora's `%check` can do. They are unofficial: nobody has reviewed or
 sponsored them, and the suite exists so the packaging can be exercised
 before it is offered to the archive.
 
-Write this to `/etc/apt/sources.list.d/dbranch.sources`. The archive's
-signing key is carried inline, so there is no keyring file to place and
-no key to fetch separately:
+The `debusine-add-repo` script in this repository's `contrib/` sets
+the repository up as an apt source, with a pin that keeps the suite
+from replacing the archive's packages, and needs only Python 3:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/michel-slm/sandogasa/main/contrib/debusine-add-repo/debusine_add_repo.py
+python3 debusine_add_repo.py r-michelin-dbranch \
+    --fingerprint F1AFC67A186B22C317920C6C2967DDAFD33F1FF3
+sudo apt install dbranch
+```
+
+`--fingerprint` is the archive's signing key, given below as well: the
+script refuses any other key. It prints each command before running
+it; `--dry-run` shows them without running anything. See its
+[README](../../contrib/debusine-add-repo/README.md).
+
+To do it by hand instead, write this to
+`/etc/apt/sources.list.d/dbranch.sources`. The archive's signing key is
+carried inline, so there is no keyring file to place and no key to
+fetch separately:
 
 ```
 Types: deb
