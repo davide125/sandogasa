@@ -83,6 +83,31 @@ it is named after, such as `centos-release-ceph-reef`), and `None` for
 any other package. `stream_major` reads the CentOS Stream
 release a branch starts from (10 for `c10s` or `c10s-proposed-RHEL-1`).
 
+## Whose build a package is
+
+CentOS Stream's packages, EPEL's and each SIG's are built for the same
+releases and installed side by side. `origin::origin` tells whose a
+build is from its release and its Vendor tag, as an `Origin`: `Stream`
+(CentOS Stream's or RHEL's), `Epel`, `Sig` with the SIG's name,
+`Fedora`, or `Unknown`.
+
+| Whose | Vendor | Release ends |
+|---|---|---|
+| CentOS Stream | `CentOS` | `.el10` |
+| EPEL | `Fedora Project` | `.el10_0`, `.el9` |
+| Hyperscale SIG | `CentOS Hyperscale SIG` | `.hs.el10`, `.hs+fb.el9` |
+| Proposed Updates SIG | `CentOS Proposed Updates SIG` | `~proposed.el10` |
+| Kmods, Storage, NFV SIGs | `CentOS Kmods SIG`, … | `.el10s` |
+| Automotive SIG | `CentOS Autosd SIG` | `.el10iv` |
+
+The Vendor decides when it names a SIG or is `Fedora Project`.
+Otherwise the release does: `.el10s` gives a `Sig` with no name, and a
+plain `.el10` gives `Unknown`, since CentOS Stream's releases and EPEL's
+end the same; a caller looks such a package up in the repositories.
+`Origin::docs` gives where the project is documented (`sig_docs` for a
+SIG's page under `SIGS_DOCS`, `EPEL_DOCS`), and `Origin::whose` its name
+for a sentence.
+
 ## Remotes
 
 `remotes::Remotes::parse` reads `git remote -v` and knows each remote by

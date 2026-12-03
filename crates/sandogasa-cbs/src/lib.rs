@@ -28,6 +28,7 @@ pub mod issue_table;
 pub mod login;
 pub mod lookaside;
 pub mod notify;
+pub mod origin;
 pub mod packages;
 pub mod remotes;
 pub mod review;

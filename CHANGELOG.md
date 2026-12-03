@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### sandogasa-cbs tells whose build an EL package is
+
+CentOS Stream's packages, EPEL's and each CentOS SIG's are built for
+the same releases and installed side by side, and a change to each goes
+somewhere else. `origin::origin` tells them apart from a build's
+release and its Vendor tag, as an `Origin`: `Stream` (CentOS Stream's
+or RHEL's), `Epel`, `Sig` with the SIG's name, `Fedora`, or `Unknown`.
+The Vendor decides when it names a SIG (`CentOS Hyperscale SIG`) or is
+`Fedora Project`; otherwise the release does, as far as it goes:
+`.hs.el10` and `~proposed.el10` name their SIG, `.el10s` says only that
+a SIG built it, and a plain `.el10` is `Unknown`, since CentOS Stream
+and EPEL both end their releases so. `Origin::docs` gives where the
+project is documented: the SIG's page under <https://sigs.centos.org/>,
+or EPEL's documentation.
+
 ### sandogasa-cbs finds a package's source-git project
 
 Some CentOS Stream packages are maintained in source-git: a project
