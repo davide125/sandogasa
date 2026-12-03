@@ -78,11 +78,46 @@ pub fn parse_with_defaults_and<T: Parser>(
 ) -> T {
     let argv: Vec<OsString> = std::env::args_os().collect();
     let cmd = augment_command(T::command());
+    let matches = match resolve(&cmd, argv, || load_defaults(tool), extra) {
+        Ok(m) => m,
+        Err(Stop::Clap(e)) => e.exit(),
+        Err(Stop::Defaults { sources, msg }) => fail(&sources, &msg),
+        Err(Stop::Config(e)) => {
+            eprintln!("error: {e}");
+            std::process::exit(2);
+        }
+    };
+    match T::from_arg_matches(&matches) {
+        Ok(t) => t,
+        Err(e) => e.exit(),
+    }
+}
 
+/// Why [`resolve`] gives no matches: what the caller reports before
+/// exiting.
+#[derive(Debug)]
+enum Stop {
+    /// clap's own word: help, a version, or a command line it refuses.
+    Clap(clap::Error),
+    /// The defaults could not be applied, from `sources`.
+    Defaults { sources: String, msg: String },
+    /// The config file could not be read.
+    Config(String),
+}
+
+/// The matches for `argv` with the defaults applied: the config's
+/// (`load`, read only when `--no-defaults` is not given) overlaid by
+/// `extra`'s, for flags the command line leaves out.
+fn resolve(
+    cmd: &Command,
+    argv: Vec<OsString>,
+    load: impl FnOnce() -> Result<Option<DefaultsTable>, String>,
+    extra: impl FnOnce(&ArgMatches) -> Result<Option<DefaultsTable>, String>,
+) -> Result<ArgMatches, Stop> {
     // A required flag may be one the defaults supply, so a strict
     // parse that fails on a missing argument is not the last word:
     // plan the injections on a lenient parse and try again with them.
-    // Help and version exit here as they always did.
+    // Help and version stop here as they always did.
     let (matches, strict_error) = match cmd.clone().try_get_matches_from(&argv) {
         Ok(m) => (m, None),
         Err(e)
@@ -91,71 +126,59 @@ pub fn parse_with_defaults_and<T: Parser>(
                 clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
             ) =>
         {
-            e.exit()
+            return Err(Stop::Clap(e));
         }
         Err(e) => match cmd.clone().ignore_errors(true).try_get_matches_from(&argv) {
             Ok(m) => (m, Some(e)),
-            Err(_) => e.exit(),
+            Err(_) => return Err(Stop::Clap(e)),
         },
     };
-
-    let final_matches = if matches.get_flag(NO_DEFAULTS) {
-        match strict_error {
-            Some(e) => e.exit(),
-            None => matches,
-        }
-    } else {
-        let combined = load_defaults(tool).and_then(|config| match extra(&matches)? {
-            None => Ok(config),
-            Some((over, over_sources)) => Ok(Some(match config {
-                None => (over, over_sources),
-                Some((mut base, sources)) => {
-                    merge_over(&mut base, over);
-                    (base, format!("{sources}, {over_sources}"))
-                }
-            })),
-        });
-        match combined {
-            Ok(None) => match strict_error {
-                Some(e) => e.exit(),
-                None => matches,
-            },
-            Ok(Some((table, sources))) => {
-                let extra = match plan_injections(&cmd, &matches, &table) {
-                    Ok(extra) => extra,
-                    Err(e) => fail(&sources, &e),
-                };
-                if extra.is_empty() {
-                    match strict_error {
-                        Some(e) => e.exit(),
-                        None => matches,
-                    }
-                } else {
-                    let mut full = argv;
-                    full.extend(extra);
-                    match cmd.try_get_matches_from(full) {
-                        Ok(m) => m,
-                        // The command line was already wrong on its own:
-                        // its own complaint is the useful one. Only a
-                        // parse that passed without the defaults and
-                        // fails with them is the defaults' fault.
-                        Err(e) => match strict_error {
-                            Some(orig) => orig.exit(),
-                            None => fail(&sources, &e.to_string()),
-                        },
-                    }
-                }
-            }
-            Err(e) => {
-                eprintln!("error: {e}");
-                std::process::exit(2);
-            }
-        }
+    // The matches as they are, unless the command line alone failed.
+    let as_given = |matches: ArgMatches, strict_error: Option<clap::Error>| match strict_error {
+        Some(e) => Err(Stop::Clap(e)),
+        None => Ok(matches),
     };
 
-    match T::from_arg_matches(&final_matches) {
-        Ok(t) => t,
-        Err(e) => e.exit(),
+    if matches.get_flag(NO_DEFAULTS) {
+        return as_given(matches, strict_error);
+    }
+    let combined = load().and_then(|config| match extra(&matches)? {
+        None => Ok(config),
+        Some((over, over_sources)) => Ok(Some(match config {
+            None => (over, over_sources),
+            Some((mut base, sources)) => {
+                merge_over(&mut base, over);
+                (base, format!("{sources}, {over_sources}"))
+            }
+        })),
+    });
+    let (table, sources) = match combined {
+        Ok(None) => return as_given(matches, strict_error),
+        Ok(Some(found)) => found,
+        Err(e) => return Err(Stop::Config(e)),
+    };
+    let injected = plan_injections(cmd, &matches, &table).map_err(|msg| Stop::Defaults {
+        sources: sources.clone(),
+        msg,
+    })?;
+    if injected.is_empty() {
+        return as_given(matches, strict_error);
+    }
+    let mut full = argv;
+    full.extend(injected);
+    match cmd.clone().try_get_matches_from(full) {
+        Ok(m) => Ok(m),
+        // The command line was already wrong on its own: its own
+        // complaint is the useful one. Only a parse that passed
+        // without the defaults and fails with them is the defaults'
+        // fault.
+        Err(e) => match strict_error {
+            Some(orig) => Err(Stop::Clap(orig)),
+            None => Err(Stop::Defaults {
+                sources,
+                msg: e.to_string(),
+            }),
+        },
     }
 }
 
@@ -230,10 +253,9 @@ fn merge_over(base: &mut toml::Table, over: toml::Table) {
         }
     }
 }
-fn load_defaults(tool: &str) -> Result<Option<DefaultsTable>, String> {
-    let Some(cfg) = sandogasa_config::ConfigFile::try_for_tool(tool) else {
-        return Ok(None);
-    };
+/// The `[defaults]` table of `cfg`'s layers, as [`load_defaults`]
+/// reads it.
+fn defaults_in(cfg: &sandogasa_config::ConfigFile) -> Result<Option<DefaultsTable>, String> {
     let sources = cfg.describe_sources();
     let Some(table) = cfg.read_merged()? else {
         return Ok(None);
@@ -242,6 +264,13 @@ fn load_defaults(tool: &str) -> Result<Option<DefaultsTable>, String> {
         None => Ok(None),
         Some(toml::Value::Table(t)) => Ok(Some((t.clone(), sources))),
         Some(_) => Err(format!("{sources}: [defaults] must be a table")),
+    }
+}
+
+fn load_defaults(tool: &str) -> Result<Option<DefaultsTable>, String> {
+    match sandogasa_config::ConfigFile::try_for_tool(tool) {
+        Some(cfg) => defaults_in(&cfg),
+        None => Ok(None),
     }
 }
 
@@ -641,6 +670,141 @@ mod tests {
     fn no_defaults_flag_cannot_be_defaulted() {
         let err = plan(&["demo", "update"], "no-defaults = true").unwrap_err();
         assert!(err.contains("cannot be a default"), "{err}");
+    }
+
+    /// `resolve` over the demo command, with `config` as the config
+    /// file's `[defaults]` and `over` as the tool's extra ones.
+    fn resolved(
+        argv: &[&str],
+        config: Option<&str>,
+        over: Option<&str>,
+    ) -> Result<ArgMatches, Stop> {
+        let table = |t: &str, from: &str| (t.parse::<toml::Table>().unwrap(), from.to_string());
+        resolve(
+            &augment_command(DemoCli::command()),
+            argv.iter().map(OsString::from).collect(),
+            || Ok(config.map(|t| table(t, "config.toml"))),
+            |_| Ok(over.map(|t| table(t, "workspace.toml"))),
+        )
+    }
+
+    fn update(m: &ArgMatches) -> (bool, u32) {
+        let sub = m.subcommand_matches("update").unwrap();
+        (
+            sub.get_flag("explain"),
+            *sub.get_one::<u32>("retries").unwrap(),
+        )
+    }
+
+    #[test]
+    fn resolve_applies_the_config_and_then_the_extra_defaults() {
+        let m = resolved(&["demo", "update"], None, None).unwrap();
+        assert_eq!(update(&m), (false, 3));
+        let m = resolved(&["demo", "update"], Some("[update]\nexplain = true"), None).unwrap();
+        assert_eq!(update(&m), (true, 3));
+        // The extra table wins over the config file's, key by key.
+        let m = resolved(
+            &["demo", "update"],
+            Some("[update]\nexplain = true\nretries = 5"),
+            Some("[update]\nretries = 7"),
+        )
+        .unwrap();
+        assert_eq!(update(&m), (true, 7));
+        let m = resolved(&["demo", "update"], None, Some("[update]\nretries = 7")).unwrap();
+        assert_eq!(update(&m), (false, 7));
+        // A table that asks for nothing leaves the matches as they were.
+        let m = resolved(&["demo", "update"], Some("[show]"), None).unwrap();
+        assert_eq!(update(&m), (false, 3));
+    }
+
+    #[test]
+    fn no_defaults_skips_every_table_unread() {
+        let m = resolve(
+            &augment_command(DemoCli::command()),
+            ["demo", "update", "--no-defaults"]
+                .map(OsString::from)
+                .to_vec(),
+            || panic!("the config was read"),
+            |_| panic!("the extra defaults were read"),
+        )
+        .unwrap();
+        assert_eq!(update(&m), (false, 3));
+    }
+
+    #[test]
+    fn help_version_and_a_bad_command_line_stop_with_claps_error() {
+        for (argv, kind) in [
+            (&["demo", "--help"][..], clap::error::ErrorKind::DisplayHelp),
+            (
+                &["demo", "update", "--retries", "x"][..],
+                clap::error::ErrorKind::ValueValidation,
+            ),
+            (
+                &["demo", "update", "--bogus"][..],
+                clap::error::ErrorKind::UnknownArgument,
+            ),
+        ] {
+            for config in [None, Some("[update]\nexplain = true"), Some("[show]")] {
+                match resolved(argv, config, None) {
+                    Err(Stop::Clap(e)) => assert_eq!(e.kind(), kind, "{argv:?} {config:?}"),
+                    other => panic!("{argv:?} {config:?}: {other:?}"),
+                }
+            }
+        }
+        match resolved(&["demo", "update", "--no-defaults", "--bogus"], None, None) {
+            Err(Stop::Clap(e)) => assert_eq!(e.kind(), clap::error::ErrorKind::UnknownArgument),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn defaults_that_cannot_apply_name_where_they_came_from() {
+        match resolved(&["demo", "update"], Some("typo = true"), None) {
+            Err(Stop::Defaults { sources, msg }) => {
+                assert_eq!(sources, "config.toml");
+                assert!(msg.contains("typo"), "{msg}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Accepted by the plan, refused by clap: a value it cannot parse.
+        match resolved(
+            &["demo", "update"],
+            Some("[update]\nretries = \"many\""),
+            Some("[show]"),
+        ) {
+            Err(Stop::Defaults { sources, msg }) => {
+                assert_eq!(sources, "config.toml, workspace.toml");
+                assert!(msg.contains("many"), "{msg}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let failed = resolve(
+            &augment_command(DemoCli::command()),
+            ["demo", "update"].map(OsString::from).to_vec(),
+            || Err("config.toml: not TOML".to_string()),
+            |_| Ok(None),
+        );
+        assert!(matches!(failed, Err(Stop::Config(e)) if e == "config.toml: not TOML"));
+    }
+
+    #[test]
+    fn the_defaults_table_is_read_from_the_config_layers() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("config.toml");
+        let cfg = sandogasa_config::ConfigFile::from_path(user.clone())
+            .with_system_path(dir.path().join("etc.toml"));
+        assert_eq!(defaults_in(&cfg).unwrap(), None);
+        std::fs::write(&user, "[other]\nx = 1\n").unwrap();
+        assert_eq!(defaults_in(&cfg).unwrap(), None);
+        std::fs::write(dir.path().join("etc.toml"), "[defaults]\nexplain = true\n").unwrap();
+        let (table, sources) = defaults_in(&cfg).unwrap().unwrap();
+        assert_eq!(table.get("explain"), Some(&toml::Value::Boolean(true)));
+        assert!(sources.contains("etc.toml"), "{sources}");
+        std::fs::write(&user, "defaults = 1\n").unwrap();
+        let err = defaults_in(&cfg).unwrap_err();
+        assert!(err.contains("[defaults] must be a table"), "{err}");
+        std::fs::write(&user, "not toml [\n").unwrap();
+        assert!(defaults_in(&cfg).is_err());
     }
 
     #[test]

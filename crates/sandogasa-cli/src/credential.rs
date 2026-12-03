@@ -83,14 +83,13 @@ fn note(verdict: &KeyVerdict) -> &str {
     }
 }
 
-/// Offer to replace a refused credential. `None` keeps what is there.
-///
-/// Declining is the point of the offer rather than an afterthought: a
-/// value edited by hand to watch the check fail must not be replaced
-/// by something that assumes a typo, and an empty answer keeps what
-/// is there instead of aborting the command.
-fn ask_replacement(label: &str, noun: &str) -> Option<String> {
-    match crate::confirm(&format!("enter a new {label} {noun}?"), true) {
+/// [`ask_replacement`], asking yes or no through `confirm`.
+fn ask_replacement_with(
+    label: &str,
+    noun: &str,
+    confirm: &dyn Fn(&str, bool) -> std::io::Result<bool>,
+) -> Option<String> {
+    match confirm(&format!("enter a new {label} {noun}?"), true) {
         Ok(true) => {}
         _ => {
             eprintln!("warning: keeping the {label} {noun} as it is; it will not work.");
@@ -108,13 +107,23 @@ fn ask_replacement(label: &str, noun: &str) -> Option<String> {
     }
 }
 
+/// Offer to replace a refused credential. `None` keeps what is there.
+///
+/// Declining is the point of the offer rather than an afterthought: a
+/// value edited by hand to watch the check fail must not be replaced
+/// by something that assumes a typo, and an empty answer keeps what
+/// is there instead of aborting the command.
+fn ask_replacement(label: &str, noun: &str) -> Option<String> {
+    ask_replacement_with(label, noun, &crate::confirm)
+}
+
 /// What to print and whether to keep going, given a verdict.
 ///
 /// Shared by the blocking and async loops so they cannot drift: the
 /// only thing that differs between them is how the check is called.
-fn settle(label: &str, noun: &str, verdict: &KeyVerdict) -> Next {
+fn settle(label: &str, noun: &str, verdict: &KeyVerdict, interactive: bool) -> Next {
     println!("{}", note(verdict));
-    let step = next_step(verdict, std::io::stdin().is_terminal());
+    let step = next_step(verdict, interactive);
     if warn_kept(verdict, step) {
         eprintln!("warning: the {label} {noun} was kept but will not work.");
     }
@@ -139,6 +148,26 @@ pub async fn validated_key<F>(label: &str, noun: &str, key: String, check: F) ->
 where
     F: Fn(String) -> Pin<Box<dyn Future<Output = KeyVerdict>>>,
 {
+    let interactive = std::io::stdin().is_terminal();
+    validated_key_with(label, noun, key, check, interactive, &mut || {
+        ask_replacement(label, noun)
+    })
+    .await
+}
+
+/// [`validated_key`], told whether there is a terminal to ask at and
+/// how to ask for a replacement.
+async fn validated_key_with<F>(
+    label: &str,
+    noun: &str,
+    key: String,
+    check: F,
+    interactive: bool,
+    replace: &mut dyn FnMut() -> Option<String>,
+) -> Checked
+where
+    F: Fn(String) -> Pin<Box<dyn Future<Output = KeyVerdict>>>,
+{
     // Nothing to check: a key not set, or turned off (`-`), is never sent
     // to the service as one.
     if !sandogasa_config::secret::is_set(&key) {
@@ -151,13 +180,13 @@ where
     loop {
         announce(label, noun);
         let verdict = check(key.clone()).await;
-        if settle(label, noun, &verdict) == Next::Keep {
+        if settle(label, noun, &verdict, interactive) == Next::Keep {
             return Checked {
                 key,
                 accepted: matches!(verdict, KeyVerdict::Accepted(_)),
             };
         }
-        match ask_replacement(label, noun) {
+        match replace() {
             Some(new) => key = new,
             None => {
                 return Checked {
@@ -178,6 +207,25 @@ pub fn validated_key_blocking<F>(label: &str, noun: &str, key: String, check: F)
 where
     F: Fn(&str) -> KeyVerdict,
 {
+    let interactive = std::io::stdin().is_terminal();
+    validated_key_blocking_with(label, noun, key, check, interactive, &mut || {
+        ask_replacement(label, noun)
+    })
+}
+
+/// [`validated_key_blocking`], told whether there is a terminal to ask
+/// at and how to ask for a replacement.
+fn validated_key_blocking_with<F>(
+    label: &str,
+    noun: &str,
+    key: String,
+    check: F,
+    interactive: bool,
+    replace: &mut dyn FnMut() -> Option<String>,
+) -> Checked
+where
+    F: Fn(&str) -> KeyVerdict,
+{
     // Nothing to check: a key not set, or turned off (`-`), is never sent
     // to the service as one.
     if !sandogasa_config::secret::is_set(&key) {
@@ -190,13 +238,13 @@ where
     loop {
         announce(label, noun);
         let verdict = check(&key);
-        if settle(label, noun, &verdict) == Next::Keep {
+        if settle(label, noun, &verdict, interactive) == Next::Keep {
             return Checked {
                 key,
                 accepted: matches!(verdict, KeyVerdict::Accepted(_)),
             };
         }
-        match ask_replacement(label, noun) {
+        match replace() {
             Some(new) => key = new,
             None => {
                 return Checked {
@@ -263,6 +311,143 @@ mod tests {
         assert_eq!(note(&KeyVerdict::Accepted("valid.".into())), "valid.");
         assert_eq!(note(&KeyVerdict::Refused("rejected.".into())), "rejected.");
         assert_eq!(note(&KeyVerdict::Unknown("offline.".into())), "offline.");
+    }
+
+    /// The verdicts a check gives in turn, the last one repeated.
+    fn verdicts(list: &[&str]) -> impl Fn(&str) -> KeyVerdict + use<> {
+        let list: Vec<String> = list.iter().map(|v| v.to_string()).collect();
+        let n = std::cell::Cell::new(0);
+        move |_| {
+            let i = n.get().min(list.len() - 1);
+            n.set(n.get() + 1);
+            match list[i].as_str() {
+                "ok" => KeyVerdict::Accepted("valid.".into()),
+                "no" => KeyVerdict::Refused("rejected.".into()),
+                _ => KeyVerdict::Unknown("offline.".into()),
+            }
+        }
+    }
+
+    /// A replacement prompt that is declined, counting how often it is
+    /// put.
+    fn declined(asked: &mut usize) -> impl FnMut() -> Option<String> + '_ {
+        move || {
+            *asked += 1;
+            None
+        }
+    }
+
+    /// Each verdict is kept as it is where nobody can be asked, and
+    /// only an acceptance says so in `accepted`.
+    #[test]
+    fn without_a_terminal_every_verdict_is_kept() {
+        for (verdict, accepted) in [("ok", true), ("no", false), ("?", false)] {
+            let mut asked = 0;
+            let checked = validated_key_blocking_with(
+                "Bugzilla",
+                "API key",
+                "k1".into(),
+                verdicts(&[verdict]),
+                false,
+                &mut declined(&mut asked),
+            );
+            assert_eq!(checked.key, "k1");
+            assert_eq!(checked.accepted, accepted, "{verdict}");
+            assert_eq!(asked, 0, "{verdict}");
+        }
+    }
+
+    /// A refused key at a terminal is replaced by what is entered, and
+    /// the replacement checked in turn, by both loops.
+    #[test]
+    fn a_refused_key_is_replaced_and_checked_again() {
+        let mut offered = vec!["k2".to_string()];
+        let checked = validated_key_blocking_with(
+            "Bugzilla",
+            "API key",
+            "k1".into(),
+            verdicts(&["no", "ok"]),
+            true,
+            &mut || offered.pop(),
+        );
+        assert_eq!(checked.key, "k2");
+        assert!(checked.accepted);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let mut offered = vec!["k2".to_string()];
+        let checked = rt.block_on(validated_key_with(
+            "NVD",
+            "API key",
+            "k1".into(),
+            move |k| {
+                log.borrow_mut().push(k.clone());
+                let verdict = match k.as_str() {
+                    "k2" => KeyVerdict::Accepted("valid.".into()),
+                    _ => KeyVerdict::Refused("rejected.".into()),
+                };
+                Box::pin(async move { verdict })
+            },
+            true,
+            &mut || offered.pop(),
+        ));
+        assert_eq!(checked.key, "k2");
+        assert!(checked.accepted);
+        assert_eq!(*seen.borrow(), ["k1", "k2"]);
+    }
+
+    /// Declining to replace a refused key keeps it, marked as not
+    /// accepted, by both loops.
+    #[test]
+    fn declining_a_replacement_keeps_the_refused_key() {
+        let mut asked = 0;
+        let checked = validated_key_blocking_with(
+            "Bugzilla",
+            "API key",
+            "k1".into(),
+            verdicts(&["no"]),
+            true,
+            &mut declined(&mut asked),
+        );
+        assert_eq!(checked.key, "k1");
+        assert!(!checked.accepted);
+        assert_eq!(asked, 1);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let checked = rt.block_on(validated_key_with(
+            "NVD",
+            "API key",
+            "k1".into(),
+            |_| Box::pin(async { KeyVerdict::Refused("rejected.".into()) }),
+            true,
+            &mut || None,
+        ));
+        assert_eq!(checked.key, "k1");
+        assert!(!checked.accepted);
+    }
+
+    /// The replacement prompt: declined, answered, or left empty or
+    /// with the off marker, which are never a key to send.
+    #[test]
+    fn a_replacement_is_asked_for_only_once_agreed() {
+        let no = |_: &str, _: bool| Ok(false);
+        let yes = |_: &str, _: bool| Ok(true);
+        let failed = |_: &str, _: bool| Err(std::io::Error::other("closed"));
+        assert_eq!(ask_replacement_with("NVD", "API key", &no), None);
+        assert_eq!(ask_replacement_with("NVD", "API key", &failed), None);
+        let answers = sandogasa_config::test_support::Answers::new(&[" k2 ", "-", ""]);
+        assert_eq!(
+            ask_replacement_with("NVD", "API key", &yes),
+            Some("k2".into())
+        );
+        assert_eq!(ask_replacement_with("NVD", "API key", &yes), None);
+        assert_eq!(ask_replacement_with("NVD", "API key", &yes), None);
+        assert_eq!(answers.left(), 0);
     }
 
     #[test]

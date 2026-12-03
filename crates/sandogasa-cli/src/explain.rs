@@ -135,17 +135,12 @@ impl Ui {
     /// `None` on EOF or a non-answer. The caller is responsible for
     /// only prompting when interactive.
     pub fn choose(&self, question: &str, options: &[String]) -> Option<usize> {
-        use std::io::Write;
-        let mut err = std::io::stderr();
-        for (i, option) in options.iter().enumerate() {
-            let _ = writeln!(err, "  {}) {option}", i + 1);
-        }
-        let _ = write!(err, "{question} [1-{}]: ", options.len());
-        let _ = err.flush();
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line).ok()?;
-        let n: usize = line.trim().parse().ok()?;
-        (1..=options.len()).contains(&n).then(|| n - 1)
+        choose_from(
+            question,
+            options,
+            &mut std::io::stdin().lock(),
+            &mut std::io::stderr(),
+        )
     }
 
     /// In `--explain`, wait for the user to press Enter before
@@ -394,6 +389,25 @@ fn shell_quote(arg: &str) -> String {
     }
 }
 
+/// [`Ui::choose`], listing the options on `out` and reading the pick
+/// from `input`.
+fn choose_from(
+    question: &str,
+    options: &[String],
+    input: &mut dyn std::io::BufRead,
+    out: &mut dyn std::io::Write,
+) -> Option<usize> {
+    for (i, option) in options.iter().enumerate() {
+        let _ = writeln!(out, "  {}) {option}", i + 1);
+    }
+    let _ = write!(out, "{question} [1-{}]: ", options.len());
+    let _ = out.flush();
+    let mut line = String::new();
+    input.read_line(&mut line).ok()?;
+    let n: usize = line.trim().parse().ok()?;
+    (1..=options.len()).contains(&n).then(|| n - 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,6 +485,73 @@ mod tests {
         let argv = ["cbspkg", "upload-sources"].map(String::from);
         print_command(&argv);
         eprint_command(&argv);
+    }
+
+    #[test]
+    fn a_choice_is_listed_and_read_by_number() {
+        let options = ["keep", "replace"].map(String::from);
+        let pick = |answer: &str| {
+            let mut out = Vec::new();
+            let n = choose_from("which?", &options, &mut answer.as_bytes(), &mut out);
+            (n, String::from_utf8(out).unwrap())
+        };
+        let (n, shown) = pick("2\n");
+        assert_eq!(n, Some(1));
+        assert_eq!(shown, "  1) keep\n  2) replace\nwhich? [1-2]: ");
+        // Out of range, not a number, or no answer at all: no choice.
+        for answer in ["3\n", "0\n", "two\n", ""] {
+            assert_eq!(pick(answer).0, None, "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn a_stage_failure_names_the_command_and_its_status() {
+        let failure = StageFailure {
+            command: "gbp buildpackage".into(),
+            code: 2,
+        };
+        assert_eq!(failure.to_string(), "gbp buildpackage exited with status 2");
+    }
+
+    /// A dry run narrates each step and runs nothing; a plain run
+    /// runs it, capturing both streams.
+    #[test]
+    fn a_dry_run_narrates_and_a_real_run_captures() {
+        let sh = |script: &str| ["sh", "-c", script].map(String::from).to_vec();
+        let dry = Ui {
+            explain: false,
+            dry_run: true,
+            quiet: false,
+        };
+        dry.step("Build the package");
+        dry.pause_if_explain();
+        assert_eq!(dry.run_status(&sh("exit 5"), Path::new(".")).unwrap(), 0);
+        assert_eq!(
+            dry.run_capture(&sh("exit 5"), Path::new(".")).unwrap(),
+            (0, String::new())
+        );
+        let real = Ui {
+            dry_run: false,
+            ..dry
+        };
+        real.step("not narrated");
+        let (code, out) = real
+            .run_capture(&sh("echo out; echo err >&2; exit 3"), Path::new("."))
+            .unwrap();
+        assert_eq!(code, 3);
+        assert_eq!(out, "out\nerr\n");
+        assert!(real.run(&sh("true"), Path::new(".")).unwrap());
+        let quiet = Ui {
+            quiet: true,
+            ..real
+        };
+        assert!(quiet.run(&sh("echo chatter"), Path::new(".")).unwrap());
+        assert_eq!(
+            quiet
+                .run_status(&sh("echo shown on failure; exit 6"), Path::new("."))
+                .unwrap(),
+            6
+        );
     }
 
     #[test]

@@ -402,13 +402,12 @@ pub fn wrap_prefixed(text: &str, prefix: &str, width: usize) -> String {
 /// must not prompt when stdin isn't a terminal or in `--json` mode
 /// (see the CLI-behavior conventions).
 pub fn confirm(question: &str, default_yes: bool) -> std::io::Result<bool> {
-    use std::io::{BufRead, Write};
-    let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
-    eprint!("{question} {hint}: ");
-    std::io::stderr().flush()?;
-    let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
-    Ok(parse_confirm(&line, default_yes))
+    confirm_from(
+        question,
+        default_yes,
+        &mut std::io::stdin().lock(),
+        &mut std::io::stderr(),
+    )
 }
 
 /// What a tool's `config` passes `sandogasa_config::secret::fill` as its
@@ -451,30 +450,14 @@ pub fn confirm_each(
     items: &[String],
     default_yes: bool,
 ) -> std::io::Result<Vec<usize>> {
-    use std::io::{BufRead, Write};
-    let hint = if default_yes {
-        "[Y/n/each]"
-    } else {
-        "[y/N/each]"
-    };
-    eprint!("{question} {hint}: ");
-    std::io::stderr().flush()?;
-    let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
-    match parse_list_answer(&line, default_yes) {
-        ListAnswer::All => Ok((0..items.len()).collect()),
-        ListAnswer::None => Ok(Vec::new()),
-        ListAnswer::Each => {
-            let mut taken = Vec::new();
-            for (i, item) in items.iter().enumerate() {
-                eprintln!("\n{item}");
-                if confirm(each, default_yes)? {
-                    taken.push(i);
-                }
-            }
-            Ok(taken)
-        }
-    }
+    confirm_each_from(
+        question,
+        each,
+        items,
+        default_yes,
+        &mut std::io::stdin().lock(),
+        &mut std::io::stderr(),
+    )
 }
 
 /// What a [`confirm_each`] prompt was answered with.
@@ -510,6 +493,56 @@ fn parse_list_answer(answer: &str, default_yes: bool) -> ListAnswer {
         ListAnswer::All
     } else {
         ListAnswer::None
+    }
+}
+
+/// [`confirm`], asking on `out` and reading the answer from `input`.
+fn confirm_from(
+    question: &str,
+    default_yes: bool,
+    input: &mut dyn std::io::BufRead,
+    out: &mut dyn std::io::Write,
+) -> std::io::Result<bool> {
+    let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
+    write!(out, "{question} {hint}: ")?;
+    out.flush()?;
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    Ok(parse_confirm(&line, default_yes))
+}
+
+/// [`confirm_each`], asking on `out` and reading the answers from
+/// `input`.
+fn confirm_each_from(
+    question: &str,
+    each: &str,
+    items: &[String],
+    default_yes: bool,
+    input: &mut dyn std::io::BufRead,
+    out: &mut dyn std::io::Write,
+) -> std::io::Result<Vec<usize>> {
+    let hint = if default_yes {
+        "[Y/n/each]"
+    } else {
+        "[y/N/each]"
+    };
+    write!(out, "{question} {hint}: ")?;
+    out.flush()?;
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    match parse_list_answer(&line, default_yes) {
+        ListAnswer::All => Ok((0..items.len()).collect()),
+        ListAnswer::None => Ok(Vec::new()),
+        ListAnswer::Each => {
+            let mut taken = Vec::new();
+            for (i, item) in items.iter().enumerate() {
+                writeln!(out, "\n{item}")?;
+                if confirm_from(each, default_yes, input, out)? {
+                    taken.push(i);
+                }
+            }
+            Ok(taken)
+        }
     }
 }
 
@@ -677,6 +710,74 @@ mod tests {
         assert_eq!(wrapped.lines().next().unwrap(), format!("  LINK: {url}"));
         // Wrapping resumes normally after the oversized word.
         assert_eq!(wrapped.lines().nth(1).unwrap(), "  please");
+    }
+
+    #[test]
+    fn confirm_asks_with_the_default_shown_and_reads_one_line() {
+        let ask = |answer: &str, default_yes: bool| {
+            let mut out = Vec::new();
+            let yes = confirm_from("go?", default_yes, &mut answer.as_bytes(), &mut out).unwrap();
+            (yes, String::from_utf8(out).unwrap())
+        };
+        assert_eq!(ask("n\n", true), (false, "go? [Y/n]: ".to_string()));
+        assert_eq!(ask("", false), (false, "go? [y/N]: ".to_string()));
+        assert!(ask("yes\n", false).0);
+    }
+
+    #[test]
+    fn confirm_each_takes_all_none_or_walks_the_items() {
+        let items = ["one", "two", "three"].map(String::from);
+        let ask = |answers: &str, default_yes: bool| {
+            let mut out = Vec::new();
+            let taken = confirm_each_from(
+                "take them?",
+                "take this one?",
+                &items,
+                default_yes,
+                &mut answers.as_bytes(),
+                &mut out,
+            )
+            .unwrap();
+            (taken, String::from_utf8(out).unwrap())
+        };
+        assert_eq!(ask("\n", true).0, [0, 1, 2]);
+        assert_eq!(ask("", false).0, Vec::<usize>::new());
+        assert_eq!(ask("n\n", true).0, Vec::<usize>::new());
+        // Walking reshows each item and asks about it; Enter keeps the
+        // default, so the input running out mid-walk does too.
+        let (taken, shown) = ask("each\nn\n\n", true);
+        assert_eq!(taken, [1, 2]);
+        assert_eq!(
+            shown,
+            "take them? [Y/n/each]: \none\ntake this one? [Y/n]: \
+             \ntwo\ntake this one? [Y/n]: \nthree\ntake this one? [Y/n]: "
+        );
+        assert_eq!(ask("each\ny\n", false).0, [0]);
+    }
+
+    #[test]
+    fn init_and_the_url_check_need_nothing_set_up() {
+        // Installing the crypto provider twice is harmless.
+        init();
+        init();
+        assert!(ensure_secure_url("https://bugzilla.redhat.com").is_ok());
+        if std::env::var_os(ALLOW_INSECURE_URL_ENV).is_none() {
+            assert!(ensure_secure_url("http://bugzilla.redhat.com").is_err());
+        }
+    }
+
+    #[test]
+    fn a_secret_turned_off_is_taken_back_only_when_asked_at_a_terminal() {
+        assert!(!ask_when(false, "use the keyring's entry?", true));
+        // With --token, the secrets it names are asked for anew and
+        // the others left alone, so nothing is taken back.
+        let args = ConfigArgs {
+            all: false,
+            token: TokenArgs {
+                hosts: vec!["gitlab.com".into()],
+            },
+        };
+        assert!(!(args.reenable())("use the keyring's entry?", true));
     }
 
     #[test]

@@ -57,26 +57,13 @@ impl Progress {
 
     /// Count `item` as started, and redraw the line.
     pub fn tick(&self, item: &str) {
-        let n = self.started.fetch_add(1, Ordering::Relaxed) + 1;
-        if !self.draw {
-            return;
-        }
-        let shown = line(&self.label, n.min(self.total), self.total, item, WIDTH);
-        let _guard = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        let mut err = std::io::stderr().lock();
-        let _ = write!(err, "\r{shown}\x1b[K");
-        let _ = err.flush();
+        self.tick_to(item, &mut std::io::stderr());
     }
 
     /// Print `message` on its own line, clearing the counter first so
     /// the two do not run together; the next tick redraws the counter.
     pub fn eprintln(&self, message: &str) {
-        let _guard = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        let mut err = std::io::stderr().lock();
-        if self.draw && self.started() > 0 {
-            let _ = write!(err, "\r\x1b[K");
-        }
-        let _ = writeln!(err, "{message}");
+        self.eprintln_to(message, &mut std::io::stderr());
     }
 
     /// How many items have started.
@@ -87,10 +74,37 @@ impl Progress {
 
 impl Drop for Progress {
     fn drop(&mut self) {
+        self.clear_to(&mut std::io::stderr());
+    }
+}
+
+impl Progress {
+    /// [`Progress::tick`], drawing on `out`.
+    fn tick_to(&self, item: &str, out: &mut dyn Write) {
+        let n = self.started.fetch_add(1, Ordering::Relaxed) + 1;
+        if !self.draw {
+            return;
+        }
+        let shown = line(&self.label, n.min(self.total), self.total, item, WIDTH);
+        let _guard = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = write!(out, "\r{shown}\x1b[K");
+        let _ = out.flush();
+    }
+
+    /// [`Progress::eprintln`], printing on `out`.
+    fn eprintln_to(&self, message: &str, out: &mut dyn Write) {
+        let _guard = self.out.lock().unwrap_or_else(|e| e.into_inner());
         if self.draw && self.started() > 0 {
-            let mut err = std::io::stderr().lock();
-            let _ = write!(err, "\r\x1b[K");
-            let _ = err.flush();
+            let _ = write!(out, "\r\x1b[K");
+        }
+        let _ = writeln!(out, "{message}");
+    }
+
+    /// Clear the counter's line on `out`, once one was drawn.
+    fn clear_to(&self, out: &mut dyn Write) {
+        if self.draw && self.started() > 0 {
+            let _ = write!(out, "\r\x1b[K");
+            let _ = out.flush();
         }
     }
 }
@@ -126,5 +140,47 @@ mod tests {
         assert_eq!(p.started(), 40);
         // Nothing to count: nothing drawn either way.
         assert!(!Progress::new("idle", 0, true).draw);
+    }
+
+    /// A drawn counter rewrites its line in place, clears it before a
+    /// message and once done, and stops counting past the total.
+    #[test]
+    fn a_drawn_counter_rewrites_one_line() {
+        let p = Progress::new("checking", 2, true);
+        let mut out = Vec::new();
+        p.clear_to(&mut out);
+        p.eprintln_to("before any item", &mut out);
+        p.tick_to("a", &mut out);
+        p.eprintln_to("a note", &mut out);
+        p.tick_to("b", &mut out);
+        p.tick_to("c", &mut out);
+        p.clear_to(&mut out);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "before any item\n\
+             \rchecking 1/2: a\x1b[K\
+             \r\x1b[Ka note\n\
+             \rchecking 2/2: b\x1b[K\
+             \rchecking 2/2: c\x1b[K\
+             \r\x1b[K"
+        );
+        assert_eq!(p.started(), 3);
+        // Dropping it would clear the line on the real stderr.
+        std::mem::forget(p);
+    }
+
+    /// Without a terminal, or in a verbose run, nothing is drawn, and a
+    /// message is printed as it is.
+    #[test]
+    fn an_undrawn_counter_prints_messages_only() {
+        let p = Progress::stderr("checking", 2, true);
+        assert!(!p.draw);
+        let mut out = Vec::new();
+        p.tick_to("a", &mut out);
+        p.eprintln_to("a note", &mut out);
+        p.clear_to(&mut out);
+        assert_eq!(String::from_utf8(out).unwrap(), "a note\n");
+        p.tick("b");
+        p.eprintln("");
     }
 }

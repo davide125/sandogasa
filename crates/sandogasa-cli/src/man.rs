@@ -407,6 +407,41 @@ mod tests {
         assert!(!written.contains("2020-01-01"), "{written}");
     }
 
+    /// `check` passes a current page, and fails one that is missing,
+    /// not a man page, of another version, or missing a flag, each time
+    /// naming the regeneration script.
+    #[test]
+    fn check_fails_a_page_that_no_longer_matches_the_cli() {
+        // Under scripts/gen-man.sh, `check` rewrites pages instead.
+        if std::env::var_os("SANDOGASA_UPDATE_MAN").is_some() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("demo.1");
+        let at = path.to_str().unwrap();
+        let fails = |path: &str| {
+            let err = std::panic::catch_unwind(|| check::<Demo>(path, "1.2.3")).unwrap_err();
+            let msg = err
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| err.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            assert!(msg.contains("scripts/gen-man.sh"), "{msg}");
+            msg
+        };
+        assert!(fails(at).contains("demo.1"));
+        let page = render_dated(Demo::command(), "2020-01-01", "1.2.3");
+        std::fs::write(&path, &page).unwrap();
+        check::<Demo>(at, "1.2.3");
+        std::fs::write(&path, "just some text\n").unwrap();
+        assert!(fails(at).contains("does not look like a man page"));
+        let page = String::from_utf8(page).unwrap();
+        std::fs::write(&path, page.replace("sandogasa 1.2.3", "sandogasa 1.0.0")).unwrap();
+        assert!(fails(at).contains("the version moved on"));
+        std::fs::write(&path, page.replace("-all", "-any")).unwrap();
+        assert!(fails(at).contains("does not document"));
+    }
+
     #[test]
     fn update_writes_a_missing_page() {
         let dir = tempfile::tempdir().unwrap();
