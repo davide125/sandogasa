@@ -58,6 +58,15 @@ projects, those of its subgroups included, and `GroupProject` gains
 `path_with_namespace`, the full path that tells a subgroup's project
 from the group's own.
 
+### hs-relmon review takes a build as rpm prints it
+
+`hs-relmon review ethtool-6.18-1.hs.el10.x86_64`, with the architecture
+`rpm -q` prints, found nothing to review: a tag lists a build by its
+NVR, and the text was compared as typed. It now reads a build with its
+architecture, its epoch, or as an RPM file's name
+(`ethtool-6.18-1.hs.el10.src.rpm`), and reduces it to the NVR. A package
+name and a plain NVR are read as before.
+
 ### cpu-sig-tracker sync-updates gets past a CVE source that is stuck
 
 `cpu-sig-tracker sync-updates` stopped for good, without a word, when a
