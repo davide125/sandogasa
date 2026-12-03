@@ -389,6 +389,48 @@ mod tests {
         assert_eq!(run(&dry_run(&f, &[], Reason::Landed)), ExitCode::FAILURE);
     }
 
+    /// A dry run shows the comment and label the build's tracking issue
+    /// would get, read from GitLab, after the untag it would make.
+    #[test]
+    #[serial_test::serial]
+    fn a_dry_run_shows_what_the_tracking_issue_would_be_told() {
+        let f = Fixture::proposed("c10s-proposed-RHEL-1", &[]);
+        koji(&f, TESTING);
+        let mut gitlab = mockito::Server::new();
+        let _env = crate::test_support::EnvGuard::new(&[("CBSPKG_GITLAB_BASE", &gitlab.url())]);
+        let mut get = |path: &str, body: serde_json::Value| {
+            gitlab
+                .mock("GET", mockito::Matcher::Regex(format!("{path}$")))
+                .match_query(mockito::Matcher::Any)
+                .with_status(200)
+                .with_body(body.to_string())
+                .create()
+        };
+        let issues = get(
+            "/issues",
+            serde_json::json!([
+                {"iid": 1, "title": "rsync c10s", "state": "opened", "web_url": "u1",
+                 "labels": ["c10s", "cpu-sig-tracker"],
+                 "description": "- **JIRA**: [RHEL-1](j) — New"},
+            ]),
+        );
+        let notes = get("/issues/1/notes", serde_json::json!([]));
+        let _labels = get("/labels", serde_json::json!([{"name": "stage::rejected"}]));
+        run_inner(&dry_run(&f, &[], Reason::Rejected)).unwrap();
+        issues.assert();
+        notes.assert();
+    }
+
+    #[test]
+    fn landed_in_goes_only_with_a_landing() {
+        for reason in [Reason::Rejected, Reason::Retired] {
+            assert_eq!(
+                untag_reason(reason, Some("rsync-3.2.7-6.el10")),
+                Err("--landed-in goes with --reason landed".to_string())
+            );
+        }
+    }
+
     #[derive(Default)]
     struct FakeHub {
         refuse: Vec<&'static str>,
