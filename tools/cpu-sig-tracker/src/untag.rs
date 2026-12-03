@@ -20,6 +20,7 @@ use std::process::ExitCode;
 use sandogasa_cli::explain::Ui;
 
 use sandogasa_koji::{list_tagged_nvrs, parse_nvr_name, untag_build};
+use sandogasa_pkgref::Nevra;
 
 use crate::dump_inventory::{proposed_updates_tag, proposed_updates_testing_tag};
 use crate::gitlab;
@@ -190,6 +191,10 @@ struct Resolved {
 /// Decide whether `target` names a specific NVR or a package,
 /// and list every (tag, NVR) pair we'd untag. Exact NVR match
 /// wins over package match; package match sweeps both tags.
+///
+/// A build is also matched as `rpm -q` prints it or as its file is
+/// named, with an architecture, an epoch or `.rpm`: a tag lists it by
+/// its NVR, which is what [`Nevra::nvr`] reduces it to.
 fn resolve_target(
     target: &str,
     release_tag: &str,
@@ -197,21 +202,27 @@ fn resolve_target(
     testing_tag: &str,
     testing_nvrs: &[String],
 ) -> Result<Resolved, String> {
-    let mut targets: Vec<(String, String)> = Vec::new();
-    if release_nvrs.iter().any(|n| n == target) {
-        targets.push((release_tag.to_string(), target.to_string()));
-    }
-    if testing_nvrs.iter().any(|n| n == target) {
-        targets.push((testing_tag.to_string(), target.to_string()));
-    }
-    if !targets.is_empty() {
-        let package = parse_nvr_name(target)
-            .ok_or_else(|| format!("could not parse package name out of NVR '{target}'"))?
-            .to_string();
-        return Ok(Resolved { package, targets });
+    let reduced = Nevra::parse(target)
+        .map(|build| build.nvr())
+        .filter(|nvr| nvr != target);
+    for nvr in [Some(target.to_string()), reduced].into_iter().flatten() {
+        let mut targets: Vec<(String, String)> = Vec::new();
+        if release_nvrs.contains(&nvr) {
+            targets.push((release_tag.to_string(), nvr.clone()));
+        }
+        if testing_nvrs.contains(&nvr) {
+            targets.push((testing_tag.to_string(), nvr.clone()));
+        }
+        if !targets.is_empty() {
+            let package = Nevra::parse(&nvr)
+                .map(|build| build.name)
+                .ok_or_else(|| format!("could not parse package name out of NVR '{nvr}'"))?;
+            return Ok(Resolved { package, targets });
+        }
     }
 
     // No exact NVR match — try as a package name.
+    let mut targets: Vec<(String, String)> = Vec::new();
     for nvr in release_nvrs {
         if parse_nvr_name(nvr) == Some(target) {
             targets.push((release_tag.to_string(), nvr.clone()));
@@ -328,6 +339,45 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.targets.len(), 2);
+    }
+
+    #[test]
+    fn resolve_a_build_as_rpm_names_it() {
+        // With an architecture, an epoch or as a file's name, it is
+        // still the build a tag lists by its NVR.
+        for typed in [
+            "xz-5.6.4-1.el10.x86_64",
+            "xz-1:5.6.4-1.el10.x86_64",
+            "xz-5.6.4-1.el10.src.rpm",
+        ] {
+            let r = resolve_target(
+                typed,
+                "proposed_updates10s-packages-main-release",
+                &["xz-5.6.4-1.el10".to_string()],
+                "proposed_updates10s-packages-main-testing",
+                &["xz-5.6.5-1.el10".to_string()],
+            )
+            .unwrap();
+            assert_eq!(r.package, "xz", "{typed}");
+            assert_eq!(
+                r.targets,
+                [(
+                    "proposed_updates10s-packages-main-release".to_string(),
+                    "xz-5.6.4-1.el10".to_string()
+                )],
+                "{typed}"
+            );
+        }
+        // A build no tag has is still neither.
+        let err = resolve_target(
+            "xz-9.9.9-1.el10.x86_64",
+            "proposed_updates10s-packages-main-release",
+            &["xz-5.6.4-1.el10".to_string()],
+            "proposed_updates10s-packages-main-testing",
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.contains("neither"), "{err}");
     }
 
     #[test]
