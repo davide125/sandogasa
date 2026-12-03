@@ -54,6 +54,25 @@ pub const WAIT_TIMEOUT_ENV: &str = "SANDOGASA_KOJI_WAIT_TIMEOUT";
 static UNRESPONSIVE: std::sync::Mutex<Option<std::collections::BTreeSet<String>>> =
     std::sync::Mutex::new(None);
 
+#[cfg(test)]
+thread_local! {
+    /// A script a test runs with `sh` in place of `koji`. Per thread,
+    /// so tests running in parallel never see each other's.
+    static STAND_IN: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `koji`, or in a test the stand-in this thread set.
+fn koji() -> Command {
+    #[cfg(test)]
+    if let Some(script) = STAND_IN.with(|s| s.borrow().clone()) {
+        let mut cmd = Command::new("sh");
+        cmd.arg(script);
+        return cmd;
+    }
+    Command::new("koji")
+}
+
 fn profile_key(profile: Option<&str>) -> String {
     profile.unwrap_or_default().to_string()
 }
@@ -106,10 +125,13 @@ fn wait_timeout() -> Option<Duration> {
 }
 
 fn configured_timeout(var: &str, default: Duration) -> Option<Duration> {
-    match std::env::var(var)
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-    {
+    timeout_from(std::env::var(var).ok().as_deref(), default)
+}
+
+/// The limit a timeout variable's `value` sets: whole seconds, `0` for
+/// none, and `default` when unset or not a number.
+fn timeout_from(value: Option<&str>, default: Duration) -> Option<Duration> {
+    match value.and_then(|v| v.trim().parse::<u64>().ok()) {
         Some(0) => None,
         Some(secs) => Some(Duration::from_secs(secs)),
         None => Some(default),
@@ -124,7 +146,7 @@ fn configured_timeout(var: &str, default: Duration) -> Option<Duration> {
 /// an unreachable hub then costs the query timeout instead of the wait
 /// bound. It is a query, so a timeout here latches like any other.
 pub fn hub_responds(profile: Option<&str>) -> bool {
-    let mut cmd = Command::new("koji");
+    let mut cmd = koji();
     if let Some(p) = profile {
         cmd.args(["--profile", p]);
     }
@@ -182,7 +204,7 @@ pub fn parse_nvr_name(nvr: &str) -> Option<&str> {
 /// it's the offline no-op — `--version` doesn't exist (exit 2)
 /// and `koji version` contacts the hub.
 pub fn is_available() -> bool {
-    let mut cmd = Command::new("koji");
+    let mut cmd = koji();
     cmd.arg("help");
     // `koji help` is offline, so a failure here means koji is missing
     // rather than that the hub is unreachable — it must not latch.
@@ -273,7 +295,7 @@ fn run_bounded_with(
 
 /// Run a koji command with optional profile and return stdout.
 fn run_koji(profile: Option<&str>, args: &[&str]) -> Result<String, String> {
-    let mut cmd = Command::new("koji");
+    let mut cmd = koji();
     if let Some(p) = profile {
         cmd.args(["--profile", p]);
     }
@@ -294,7 +316,7 @@ fn run_koji_waiting(profile: Option<&str>, args: &[&str]) -> Result<String, Stri
             "koji {label} not started: the hub did not answer a version query"
         ));
     }
-    let mut cmd = Command::new("koji");
+    let mut cmd = koji();
     if let Some(p) = profile {
         cmd.args(["--profile", p]);
     }
@@ -1255,5 +1277,229 @@ Thu May  7 11:33:13 2026 PackageKit-1.2.8-9.el10 owner changed to ckelley
         assert_eq!(parse_build_creation_date("null"), Ok(None));
         assert_eq!(parse_build_creation_date(r#"{"nvr": "x-1-1"}"#), Ok(None));
         assert!(parse_build_creation_date("GenericError").is_err());
+    }
+
+    /// Answer this thread's koji calls with `sh` running `cases`, the
+    /// arms of a `case "$*"` over koji's arguments; every call's
+    /// arguments are appended to `calls` in the returned directory.
+    fn koji_answers(cases: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("koji.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "printf '%s\\n' \"$*\" >> '{}/calls'\ncase \"$*\" in\n{cases}\nesac\n",
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        STAND_IN.with(|s| *s.borrow_mut() = Some(script));
+        dir
+    }
+
+    fn calls(dir: &tempfile::TempDir) -> Vec<String> {
+        std::fs::read_to_string(dir.path().join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    const LIST_TAGGED: &str = "Build  Tag  Built by\n---- ---- ----\n\
+                               foo-1.0-1.el10 hs10 alice\nbar-2-1.el10 hs10 bob\n";
+
+    #[test]
+    fn tag_queries_read_what_koji_lists() {
+        let dir = koji_answers(&format!(
+            "*' list-tagged --latest --ts '*) printf '{LIST_TAGGED}' ;;\n\
+             *' list-tagged --latest --inherit -- hs10 foo') printf '{LIST_TAGGED}' ;;\n\
+             *' list-tagged --latest --inherit -- '*) printf '{LIST_TAGGED}' ;;\n\
+             *' list-tagged --latest --quiet -- '*) \
+                printf 'foo-1.0-1.el10 hs10 alice\\nfoo-0.9-1.el10 hs10 alice\\n\\n' ;;\n\
+             *' list-tagged --quiet -- '*) printf 'foo-1.0-1.el10 hs10 a\\n\\nbar-2-1 hs10 b\\n' ;;\n\
+             *' list-external-repos '*) printf 'Pri Name\\n--- ----\\n5 epel10 x y epel\\n' ;;\n\
+             *' list-tags -- '*) printf ' hs10 \\n\\nhs10-testing\\n' ;;\n\
+             *' list-builds '*) printf 'foo-1.0-1.el10 alice COMPLETE\\n' ;;"
+        ));
+        let p = Some("hs-test-tags");
+        let nvrs = |b: Vec<TaggedBuild>| b.into_iter().map(|b| b.nvr).collect::<Vec<_>>();
+        assert_eq!(
+            nvrs(list_tagged("hs10", p, Some(5)).unwrap()),
+            ["foo-1.0-1.el10", "bar-2-1.el10"]
+        );
+        assert_eq!(
+            calls(&dir)[0],
+            "--profile hs-test-tags list-tagged --latest --ts 5 -- hs10"
+        );
+        assert_eq!(
+            latest_tagged("hs10", "foo", p).unwrap().unwrap().owner,
+            "alice"
+        );
+        assert_eq!(latest_tagged_all("hs10", p).unwrap().len(), 2);
+        assert_eq!(list_tagged_package_names("hs10", p).unwrap(), ["foo"]);
+        assert_eq!(
+            list_tagged_nvrs("hs10", p).unwrap(),
+            ["foo-1.0-1.el10", "bar-2-1"]
+        );
+        assert_eq!(list_external_repos("hs10", p).unwrap(), ["epel"]);
+        assert_eq!(list_tags("hs10*", p).unwrap(), ["hs10", "hs10-testing"]);
+        assert_eq!(list_builds("foo", p).unwrap(), ["foo-1.0-1.el10"]);
+        assert_eq!(
+            calls(&dir).last().unwrap(),
+            "--profile hs-test-tags list-builds --state COMPLETE --quiet --package foo"
+        );
+    }
+
+    #[test]
+    fn history_queries_read_what_koji_lists() {
+        let history = "Tue Nov 18 10:00:00 2026 foo-1-1 tagged into hs10 by alice\\n\
+                       Wed Nov 19 11:00:00 2026 foo-1-1 untagged from hs10 by bob\\n";
+        let dir = koji_answers(&format!("*'list-history '*) printf '{history}' ;;"));
+        let date = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let adds = tag_history("hs10", None, date("2026-11-01"), date("2026-12-01")).unwrap();
+        assert_eq!(adds.len(), 1);
+        assert_eq!(adds[0].owner, "alice");
+        assert_eq!(
+            calls(&dir)[0],
+            "list-history --tag hs10 --after 2026-11-01 --before 2026-12-01 --utc"
+        );
+        let events = package_history("foo", None).unwrap();
+        assert_eq!(
+            events.iter().map(|e| e.added).collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert_eq!(calls(&dir)[1], "list-history --package foo --utc");
+    }
+
+    #[test]
+    fn build_queries_read_buildinfo_and_getbuild() {
+        let buildinfo = "BUILD: foo-1-1\\nSource: git+https://x/foo#abc123\\nRPMs:\\n\
+                         /p/foo-1-1.src.rpm\\n/p/foo-1-1.x86_64.rpm\\tsig\\n\
+                         /p/foo-libs-1-1.x86_64.rpm\\n/p/foo-debuginfo-1-1.x86_64.rpm\\n";
+        let deps = r#"[{"type": 1, "name": "foo", "version": "1-1"},
+                       {"type": 1, "name": "libfoo.so.1()(64bit)", "version": ""},
+                       {"type": 0, "name": "glibc", "version": ""}]"#;
+        let dir = koji_answers(&format!(
+            "*'buildinfo --changelog -- '*) printf 'changelog\\n' ;;\n\
+             *'buildinfo -- '*) printf '{buildinfo}' ;;\n\
+             *'getRPMDeps'*) printf '%s' '{deps}' ;;\n\
+             *'getBuild -- foo-1-1') printf '%s' '{{\"state\": 1, \"creation_ts\": 1763460000.5}}' ;;\n\
+             *'getBuild -- '*) printf 'null\\n' ;;"
+        ));
+        assert_eq!(
+            build_source_commit("foo-1-1", None).unwrap().as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(
+            build_info_with_changelog("foo-1-1", None).unwrap(),
+            "changelog\n"
+        );
+        assert_eq!(
+            build_rpms("foo-1-1", None).unwrap(),
+            ["foo", "foo-libs", "foo-debuginfo"]
+        );
+        assert_eq!(build_state("foo-1-1", None).unwrap(), Some(1));
+        assert_eq!(build_state("gone-1-1", None).unwrap(), None);
+        assert_eq!(
+            build_creation_date("foo-1-1", None).unwrap(),
+            Some(chrono::NaiveDate::from_ymd_opt(2025, 11, 18).unwrap())
+        );
+
+        // Provides are read once per subpackage, debuginfo left out.
+        let before = calls(&dir).len();
+        assert_eq!(
+            build_provides("foo-1-1", None).unwrap(),
+            "foo = 1-1\nlibfoo.so.1()(64bit)\nfoo = 1-1\nlibfoo.so.1()(64bit)\n"
+        );
+        let asked: Vec<String> = calls(&dir)[before..].to_vec();
+        assert_eq!(
+            asked,
+            [
+                "buildinfo -- foo-1-1",
+                "call getRPMDeps --json-output -- foo-1-1.x86_64",
+                "call getRPMDeps --json-output -- foo-libs-1-1.x86_64",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failure_carries_kojis_message_and_a_login_hint() {
+        let _dir = koji_answers("*) echo 'No such tag: hs99' >&2; exit 1 ;;");
+        let err = list_tags("hs99", Some("hs-test-fail")).unwrap_err();
+        assert_eq!(err, "koji list-tags failed: No such tag: hs99");
+        assert!(tag_missing(&err));
+        assert!(untag_build("hs99", "foo-1-1", None).is_err());
+
+        let err = check_auth(Some("cbs")).unwrap_err();
+        assert!(err.starts_with("not authenticated to cbs koji: koji moshimoshi failed"));
+        assert!(err.ends_with("run `centos-cert` to obtain a CentOS client certificate"));
+        let err = check_auth(None).unwrap_err();
+        assert!(err.starts_with("not authenticated to the koji: "), "{err}");
+        assert!(err.contains("`kinit`"), "{err}");
+        // `koji help` failing means koji is not there to run.
+        assert!(!is_available());
+    }
+
+    #[test]
+    fn writes_go_through_when_the_hub_answers() {
+        let dir = koji_answers("*) ;;");
+        assert!(is_available());
+        check_auth(Some("hs-test-writes")).unwrap();
+        untag_build("hs10", "foo-1-1", None).unwrap();
+        tag_build("hs10", "foo-1-1", None).unwrap();
+        regen_repo("hs10", None).unwrap();
+        assert_eq!(
+            calls(&dir),
+            [
+                "help",
+                "--profile hs-test-writes moshimoshi",
+                "untag-build -- hs10 foo-1-1",
+                // A blocking command asks whether the hub answers first.
+                "version",
+                "tag-build --wait -- hs10 foo-1-1",
+                "version",
+                "regen-repo --wait -- hs10",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_blocking_command_is_not_started_on_a_silent_hub() {
+        let dir = koji_answers("*' version') exit 1 ;;\n*) ;;");
+        let err = regen_repo("hs10", Some("hs-test-silent")).unwrap_err();
+        assert_eq!(
+            err,
+            "koji regen-repo not started: the hub did not answer a version query"
+        );
+        assert_eq!(calls(&dir), ["--profile hs-test-silent version"]);
+    }
+
+    #[test]
+    fn a_hub_that_timed_out_is_not_asked_again() {
+        let dir = koji_answers("*) ;;");
+        let p = Some("hs-test-latched");
+        assert!(!hub_unresponsive(p));
+        mark_unresponsive(p);
+        assert!(hub_unresponsive(p));
+        let err = list_tags("hs10", p).unwrap_err();
+        assert_eq!(
+            err,
+            "koji list-tags skipped: the hub did not answer an earlier call in this run"
+        );
+        assert!(!tag_missing(&err));
+        assert!(!hub_responds(p));
+        assert!(calls(&dir).is_empty());
+    }
+
+    #[test]
+    fn a_timeout_is_whole_seconds_or_none_for_zero() {
+        let default = Duration::from_secs(30);
+        assert_eq!(timeout_from(None, default), Some(default));
+        assert_eq!(
+            timeout_from(Some(" 5 "), default),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(timeout_from(Some("0"), default), None);
+        assert_eq!(timeout_from(Some("soon"), default), Some(default));
     }
 }
