@@ -1,0 +1,466 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Red Hat's Jira, for this tool: where it is, the login an issue is
+//! filed with, and the `config` command that sets the login up.
+//!
+//! The login is the one the sandogasa tools share: the Atlassian email
+//! in the shared identity file, and the API token in the keyring entry
+//! for that account, so one set up by `cpu-sig-tracker config` serves
+//! here, and the other way around. Without a keyring the token is kept
+//! in this tool's own config file.
+
+use sandogasa_config::identity;
+use sandogasa_config::secret::{self, ConfigSecret, SecretRef};
+use sandogasa_jira::JiraClient;
+use serde::Deserialize;
+
+/// The tool's name: its config directory, and how messages name it.
+pub const TOOL: &str = "centos-contribute";
+
+/// The command that sets up the Jira login, as notes name it.
+pub const SET_UP: &str = "centos-contribute config";
+
+/// The keyring label of the Jira token, shared with the other tools.
+const TOKEN_LABEL: &str = "sandogasa: Jira API token";
+
+sandogasa_config::keyring_fn!();
+
+/// The tool's config file, as far as the tool reads it.
+#[derive(Debug, Default, Deserialize)]
+pub struct Config {
+    pub jira: Option<JiraConfig>,
+}
+
+/// The `[jira]` table: an email kept apart from the shared one, and
+/// the token where there is no keyring to keep it in.
+#[derive(Debug, Default, Deserialize)]
+pub struct JiraConfig {
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub access_token: String,
+}
+
+/// Red Hat's Jira: [`sandogasa_cbs::rhel_jira::SITE`], or
+/// `CENTOS_CONTRIBUTE_JIRA_BASE` (a test's local server).
+pub fn site() -> String {
+    std::env::var("CENTOS_CONTRIBUTE_JIRA_BASE")
+        .unwrap_or_else(|_| sandogasa_cbs::rhel_jira::SITE.to_string())
+}
+
+pub fn config_file() -> sandogasa_config::ConfigFile {
+    sandogasa_config::ConfigFile::for_tool(TOOL)
+}
+
+/// The email and token to log in with: `JIRA_EMAIL`, else the tool's
+/// own email, else the one the sandogasa tools share; `JIRA_TOKEN`,
+/// else the keyring's token for that email, else the config file's. An
+/// empty variable counts as unset.
+///
+/// The keyring is asked only for an account's token. Asked for the
+/// site's alone, it answers with whichever account's another tool kept
+/// there, and a token without its account's email is one Red Hat's
+/// Jira refuses.
+pub fn credentials() -> (Option<String>, Option<String>) {
+    let site = site();
+    let own = config_file().load::<Config>().ok().and_then(|c| c.jira);
+    let email = std::env::var("JIRA_EMAIL")
+        .ok()
+        .filter(|e| !e.is_empty())
+        .or_else(|| {
+            let own = own.as_ref().and_then(|j| j.email.clone());
+            identity::resolve(
+                &identity::JIRA_EMAIL,
+                &identity::host_of(&site),
+                own.as_deref().unwrap_or(""),
+            )
+        });
+    let store: &dyn secret::SecretStore = match email {
+        Some(_) => keyring(),
+        None => &secret::NoKeyring,
+    };
+    let token = secret::resolve(
+        store,
+        Some("JIRA_TOKEN"),
+        &token_entry(&site, email.as_deref()),
+        own.as_ref().map(|j| j.access_token.as_str()),
+    );
+    (email, token)
+}
+
+/// Whether `credentials` hold a token [`site`] cannot take: one with
+/// no account email, for a site on Atlassian Cloud, as Red Hat's Jira
+/// is. Such a site takes a token only with the email of the account it
+/// belongs to; sent alone it goes out as a bearer token, which the
+/// site answers with 403, having been handed a secret that may be
+/// another Jira's.
+pub fn orphan_token(credentials: &(Option<String>, Option<String>)) -> bool {
+    matches!(credentials, (None, Some(_))) && identity::host_of(&site()).ends_with(".atlassian.net")
+}
+
+/// A client for [`site`], logged in with `credentials` when they hold
+/// a token and anonymous otherwise, which reads public issues.
+pub fn client(credentials: &(Option<String>, Option<String>)) -> Result<JiraClient, String> {
+    let (email, token) = credentials.clone();
+    sandogasa_cli::block_on(JiraClient::for_site(&site(), email, token)).and_then(|c| c)
+}
+
+/// The page that files an issue by hand in the RHEL project for the
+/// release `major`: Jira's create form, with the project, the Bug type
+/// and the release's affected version chosen. Each is named by the id
+/// the site gives it, which its REST API lists
+/// (`/rest/api/2/project/RHEL`); a release with no id here gets the
+/// form without a version.
+pub fn create_link(major: u32) -> String {
+    let base = format!(
+        "{}/secure/CreateIssueDetails!init.jspa?pid=10390&issuetype=10016",
+        sandogasa_cbs::rhel_jira::SITE
+    );
+    match major {
+        9 => format!("{base}&versions=27130"),
+        10 => format!("{base}&versions=27178"),
+        11 => format!("{base}&versions=27093"),
+        _ => base,
+    }
+}
+
+/// `config`: ask for the Atlassian email and API token, check them
+/// with Jira, and save them where the sandogasa tools share them.
+/// `--all` asks about both again, and `--token <host>` for the token
+/// alone.
+pub fn configure(args: &sandogasa_cli::ConfigArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let site = site();
+    let host = identity::host_of(&site);
+    args.token.check([host.as_str()])?;
+    let cf = config_file();
+    let own = cf
+        .load_user::<Config>()
+        .ok()
+        .and_then(|c| c.jira)
+        .and_then(|j| j.email)
+        .unwrap_or_default();
+    let hint = format!(
+        "  Red Hat's Jira at {site} is an Atlassian Cloud site: issues are filed with\n  \
+         your Atlassian account's email and an API token.\n{}",
+        sandogasa_config::credentials::token_help(TOKEN_LABEL, TOOL, &site).trim_end()
+    );
+    let email = if args.tokens_only() {
+        identity::resolve(&identity::JIRA_EMAIL, &host, &own).ok_or(
+            "no Atlassian email is saved to enter a token for; run `config` without --token",
+        )?
+    } else {
+        identity::prompt(
+            &identity::JIRA_EMAIL,
+            &host,
+            TOOL,
+            &own,
+            &sandogasa_config::Setting::new("Atlassian account", "email")
+                .hint(&hint)
+                .validated(&sandogasa_config::validate_email),
+            args.all,
+        )?
+    };
+
+    let token = token_secret(token_entry(&site, Some(&email)));
+    let review = args.review_secret(&host);
+    let (saved, before) = token.saved(&cf, keyring(), review, &args.reenable())?;
+    let entered = sandogasa_config::ask(
+        &sandogasa_config::Setting::new("Jira", "API token").sensitive(),
+        &saved,
+        review,
+    )?;
+    let checked =
+        sandogasa_cli::credential::validated_key_blocking("Jira", "API token", entered, |t| {
+            verdict(&site, &email, t)
+        });
+
+    // The tool's own file first, then the shared one: nothing moves
+    // there unless this save worked.
+    cf.save(&own_email_table(&email))?;
+    token.save(&cf, keyring(), checked.key, &before)?;
+    let ask = |question: &str, default_yes: bool| {
+        crate::ask::yes_no(question, default_yes).unwrap_or(false)
+    };
+    identity::settle(&identity::JIRA_EMAIL, &host, TOOL, &email, &ask)?;
+    if cf.path().exists() {
+        eprintln!("{}", sandogasa_config::saved_line(cf.path()));
+    }
+    Ok(())
+}
+
+/// The Jira token's keyring entry: the site's, for the Atlassian
+/// account `email` when there is one.
+fn token_entry(site: &str, email: Option<&str>) -> SecretRef {
+    let entry = SecretRef::for_url(site, TOKEN_LABEL);
+    match email {
+        Some(e) => entry.account(e),
+        None => entry,
+    }
+}
+
+/// The token as `config` keeps it: in the keyring `entry` when there
+/// is a keyring, else as `[jira] access_token`.
+fn token_secret(entry: SecretRef) -> ConfigSecret<'static> {
+    ConfigSecret::new(TOOL, "jira", "access_token", "Jira API token", entry)
+}
+
+/// `[jira] email = <email>`, for the tool's own file.
+fn own_email_table(email: &str) -> toml::Table {
+    let mut jira = toml::Table::new();
+    jira.insert("email".to_string(), toml::Value::String(email.to_string()));
+    let mut file = toml::Table::new();
+    file.insert("jira".to_string(), toml::Value::Table(jira));
+    file
+}
+
+/// What Jira says to `email` and `token`: whose they are, that it
+/// refuses them, or that it could not be asked.
+fn verdict(site: &str, email: &str, token: &str) -> sandogasa_cli::credential::KeyVerdict {
+    use sandogasa_cli::credential::KeyVerdict;
+    let asked = sandogasa_cli::block_on(async {
+        let client =
+            JiraClient::for_site(site, Some(email.to_string()), Some(token.to_string())).await?;
+        client.myself().await.map_err(|e| match e.status() {
+            Some(s) if s.as_u16() == 401 => "401".to_string(),
+            _ => e.to_string(),
+        })
+    })
+    .and_then(|r| r);
+    match asked {
+        Ok(me) => KeyVerdict::Accepted(format!("valid ({}).", me.display_name)),
+        Err(e) if e == "401" => KeyVerdict::Refused(
+            "Jira rejected them (401): the token, or the account it belongs to, is not \
+             one Jira has; a scoped token needs read:jira-user."
+                .to_string(),
+        ),
+        Err(e) => KeyVerdict::Unknown(format!("could not be checked ({e}); kept as entered.")),
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use sandogasa_config::test_support::{Answers, EnvGuard};
+
+    /// Forget every token the tests' keyring holds for the Jira at
+    /// `site`. The keyring is one for the whole test binary and an
+    /// entry is named by host and port, so a local server given a port
+    /// an earlier test's server had would find the token that test
+    /// saved, and a test of a run with no login would have one.
+    pub fn forget_tokens(site: &str) {
+        keyring().clear(&token_entry(site, None)).unwrap();
+    }
+
+    /// The environment for a test: config under `home`, Jira at `base`,
+    /// and no login leaking in from the developer's own.
+    fn env(home: &std::path::Path, base: &str) -> EnvGuard {
+        let home = home.display().to_string();
+        EnvGuard::new(&[
+            ("XDG_CONFIG_HOME", &home),
+            ("CENTOS_CONTRIBUTE_JIRA_BASE", base),
+        ])
+        .unset(&["JIRA_EMAIL", "JIRA_TOKEN"])
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn the_login_is_the_envs_the_tools_own_or_the_shared_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = env(tmp.path(), "https://jira.example");
+        assert_eq!(site(), "https://jira.example");
+        assert_eq!(credentials(), (None, None));
+        // The email the sandogasa tools share, with the keyring's token
+        // for that account.
+        std::fs::create_dir_all(tmp.path().join("sandogasa")).unwrap();
+        std::fs::write(
+            tmp.path().join("sandogasa/config.toml"),
+            "[jira.\"jira.example\"]\nemail = \"me@example.com\"\n",
+        )
+        .unwrap();
+        let entry = token_entry("https://jira.example", Some("me@example.com"));
+        keyring().store(&entry, "in-keyring").unwrap();
+        assert_eq!(
+            credentials(),
+            (Some("me@example.com".into()), Some("in-keyring".into()))
+        );
+        // The tool's own email wins over the shared one, and its file's
+        // token serves where the keyring has none for that account.
+        std::fs::create_dir_all(tmp.path().join(TOOL)).unwrap();
+        std::fs::write(
+            tmp.path().join(TOOL).join("config.toml"),
+            "[jira]\nemail = \"other@example.com\"\naccess_token = \"in-file\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            credentials(),
+            (Some("other@example.com".into()), Some("in-file".into()))
+        );
+        // The environment wins over both; an empty variable is unset.
+        {
+            let _vars = EnvGuard::new(&[("JIRA_EMAIL", "env@example.com"), ("JIRA_TOKEN", "t")]);
+            assert_eq!(
+                credentials(),
+                (Some("env@example.com".into()), Some("t".into()))
+            );
+        }
+        let _empty = EnvGuard::new(&[("JIRA_EMAIL", ""), ("JIRA_TOKEN", "")]);
+        assert_eq!(credentials().0.as_deref(), Some("other@example.com"));
+        keyring().clear(&entry).unwrap();
+    }
+
+    /// What `cpu-sig-tracker config` leaves when it keeps the email in
+    /// its own file: a token in the keyring under an account this tool
+    /// does not know of.
+    #[test]
+    #[serial_test::serial]
+    fn the_keyring_is_asked_only_for_a_known_accounts_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = env(tmp.path(), "https://jira.example");
+        let entry = token_entry("https://jira.example", Some("me@example.com"));
+        keyring().store(&entry, "theirs").unwrap();
+        // Asked for the site alone, the keyring would answer with it.
+        let site_alone = token_entry("https://jira.example", None);
+        assert_eq!(
+            keyring().lookup(&site_alone).unwrap().as_deref(),
+            Some("theirs")
+        );
+        // It is not asked: no email, no token.
+        assert_eq!(credentials(), (None, None));
+        // The token's account, once known, finds it.
+        {
+            let _email = EnvGuard::new(&[("JIRA_EMAIL", "me@example.com")]);
+            assert_eq!(
+                credentials(),
+                (Some("me@example.com".into()), Some("theirs".into()))
+            );
+            // Another account does not.
+            let _other = EnvGuard::new(&[("JIRA_EMAIL", "you@example.com")]);
+            assert_eq!(credentials(), (Some("you@example.com".into()), None));
+        }
+        // A token given outright is still taken as given.
+        let _token = EnvGuard::new(&[("JIRA_TOKEN", "given")]);
+        assert_eq!(credentials(), (None, Some("given".into())));
+        keyring().clear(&entry).unwrap();
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_token_with_no_email_is_not_one_an_atlassian_cloud_site_takes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let token = Some("t".to_string());
+        let email = Some("me@example.com".to_string());
+        {
+            let _env = env(tmp.path(), sandogasa_cbs::rhel_jira::SITE);
+            assert!(orphan_token(&(None, token.clone())));
+            assert!(!orphan_token(&(email.clone(), token.clone())));
+            assert!(!orphan_token(&(None, None)));
+            assert!(!orphan_token(&(email, None)));
+        }
+        // A self-hosted Jira takes a personal access token alone.
+        let _env = env(tmp.path(), "https://jira.example");
+        assert!(!orphan_token(&(None, token)));
+    }
+
+    /// The tool keeps its email where the shared identity table says.
+    #[test]
+    #[serial_test::serial]
+    fn the_config_reads_the_email_where_the_identity_table_says() {
+        let fields: Vec<_> = identity::fields_of(TOOL).collect();
+        assert_eq!(fields.len(), 1);
+        let config: Config = toml::from_str(&fields[0].toml("me@example.com")).unwrap();
+        assert_eq!(
+            config.jira.unwrap().email.as_deref(),
+            Some("me@example.com")
+        );
+        assert_eq!(
+            toml::to_string(&own_email_table("me@example.com")).unwrap(),
+            fields[0].toml("me@example.com")
+        );
+    }
+
+    #[test]
+    fn the_create_link_names_the_release_by_the_sites_id_for_it() {
+        // The RHEL project and its Bug type, as the site numbers them.
+        let form = "https://redhat.atlassian.net/secure/CreateIssueDetails!init.jspa\
+                    ?pid=10390&issuetype=10016";
+        assert_eq!(create_link(9), format!("{form}&versions=27130"));
+        assert_eq!(create_link(10), format!("{form}&versions=27178"));
+        assert_eq!(create_link(11), format!("{form}&versions=27093"));
+        // A release with no id here: the form, and no version chosen.
+        assert_eq!(create_link(12), form);
+    }
+
+    /// `config` asks for the email and the token, and saves the email
+    /// for every tool and the token in the keyring; a Jira that cannot
+    /// be asked leaves the token as entered.
+    #[test]
+    #[serial_test::serial]
+    fn config_saves_the_email_for_every_tool_and_the_token_in_the_keyring() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Nothing listens there: the check cannot be made.
+        let _env = env(tmp.path(), "http://127.0.0.1:1");
+        let answers = Answers::new(&["me@example.com", "tok-1"]);
+        configure(&sandogasa_cli::ConfigArgs::default()).unwrap();
+        assert_eq!(answers.left(), 0);
+        let shared = std::fs::read_to_string(tmp.path().join("sandogasa/config.toml")).unwrap();
+        assert!(shared.contains("email = \"me@example.com\""), "{shared}");
+        // Nothing is left for the tool's own file to hold.
+        assert!(!config_file().path().exists());
+        assert_eq!(
+            credentials(),
+            (Some("me@example.com".into()), Some("tok-1".into()))
+        );
+        // A second run keeps both, asking nothing.
+        let again = Answers::new(&[]);
+        configure(&sandogasa_cli::ConfigArgs::default()).unwrap();
+        assert!(again.asked().is_empty(), "{:?}", again.asked());
+        keyring()
+            .clear(&token_entry(&site(), Some("me@example.com")))
+            .unwrap();
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn config_that_gets_no_token_saves_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = env(tmp.path(), "http://127.0.0.1:1");
+        // The input ends where the token is asked for.
+        let _answers = Answers::new(&["nobody@example.com"]);
+        let err = configure(&sandogasa_cli::ConfigArgs::default()).unwrap_err();
+        assert!(err.to_string().contains("Jira API token"), "{err}");
+        assert!(!tmp.path().join("sandogasa/config.toml").exists());
+        assert!(!config_file().path().exists());
+        assert_eq!(credentials(), (None, None));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_refused_login_and_one_jira_takes_are_told_apart() {
+        use sandogasa_cli::credential::KeyVerdict;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let runtime = sandogasa_cli::runtime::runtime().unwrap();
+        // A site that is not an Atlassian Cloud one cannot be asked.
+        let server = runtime.block_on(MockServer::start());
+        let said = verdict(&server.uri(), "me@example.com", "tok");
+        assert!(
+            matches!(&said, KeyVerdict::Unknown(why) if why.starts_with("could not be checked"))
+        );
+        // A token alone is a bearer against the site itself.
+        runtime.block_on(async {
+            Mock::given(method("GET"))
+                .and(path("/rest/api/2/myself"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"displayName": "Me", "emailAddress": "me@example.com"}),
+                ))
+                .mount(&server)
+                .await;
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = env(tmp.path(), &server.uri());
+        let _token = EnvGuard::new(&[("JIRA_TOKEN", "bearer")]);
+        let client = client(&credentials()).unwrap();
+        let me = runtime.block_on(client.myself()).unwrap();
+        assert_eq!(me.display_name, "Me");
+    }
+}

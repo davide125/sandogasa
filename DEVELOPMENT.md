@@ -663,10 +663,10 @@ package or ansible dropping shared settings) while each user
 keeps their own credentials and overrides.
 
 Every tool reads the system layer, whether or not it has settings
-of its own: the nine with a `config` subcommand (`cpu-sig-tracker`,
-`ebranch`, `fedora-cve-triage`, `fedora-review-digest`, `fesco-chair`,
-`hs-relmon`, `poi-tracker`, `sandogasa-pkg-acl`, `sandogasa-report`) load
-their own keys from it, and the rest reach it through
+of its own: the ten with a `config` subcommand (`centos-contribute`,
+`cpu-sig-tracker`, `ebranch`, `fedora-cve-triage`, `fedora-review-digest`,
+`fesco-chair`, `hs-relmon`, `poi-tracker`, `sandogasa-pkg-acl`,
+`sandogasa-report`) load their own keys from it, and the rest reach it through
 `parse_with_defaults`, which reads the same layered files for the
 `[defaults]` table described below.
 
@@ -889,8 +889,8 @@ Guarantees the helper enforces (don't reimplement them per tool):
   `[defaults]` is a hard error naming the config file, never
   silently ignored.
 - **Flags that authorize a write cannot be defaulted.** `--yes`,
-  `--claim`, `--apply`, `--prune`, `--submit` and `--give-karma`
-  are refused with a hard error (`NEVER_DEFAULTED` in
+  `--claim`, `--apply`, `--fork`, `--prune`, `--submit` and
+  `--give-karma` are refused with a hard error (`NEVER_DEFAULTED` in
   `defaults.rs`). A config file is exactly where such a setting
   gets forgotten, and then every run writes to Bugzilla, Bodhi or
   dist-git without asking. Add to that list when a tool gains a

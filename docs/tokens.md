@@ -20,6 +20,7 @@ What each tool needs; the sections below say where to create each token and what
 | Tool | Tokens and API keys | Logins |
 | --- | --- | --- |
 | `cbspkg` | [GitLab](#gitlab): api; Maintainer in the SIG's group for sig-repo<br>[Jira](#jira): read:jira-work, write:jira-work | CentOS Build System certificate |
+| `centos-contribute` | [Jira](#jira): read:jira-user, read:jira-work; write:jira-work to file issues | none |
 | `cpu-sig-tracker` | [GitLab](#gitlab): api, in a legacy (not fine-grained) token<br>[Jira](#jira): read:jira-user, read:jira-work; write:jira-work to file issues and comment<br>[NVD](#nvd): an API key | CentOS Build System certificate<br>centpkg token |
 | `dbranch` | none | Debusine<br>glab |
 | `ebranch` | [Bugzilla](#bugzilla): an API key (Red Hat's; RPM Fusion's for its rebuild requests)<br>[Forgejo](#forgejo): issue Read and Write, organization Read<br>[GitHub](#github): no scopes<br>[NVD](#nvd): an API key | bodhi CLI session<br>copr-cli<br>fedpkg |
@@ -110,6 +111,7 @@ An Atlassian API token, created at <https://id.atlassian.com/manage-profile/secu
 | Tool | Needs | For |
 | --- | --- | --- |
 | `cbspkg` | read:jira-work, write:jira-work | promote comments on the RHEL issue a released Proposed Update fixes |
+| `centos-contribute` | read:jira-user, read:jira-work; write:jira-work to file issues | searches RHEL issues and files the one a CentOS Stream contribution needs |
 | `cpu-sig-tracker` | read:jira-user, read:jira-work; write:jira-work to file issues and comment | reads RHEL issues, files them with jira --file, and ping comments on them |
 
 For all of these tools:

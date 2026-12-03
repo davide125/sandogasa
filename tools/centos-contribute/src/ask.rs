@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The questions the tool puts at a terminal. Every one has a flag that
+//! answers it instead, and without a terminal (or under `--json`)
+//! nothing is asked: a missing answer is an error naming its flag.
+//!
+//! Answers are read a line at a time through
+//! [`sandogasa_config::read_line_from_terminal`], which a test scripts,
+//! and parsed by the pure functions here.
+
+use std::io;
+
+/// The answer a flag gives, or the one `ask` gets at a terminal; an
+/// error naming `flag` when it was not given and nobody can be asked.
+/// `what` is what the flag says, for the error: "which package".
+pub fn flag_or_ask<T>(
+    given: Option<T>,
+    flag: &str,
+    what: &str,
+    interactive: bool,
+    ask: impl FnOnce() -> io::Result<T>,
+) -> Result<T, String> {
+    match given {
+        Some(value) => Ok(value),
+        None if interactive => ask().map_err(|e| e.to_string()),
+        None => Err(format!(
+            "say {what} with {flag}: without a terminal, or with --json, nothing is asked"
+        )),
+    }
+}
+
+/// One line typed for `prompt`, trimmed.
+pub fn line(prompt: &str) -> io::Result<String> {
+    sandogasa_config::read_line_from_terminal(prompt, false)
+}
+
+/// One line typed for `prompt`, asked again until `parse` takes it;
+/// `parse` says what is wrong with an answer it refuses.
+pub fn line_until<T>(prompt: &str, parse: impl Fn(&str) -> Result<T, String>) -> io::Result<T> {
+    loop {
+        match parse(&line(prompt)?) {
+            Ok(value) => return Ok(value),
+            Err(why) => println!("{why}"),
+        }
+    }
+}
+
+/// What `answer` says to a yes/no question: `y` or `yes`, `n` or `no`,
+/// in any case; anything else, an empty line included, is the default.
+pub fn parse_yes_no(answer: &str, default_yes: bool) -> bool {
+    let answer = answer.trim();
+    if answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes") {
+        true
+    } else if answer.eq_ignore_ascii_case("n") || answer.eq_ignore_ascii_case("no") {
+        false
+    } else {
+        default_yes
+    }
+}
+
+/// Ask a yes/no `question`; Enter answers `default_yes`.
+pub fn yes_no(question: &str, default_yes: bool) -> io::Result<bool> {
+    let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
+    Ok(parse_yes_no(
+        &line(&format!("{question} {hint}: "))?,
+        default_yes,
+    ))
+}
+
+/// Which of `names` an answer picks: its number, from 1, or its name in
+/// any case. `None` for anything else.
+pub fn parse_pick(answer: &str, names: &[&str]) -> Option<usize> {
+    let answer = answer.trim();
+    if let Ok(n) = answer.parse::<usize>() {
+        return (1..=names.len()).contains(&n).then(|| n - 1);
+    }
+    names.iter().position(|n| n.eq_ignore_ascii_case(answer))
+}
+
+/// The numbered list a [`pick`] shows: each option's name, then what it
+/// is, wrapped to 78 columns under the name.
+pub fn pick_list(options: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    for (i, (name, what)) in options.iter().enumerate() {
+        let label = format!("  {}. {name}", i + 1);
+        if what.is_empty() {
+            out.push_str(&format!("{label}\n"));
+            continue;
+        }
+        let text = sandogasa_cli::wrap_prefixed(&format!("{name}: {what}"), "     ", 78);
+        // The first line carries the number where the others indent.
+        out.push_str(&format!("  {}. {}\n", i + 1, text.trim_start()));
+    }
+    out
+}
+
+/// Ask which of `options` (a name and what it is), by number or name,
+/// until one is picked; its position.
+pub fn pick(question: &str, options: &[(&str, &str)]) -> io::Result<usize> {
+    let names: Vec<&str> = options.iter().map(|(name, _)| *name).collect();
+    println!("{question}");
+    print!("{}", pick_list(options));
+    line_until(&format!("Choice [1-{}]: ", names.len()), |answer| {
+        parse_pick(answer, &names).ok_or_else(|| {
+            format!(
+                "Type a number from 1 to {}, or one of: {}.",
+                names.len(),
+                names.join(", ")
+            )
+        })
+    })
+}
+
+/// Several lines typed after `intro`, up to a line holding only a full
+/// stop; without the blank lines around them. Empty when nothing was
+/// typed before the full stop.
+pub fn text(intro: &str) -> io::Result<String> {
+    println!("{intro}");
+    println!("(as many lines as it takes; finish with a line holding only a full stop)");
+    let mut lines: Vec<String> = Vec::new();
+    loop {
+        let typed = line("| ")?;
+        if typed == "." {
+            break;
+        }
+        lines.push(typed);
+    }
+    Ok(lines.join("\n").trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sandogasa_config::test_support::Answers;
+
+    #[test]
+    fn a_flag_answers_without_asking_and_is_named_when_missing() {
+        let never = || -> io::Result<String> { panic!("asked") };
+        assert_eq!(
+            flag_or_ask(
+                Some("zlib".to_string()),
+                "--package",
+                "which package",
+                true,
+                never
+            ),
+            Ok("zlib".to_string())
+        );
+        assert_eq!(
+            flag_or_ask(None, "--package", "which package", true, || Ok(
+                "rsync".to_string()
+            )),
+            Ok("rsync".to_string())
+        );
+        let err = flag_or_ask(None, "--package", "which package", false, never).unwrap_err();
+        assert!(err.starts_with("say which package with --package"), "{err}");
+        // A question that could not be read is an error, not an answer.
+        let broken = || -> io::Result<String> { Err(io::Error::other("input ended")) };
+        assert_eq!(
+            flag_or_ask(None, "--package", "which package", true, broken).unwrap_err(),
+            "input ended"
+        );
+    }
+
+    #[test]
+    fn yes_and_no_are_read_in_any_case_and_enter_takes_the_default() {
+        for yes in ["y", "Y", "yes", " YES "] {
+            assert!(parse_yes_no(yes, false), "{yes}");
+        }
+        for no in ["n", "N", "no", " No "] {
+            assert!(!parse_yes_no(no, true), "{no}");
+        }
+        for other in ["", "maybe"] {
+            assert!(parse_yes_no(other, true));
+            assert!(!parse_yes_no(other, false));
+        }
+        let answers = Answers::new(&["", "y", "n"]);
+        assert!(!yes_no("File this issue?", false).unwrap());
+        assert!(yes_no("File this issue?", false).unwrap());
+        assert!(!yes_no("Fork it?", true).unwrap());
+        assert_eq!(
+            answers.asked(),
+            [
+                "File this issue? [y/N]: ",
+                "File this issue? [y/N]: ",
+                "Fork it? [Y/n]: "
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pick_takes_a_number_or_a_name() {
+        let names = ["security", "bugfix", "enhancement"];
+        assert_eq!(parse_pick("1", &names), Some(0));
+        assert_eq!(parse_pick(" 3 ", &names), Some(2));
+        assert_eq!(parse_pick("Bugfix", &names), Some(1));
+        for bad in ["0", "4", "", "bug", "-1"] {
+            assert_eq!(parse_pick(bad, &names), None, "{bad}");
+        }
+        // Asked again until an answer picks one.
+        let answers = Answers::new(&["7", "nope", "enhancement"]);
+        let options = [
+            ("security", "a security fix"),
+            ("bugfix", ""),
+            ("enhancement", "an improvement"),
+        ];
+        assert_eq!(pick("What kind?", &options).unwrap(), 2);
+        assert_eq!(answers.asked(), ["Choice [1-3]: "; 3]);
+    }
+
+    #[test]
+    fn a_pick_list_numbers_each_option_and_wraps_its_description() {
+        let long = "a fix for a security issue, one that is public or one that is not \
+                    yet, which is reported by mail with nothing at all looked up";
+        let list = pick_list(&[("bugfix", "a bug fix"), ("plain", ""), ("security", long)]);
+        let lines: Vec<&str> = list.lines().collect();
+        assert_eq!(lines[0], "  1. bugfix: a bug fix");
+        assert_eq!(lines[1], "  2. plain");
+        assert!(
+            lines[2].starts_with("  3. security: a fix for a security"),
+            "{list}"
+        );
+        assert!(lines[3].starts_with("     ") && lines.len() == 4, "{list}");
+        assert!(lines.iter().all(|l| l.chars().count() <= 78), "{list}");
+    }
+
+    #[test]
+    fn text_is_every_line_up_to_a_lone_full_stop() {
+        let answers = Answers::new(&["", "First line.", "", "Second.", "", ".", "unread"]);
+        assert_eq!(text("Describe the bug.").unwrap(), "First line.\n\nSecond.");
+        assert_eq!(answers.asked().len(), 6);
+        // Nothing but the full stop: nothing was said.
+        let _answers = Answers::new(&["."]);
+        assert_eq!(text("Describe the bug.").unwrap(), "");
+        // Input that ends before the full stop is an error.
+        let _answers = Answers::new(&["half"]);
+        assert!(text("Describe the bug.").is_err());
+    }
+
+    #[test]
+    fn a_line_is_asked_again_until_it_parses() {
+        let answers = Answers::new(&["CVE-1", "cve-2026-12345"]);
+        let cve = line_until("CVE id: ", crate::flow::cve_id).unwrap();
+        assert_eq!(cve, "CVE-2026-12345");
+        assert_eq!(answers.asked().len(), 2);
+    }
+}

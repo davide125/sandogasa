@@ -1,0 +1,237 @@
+<!-- SPDX-License-Identifier: Apache-2.0 OR MIT -->
+
+# centos-contribute: design notes
+
+Rules that changes to this tool must keep. What the tool does is in
+[README.md](README.md).
+
+## Each part of a contribution is a subcommand
+
+The tool takes a subcommand, and has no flags of its own beyond
+`--help` and `--version`: `contribute`'s flags are `contribute`'s
+(`flow::RunArgs`). Another part of the way, from the merge request on,
+is another subcommand with its own module and arguments, never a mode
+of `contribute` chosen by a flag. A message that tells the person what
+to run spells the subcommand.
+
+## Every question has a flag, and only a terminal is asked
+
+A prompt goes through `ask.rs`, and each has a flag that answers it.
+`ask::flag_or_ask` is the shape: the flag's value, else the question
+at a terminal, else an error naming the flag. `--json` counts as no
+terminal. Adding a question means adding its flag in the same change,
+and a row to the README's table.
+
+`--yes` answers confirmations only, and never one that writes: filing
+takes `--file` as well, and forking takes `--fork`. `--fork` is in
+`sandogasa_cli`'s `NEVER_DEFAULTED`, so a config file's
+`[defaults.contribute]` cannot fork on every run.
+
+## A security fix says whether its issue is public before anything else
+
+`security` is one kind with two paths, and which one is the first thing
+settled after the kind (`flow::is_embargoed`), before the CVEs are
+asked for and before any lookup:
+
+- `--embargoed`, or a flag only the report has (`--impact`,
+  `--no-encrypt`), says the issue is embargoed. `--cve` names public
+  CVEs and `--issue` an issue anyone can read, so either says it is
+  not. Each of those flags also says the kind, for a run without
+  `--type` (`kind::Given::security`).
+- Otherwise a terminal is asked, and Enter answers that it is not
+  embargoed. That is the safe default only because of the next rule: a
+  public fix has every CVE checked before anything is searched or
+  drafted.
+- Without a terminal there is no default: the run stops, naming
+  `--cve` and `--embargoed`.
+- A flag about a Jira issue or a fork is refused once the issue is
+  embargoed, whichever way that was said (`kind::check_embargoed`).
+
+A public security fix names at least one CVE; with none it is a
+`bugfix`. Several CVEs follow `cpu-sig-tracker jira`: one search for
+each, the issue a CVE already has on the release is used, and one
+draft covers the rest (`flow::issue_for`). The merge request names
+every issue, so `--issue`, the outcome's `issues` and `guide::steps`
+all take several, and the work branch is named after the first.
+
+## The embargoed path is handed nothing that could publish
+
+`flow::run` branches to `embargo::run` as soon as a security fix is
+known to be embargoed, before the Jira login is read or any client is
+built. `embargo.rs` takes no Jira, CVE or GitLab client, and writes one
+file: Red Hat's public key, in the cache directory. Keep it that way:
+
+- Nothing about the report goes to disk: no draft file, no cache entry.
+- The package is taken as typed. `flow::run` reads its release, which
+  looks nothing up (`source::place` with no `rpm`), so that a SIG's
+  build is not reported to Red Hat; `rpm` and `fedrq` are not run. The
+  test `an_embargoed_report_resolves_nothing` holds that.
+- The subject is a constant. It is never encrypted, so it must never
+  carry anything from the report.
+- An unencrypted report is never put on a command line (`xdg-email
+  --body`), where `/proc` shows it to every user of the machine. The
+  encrypted one may be.
+- Encryption fails closed. `--encrypt`, and a run with nobody to ask,
+  send nothing when it fails; only a person answering at a terminal can
+  choose clear text, and Enter answers no.
+- The key is pinned by fingerprint (`embargo::FINGERPRINT`) and checked
+  with `gpg --with-colons --show-keys` each time it is used, the cached
+  copy included: exactly one key in the file, that fingerprint, not
+  revoked or expired, with an encryption key that is neither. A
+  download that fails the check is deleted, not cached.
+- `flow`'s test `an_embargoed_report_looks_nothing_up_and_writes_nothing`
+  points every service at a local server and asserts it got no request.
+  A change that makes it fail is a change to reconsider, not a test to
+  relax.
+
+A public security fix checks that each of its CVEs is public
+(`sandogasa_cve::disclosure::is_public`, in `flow::all_public`) before
+it searches or drafts. One that is not stops the run for all of them,
+and sources that cannot answer are an error, not "public": an issue
+filed for an embargoed CVE cannot be taken back.
+
+## The package is whatever the person has, and the source package is found
+
+`--package` takes a name, a build, an RPM file or a file's path
+(`sandogasa_pkgref::Reference`), and `source.rs` turns it into the
+source package a change goes to, in two steps that stay in this order:
+
+1. `source::place` says whose build it is, and ends the run for a
+   CentOS SIG's, EPEL's or Fedora's (`sandogasa_cbs::origin`).
+2. `source::settle` finds the source package, and the branch when the
+   evidence names one.
+
+Keep these when changing it:
+
+- **The best evidence first: a header, then the release, then the
+  repositories.** A header (`sandogasa_pkgref::Rpm`) names the source
+  RPM and carries the Vendor, which is the only thing that names every
+  SIG: a release ending `.el10s` says a SIG built it and not which, and
+  a plain `.el10` is CentOS Stream's or EPEL's.
+- **A bare name never reads the local system.** It names a package, not
+  this machine's copy: someone running a SIG's `systemd` and typing
+  `systemd` means CentOS Stream's. A header is read for what points at
+  one thing only: an RPM file, a build typed in full, a file's path.
+- **An installed package is evidence only when it is an EL build.** On
+  a Fedora workstation `/usr/bin/python3` is Fedora's, and says nothing
+  about the package meant. An RPM file's own header always counts.
+- **A name is a source package's first, and anything else second**
+  (`sandogasa_pkgref::resolve::found`), in each release on its own.
+  GitLab is not asked whether a name is a package: `rpms/zlib` and
+  `rpms/python3` keep a `c10s` branch, and CentOS Stream 10 builds what
+  they were from `zlib-ng` and `python3.12`. A dist-git branch whose
+  release does not build the package is dropped from the choice for the
+  same reason.
+- **Only released branches are asked.** They are the `c<N>s` branches of
+  `rpms/centos-release` (`stream::released`); a package may have a
+  branch for a release still to come, which `fedrq` has no repositories
+  for. Such a branch stays in the choice, and with `--branch` the name
+  is taken as given.
+- **One `fedrq` process per release, side by side**
+  (`sandogasa_fedrq::Fedrq::providers`,
+  `sandogasa_pkgref::resolve::across`), and EPEL is asked only when
+  CentOS Stream has the name nowhere. The first lookup of a release
+  downloads its package lists, about twenty seconds, so every lookup
+  prints a line saying what it is asking.
+- **A `--branch` against a build's release follows the rule for a
+  derived field**: confirmed at a terminal with the release as the
+  default, kept and reported under `--yes` or with nobody to ask.
+- **Without `fedrq` the tool still works for a source package's name**,
+  and says it took the name as given. Anything only a lookup could
+  resolve is an error naming `fedrq`, before GitLab or Jira is asked.
+
+SIG repositories are not searched, so a SIG's package given by its bare
+name is not recognized as one. Supporting EPEL and SIG contributions,
+instead of pointing to their documentation, is left for later.
+
+## A token goes to Jira only with its account's email
+
+Red Hat's Jira is an Atlassian Cloud site: a token logs in with the
+email of the account it belongs to. `JiraClient::for_site` sends a token
+that comes without an email as a bearer token, which is a self-hosted
+Jira's way, and Red Hat's answers it with 403. So:
+
+- `jira::credentials` asks the keyring only when it knows the email.
+  Asked for the site alone, libsecret answers with any account's entry,
+  such as the one `cpu-sig-tracker config` keeps while the email is
+  still in that tool's own file.
+- A token with no email (`JIRA_TOKEN` set alone) is left unused for an
+  `atlassian.net` site, with a warning (`jira::orphan_token`). It may be
+  another Jira's, which Red Hat's is not to be handed.
+- An email that only another tool's file holds is not used unasked.
+  `config` offers it (`sandogasa_config::identity::prompt`) and
+  `settle` moves it to the shared file, as for every sandogasa tool.
+- A search Jira refuses with 401 or 403 while logged in is reported as
+  a refused login, naming `config` (`flow::search_failure`).
+
+## Contributors cannot upload sources
+
+`centpkg new-sources` works for Red Hat's maintainers only. No step the
+tool prints or runs uploads to the lookaside cache, and
+`guide`'s test `no_step_uploads_sources` holds that. This is also why
+there is no `update` kind (a version bump needs a new tarball) and no
+`backport` kind yet: when they come, their steps have to route the
+sources through the maintainer.
+
+## Source-git is refused per branch, not per package
+
+A package with a live project under `redhat/centos-stream/src` may be
+maintained there, with its dist-git repository generated. The project
+is found in the group's listing with `archived=false` and subgroups
+(`sandogasa_gitlab::GroupClient::live_projects`), because the group
+also holds archived mirrors of packages that moved back to dist-git,
+and an anonymous `GET /projects/:path` does not say whether a project
+is archived.
+
+A live project is not enough. Some were left unarchived when the
+package went back to dist-git (`openssl` has one branch there, `c9s`,
+last changed in 2022), and others carry some releases only. A branch
+is refused only when the project has a branch of the same name that
+dist-git has not left behind (`sandogasa_cbs::source_git_left_behind`):
+dist-git's newest commit is no more than a year after source-git's.
+
+The year is wide on purpose. Commits made straight to dist-git (a mass
+rebuild, a gating change) sit months ahead of a quiet source tree that
+is still where changes go, while the abandoned branches are years
+behind. Read from the 36 live projects when this was written, the
+kept-up branches were at most 25 days behind dist-git, three quiet ones
+four to six months, and the abandoned ones two years or more.
+
+Keep these when changing it:
+
+- A project passed over is said, with both dates, in the output and in
+  `notes`. The call is an inference, and a release's source-git branch
+  may exist without being public, so the person has to be able to
+  check it.
+- A date GitLab does not give counts for source-git: a branch that is
+  there is refused until dist-git is known to have moved on.
+- With branches left out, the one remaining is asked for, never picked.
+  Someone who meant the source-git release must not find themselves
+  drafting an issue for another.
+- The kernel has a project per release
+  (`sandogasa_cbs::SourceGitProject::Release`) and no branch to weigh:
+  it is refused whatever the branch, before its branches are read.
+
+## The Jira drafting is shared
+
+What Red Hat expects of an issue (one affected version per branch, the
+priority from the CVE's severity, what an empty search can mean) is
+`sandogasa_rhel_jira::issue`, which `cpu-sig-tracker jira` uses too.
+A rule about RHEL issues goes there, so both tools follow it; what is
+here is the questions, the flags and the order.
+
+## Tests
+
+The flow's tests run the whole of `flow::run` against one local server
+standing in for GitLab, Jira and the CVE sources
+(`CENTOS_CONTRIBUTE_*_BASE`), with prompts scripted by
+`sandogasa_config::test_support::Answers` and `centpkg`, `gpg` and
+`xdg-email` replaced by shell scripts (`prep::tests::fake_tools`,
+`embargo::tests::fake_tools`). The crate has no library target, so the
+keyring `sandogasa_config::keyring_fn!` gives its tests is in memory.
+
+Neither `fedrq` nor `rpm` is run by a test. `flow::Env` carries both:
+`lookup`, which `source::tests::Repositories` replaces with a table of
+what each release answers, and `rpm`, which `source::tests::fake_rpm`
+replaces with a script printing one header line. The world's default
+environment has neither, as on a machine without them.

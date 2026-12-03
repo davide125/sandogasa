@@ -111,6 +111,13 @@ impl Field {
 /// through [`fields_of`].
 pub const FIELDS: &[Field] = &[
     Field {
+        tool: "centos-contribute",
+        identity: &JIRA_EMAIL,
+        path: &["jira", "email"],
+        url: &[],
+        host: "",
+    },
+    Field {
         tool: "cpu-sig-tracker",
         identity: &JIRA_EMAIL,
         path: &["jira", "email"],

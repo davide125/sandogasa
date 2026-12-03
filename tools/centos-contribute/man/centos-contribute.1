@@ -1,0 +1,163 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH centos-contribute 1 2026-12-04 "sandogasa 0.29.1" "Sandogasa Manual"
+.SH NAME
+centos\-contribute \- Guide a CentOS Stream contribution: the RHEL issue, then the merge request
+.SH SYNOPSIS
+\fBcentos\-contribute\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Help with a contribution to CentOS Stream, with a subcommand for each part of the way.
+.PP
+contribute takes a change from the package it is for to the steps of its merge request: it finds or files the RHEL issue the change needs, and offers to fork the package and check it out. config sets up the Jira login issues are filed with.
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH COMMANDS
+.SS centos-contribute config
+\fBcentos\-contribute config\fR [\fB\-\-all\fR] [\fB\-\-token\fR] [\fB\-h\fR|\fB\-\-help\fR]
+.PP
+Set up the Jira login issues are filed with
+.TP
+\fB\-\-all\fR
+Ask for every setting again, with the saved value as the default: Enter keeps it, a new value replaces it, and \- clears an optional one
+.TP
+\fB\-\-token\fR \fI<HOST>\fR
+Ask again only for the token kept for HOST (e.g. forge.fedoraproject.org, or its URL), even though one is saved; Enter keeps it. May be given more than once
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SS centos-contribute contribute
+\fBcentos\-contribute contribute\fR [\fB\-\-branch\fR] [\fB\-\-package\fR] [\fB\-\-type\fR] [\fB\-\-cve\fR] [\fB\-\-description\fR] [\fB\-\-description\-file\fR] [\fB\-\-issue\fR] [\fB\-\-priority\fR] [\fB\-\-summary\fR] [\fB\-\-upstream\fR] [\fB\-\-embargoed\fR] [\fB\-\-affected\-version\fR] [\fB\-\-disclosure\fR] [\fB\-\-encrypt\fR] [\fB\-\-environment\fR] [\fB\-\-exploit\fR] [\fB\-\-impact\fR] [\fB\-\-no\-encrypt\fR] [\fB\-\-reproducer\fR] [\fB\-\-dry\-run\fR] [\fB\-\-file\fR] [\fB\-\-fork\fR] [\fB\-\-no\-fork\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-explain\fR] [\fB\-\-json\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
+.PP
+Guide a contribution to a CentOS Stream package
+.PP
+Ask which package and what kind of change (a security fix, a bug fix or an enhancement), find or file the RHEL issue it needs in Red Hat\*(Aqs Jira, offer to fork the package and check it out, and print the steps left for the merge request.
+.PP
+Every question has a flag that answers it; without a terminal, or with \-\-json, nothing is asked and a missing answer is an error naming its flag. An issue in Red Hat\*(Aqs Jira cannot be edited once filed, so the draft is shown exactly as it would be filed, and filing is confirmed: \-\-yes alone never files, it takes \-\-file too.
+.PP
+The package is named by what is at hand: its name or a binary package\*(Aqs, a build as rpm \-q prints it, an RPM file, or a file it ships. The source package is found with fedrq in the release\*(Aqs repositories, in every released branch when \-\-branch is not given, and the release is asked for only when they build the name from different source packages. A package of a CentOS SIG or of EPEL is not CentOS Stream\*(Aqs: the tool says whose it is, points to that project\*(Aqs documentation, and stops.
+.PP
+A security fix is asked first whether its issue is embargoed, that is, not public yet (\-\-embargoed), and otherwise for the CVE or CVEs it fixes (\-\-cve). Each CVE is checked to be public; the issue one has on the release already is used, and one issue is drafted for the rest.
+.PP
+An embargoed issue is not filed anywhere: the tool puts together a report for Red Hat Product Security (secalert@redhat.com), encrypted to their OpenPGP key when gpg is installed, and opens it in your mail client or prints it for you to send. Nothing about it is looked up, filed, forked or cached.
+.PP
+A branch maintained in source\-git (the kernel\*(Aqs, qemu\-kvm\*(Aqs) takes contributions another way: the tool says where and stops. A source\-git project with no branch for the release, or with one that dist\-git left behind, is passed over with a note.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.SH SELECTION
+.TP
+\fB\-\-branch\fR \fI<BRANCH>\fR
+CentOS Stream branch the change is for, such as c10s
+.TP
+\fB\-\-package\fR \fI<PACKAGE>\fR
+Package: its name, a build, an RPM file, or a file it ships
+.TP
+\fB\-\-type\fR \fI<TYPE>\fR
+Kind of contribution
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+security: A fix for a security issue: public CVEs, or one not public yet
+.IP \(bu 2
+bugfix: A fix for one bug
+.IP \(bu 2
+enhancement: One improvement, such as enabling a build option
+.RE
+.SH ISSUE
+.TP
+\fB\-\-cve\fR \fI<CVE\-ID>\fR
+Public CVE a security fix is for (repeatable, or separated by commas)
+.TP
+\fB\-\-description\fR \fI<TEXT>\fR
+What is wrong or wanted, and why. For an embargoed report, answer at the prompt or use \-\-description\-file: a flag\*(Aqs text stays in the shell\*(Aqs history
+.TP
+\fB\-\-description\-file\fR \fI<PATH>\fR
+Read the description from a file
+.TP
+\fB\-\-issue\fR \fI<KEY>\fR
+RHEL issue that exists already: nothing is filed, and the merge request steps are for it (repeatable, or separated by commas)
+.TP
+\fB\-\-priority\fR \fI<LEVEL>\fR
+Priority (default: from the most severe CVE, else Jira\*(Aqs own)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+Critical
+.IP \(bu 2
+Major
+.IP \(bu 2
+Normal
+.IP \(bu 2
+Minor
+.RE
+.TP
+\fB\-\-summary\fR \fI<TEXT>\fR
+One\-line summary of the issue (default for one CVE: its title)
+.TP
+\fB\-\-upstream\fR \fI<URL>\fR
+Upstream commit, issue or merge request the change comes from, for the description (repeatable)
+.SH "SECURITY REPORT"
+.TP
+\fB\-\-embargoed\fR
+The security issue is not public yet: prepare a report to send by mail, and look up, file and fork nothing
+.TP
+\fB\-\-affected\-version\fR \fI<TEXT>\fR
+Version of the package affected, if known
+.TP
+\fB\-\-disclosure\fR \fI<TEXT>\fR
+Whether it is public anywhere, or when it will be
+.TP
+\fB\-\-encrypt\fR
+Encrypt to Red Hat Product Security\*(Aqs key, or send nothing
+.TP
+\fB\-\-environment\fR \fI<TEXT>\fR
+Environment it was found in (architecture, configuration)
+.TP
+\fB\-\-exploit\fR \fI<TEXT>\fR
+How it can be exploited
+.TP
+\fB\-\-impact\fR \fI<TEXT>\fR
+What exploiting it gains an attacker
+.TP
+\fB\-\-no\-encrypt\fR
+Do not encrypt the report
+.TP
+\fB\-\-reproducer\fR \fI<TEXT>\fR
+Steps that reproduce it
+.SH WRITING
+.TP
+\fB\-\-dry\-run\fR
+Show what would be filed, sent and run, and do none of it
+.TP
+\fB\-\-file\fR
+File the drafted issue (asked first at a terminal; with \-\-yes, without asking)
+.TP
+\fB\-\-fork\fR
+Fork the package into your GitLab namespace and check it out, without asking
+.TP
+\fB\-\-no\-fork\fR
+Don\*(Aqt fork or check out the package
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+Don\*(Aqt ask to confirm: file only with \-\-file, fork only with \-\-fork
+.SH OUTPUT
+.TP
+\fB\-\-explain\fR
+Narrate the fork and checkout commands, pausing before each
+.TP
+\fB\-\-json\fR
+Print the result as JSON; nothing is asked
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Name each request on stderr

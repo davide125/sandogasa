@@ -55,7 +55,15 @@ const NO_DEFAULTS: &str = "no-defaults";
 /// person at risk is the one who has forgotten the setting exists.
 /// These are passed on the command line, for the run they are meant
 /// for.
-const NEVER_DEFAULTED: &[&str] = &["apply", "claim", "give-karma", "prune", "submit", "yes"];
+const NEVER_DEFAULTED: &[&str] = &[
+    "apply",
+    "claim",
+    "fork",
+    "give-karma",
+    "prune",
+    "submit",
+    "yes",
+];
 
 /// Parse the command line like `T::parse()`, applying `[defaults]`
 /// from the tool's config layers (`/etc/<tool>/config.toml`, then
@@ -551,6 +559,32 @@ mod tests {
         assert!(err.contains("--yes"), "{err}");
         assert!(err.contains("authorizes a write"), "{err}");
         assert!(err.contains("command line"), "{err}");
+    }
+
+    /// `centos-contribute contribute --fork` forks a package on GitLab
+    /// without asking.
+    #[test]
+    fn refuses_to_default_a_fork() {
+        #[derive(Parser)]
+        struct ForkCli {
+            #[command(subcommand)]
+            command: ForkCommand,
+        }
+        #[derive(clap::Subcommand)]
+        enum ForkCommand {
+            Contribute {
+                #[arg(long)]
+                fork: bool,
+            },
+        }
+        let cmd = augment_command(ForkCli::command());
+        let matches = cmd
+            .clone()
+            .try_get_matches_from(["demo", "contribute"])
+            .unwrap();
+        let table: toml::Table = "[contribute]\nfork = true".parse().unwrap();
+        let err = plan_injections(&cmd, &matches, &table).unwrap_err();
+        assert!(err.contains("--fork authorizes a write"), "{err}");
     }
 
     #[test]

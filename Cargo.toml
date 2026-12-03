@@ -35,6 +35,7 @@ members = [
     "crates/sandogasa-rpmvercmp",
     "crates/sandogasa-sourcehut",
     "tools/cbspkg",
+    "tools/centos-contribute",
     "tools/cpu-sig-tracker",
     "tools/dbranch",
     "tools/ebranch",
