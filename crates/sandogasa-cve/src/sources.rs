@@ -33,6 +33,9 @@ pub struct Endpoints {
     pub github: Option<String>,
     /// In place of `https://api.osv.dev`.
     pub osv: Option<String>,
+    /// In place of `https://services.nvd.nist.gov`, for the requests
+    /// made without an [`crate::NvdCache`] ([`crate::disclosure`]).
+    pub nvd: Option<String>,
 }
 
 impl Endpoints {
@@ -60,6 +63,12 @@ impl Endpoints {
         self
     }
 
+    /// NVD asked at `base`.
+    pub fn with_nvd(mut self, base: impl Into<String>) -> Self {
+        self.nvd = Some(base.into());
+        self
+    }
+
     /// `url` with its service's address replaced, when that service has
     /// an endpoint of its own; as it is otherwise.
     pub fn rebase(&self, url: &str) -> String {
@@ -68,6 +77,7 @@ impl Endpoints {
             ("https://cveawg.mitre.org", &self.cveorg),
             ("https://api.github.com", &self.github),
             ("https://api.osv.dev", &self.osv),
+            ("https://services.nvd.nist.gov", &self.nvd),
         ];
         for (own, base) in services {
             if let (Some(base), Some(rest)) = (base, url.strip_prefix(own)) {
@@ -322,7 +332,12 @@ mod tests {
             .with_redhat("http://127.0.0.1:1/")
             .with_cveorg("http://127.0.0.1:2")
             .with_github("http://127.0.0.1:3")
-            .with_osv("http://127.0.0.1:4");
+            .with_osv("http://127.0.0.1:4")
+            .with_nvd("http://127.0.0.1:5");
+        assert_eq!(
+            e.rebase("https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=CVE-1"),
+            "http://127.0.0.1:5/rest/json/cves/2.0?cveId=CVE-1"
+        );
         assert_eq!(
             e.rebase(&crate::severity::redhat_url("CVE-1")),
             "http://127.0.0.1:1/hydra/rest/securitydata/cve/CVE-1.json"

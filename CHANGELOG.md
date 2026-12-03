@@ -87,6 +87,33 @@ the sponsee has pushed newer commits. `--sponsor` asks for this and
 `--no-sponsor` turns it off, for example on a team's package whose last
 entry a colleague signed (Resolves #336).
 
+### sandogasa-cve tells whether a CVE is public yet
+
+`cpu-sig-tracker sync-updates` lists an update only once every CVE it
+fixes is public, and the check behind that lived inside the tool: Red
+Hat's security data, then cve.org, then NVD. No other tool could ask
+the same before putting a CVE's details where anyone can read them. The
+check is now `sandogasa-cve`'s `disclosure` module (`record`), and
+`sync-updates` lists what it listed.
+
+The answer is a `Record`, where the tool's check said yes or no:
+`Public`, `Pending` for a CVE Red Hat knows with its disclosure still
+to come, and `Missing` for an id no source has a record of. When no
+source could say, the `Error` names the sources asked, and a `Failure`
+for each says whether it could not be reached or what it answered
+instead. `sync-updates --verbose` says which of the two kept an update
+out.
+
+A page in place of Red Hat's record, or of NVD's answer, is such a
+failure now. It read as a CVE not disclosed yet, or as an id NVD does
+not have: `sync-updates` left the update out for both, and still does,
+with a warning.
+
+It asks at the `sources::Endpoints` it is given, where it read
+`cpu-sig-tracker`'s `CPU_SIG_TRACKER_*_BASE` variables itself, so
+`Endpoints` gains `nvd` and `with_nvd`. `cpu-sig-tracker` still reads
+those variables, and passes them on.
+
 ### dbranch's help and man page describe the whole tool
 
 `dbranch --help` and the man page said only that `dbranch` propagates a
@@ -9702,6 +9729,7 @@ workspace's own tests now do, and read fields by name. Affected:
 - sandogasa-copr: `ChrootState`, `PackageStatus`
 - sandogasa-distgit: `Pagination` (its other response models have been since 0.18.0)
 - sandogasa-bodhi: `OidcTokens` (its other response models have been since 0.18.0)
+
 ### sandogasa-forgejo: `issue_timeline`, and the models are `#[non_exhaustive]` (breaking)
 
 `Client::issue_timeline` fetches an issue's timeline — comments

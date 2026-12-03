@@ -15,12 +15,12 @@
 //! anonymously, so a confidential one is never seen, and its flag is
 //! checked as well. An update is listed only once it is public: every
 //! CVE it fixes disclosed (Red Hat's security data, else cve.org, else
-//! NVD), and its upstream merge request readable anonymously (`crate::disclosure`,
-//! #80). A source that cannot be reached leaves the update out of that
-//! run. Whether its Jira issue can be read only decides whether it is
-//! linked: Product Security's trackers stay private after disclosure,
-//! and an embargoed issue is unreadable to us either way. Left out means
-//! no row at all, not a placeholder.
+//! NVD), and its upstream merge request readable anonymously
+//! (`sandogasa_cve::disclosure`, #80). A source that cannot be reached
+//! leaves the update out of that run. Whether its Jira issue can be read
+//! only decides whether it is linked: Product Security's trackers stay
+//! private after disclosure, and an embargoed issue is unreadable to us
+//! either way. Left out means no row at all, not a placeholder.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -333,7 +333,10 @@ fn gather(verbose: bool) -> Result<Vec<Section>, Box<dyn std::error::Error>> {
         .build()?;
     // A CVE's answer, once per run: several releases' updates fix the
     // same one.
-    let mut disclosed: std::collections::HashMap<String, Result<bool, String>> = Default::default();
+    let mut disclosed: std::collections::HashMap<
+        String,
+        Result<sandogasa_cve::disclosure::Record, String>,
+    > = Default::default();
     let mut out = Vec::new();
     for release in releases {
         let built = builds(&release, verbose);
@@ -363,18 +366,29 @@ fn gather(verbose: bool) -> Result<Vec<Section>, Box<dyn std::error::Error>> {
                         if verbose {
                             eprintln!("[cpu-sig-tracker] checking {cve} is disclosed");
                         }
-                        let a = runtime.block_on(crate::disclosure::is_public(&http, cve));
+                        let a = runtime
+                            .block_on(sandogasa_cve::disclosure::record(
+                                &http,
+                                cve,
+                                &crate::jira_issue::cve_endpoints(),
+                            ))
+                            .map_err(|e| e.to_string());
                         disclosed.insert(cve.clone(), a.clone());
                         a
                     }
                 };
                 match answer {
-                    Ok(true) => {}
-                    Ok(false) => {
+                    Ok(said) if said.is_public() => {}
+                    Ok(said) => {
                         if verbose {
+                            let why = match said {
+                                sandogasa_cve::disclosure::Record::Missing => {
+                                    "no source has a record of it yet"
+                                }
+                                _ => "it is not disclosed yet",
+                            };
                             eprintln!(
-                                "[cpu-sig-tracker] {package} ({release}) left out: {cve} is \
-                                 not disclosed yet"
+                                "[cpu-sig-tracker] {package} ({release}) left out for {cve}: {why}"
                             );
                         }
                         public = false;

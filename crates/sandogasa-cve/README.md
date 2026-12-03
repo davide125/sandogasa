@@ -49,6 +49,15 @@ Where a CVE is fixed, and whether a build has that fix.
   `Record::as_nvd` gives it in the shape of NVD's answer, with none of
   NVD's product data, for a caller that reads a CVE through
   `sandogasa-nvd` and has no NVD record to read.
+- **`disclosure`** — whether a CVE is public yet (`record`): Red
+  Hat's security data has it with a `public_date` that has passed, or,
+  when Red Hat has no record, cve.org has published one, with NVD asked
+  only when cve.org does not answer. The answer is a `Record`: `Public`,
+  `Pending` for one Red Hat knows with its disclosure still to come, or
+  `Missing` for an id no source has a record of, and `is_public()` says
+  whether it is the first. A source that cannot be reached is an
+  `Error`, not an answer, for the caller to decide on: it says which
+  source failed, and each one's `Failure` says how.
 - **`severity`** — how severe a CVE is according to each source that
   says (`ratings`): Red Hat's security data, NVD's answer (with the
   CNA's and others' scores), cve.org's record (the CNA's score, then
@@ -63,8 +72,8 @@ Where a CVE is fixed, and whether a build has that fix.
 
 Used by `fedora-cve-triage` (closing CVE bugs a Bodhi update already
 fixes), `ebranch` (which CVE bugs a security update closes) and
-`cpu-sig-tracker` (a Proposed Update's Jira issue). DEVELOPMENT.md
-records the design decisions.
+`cpu-sig-tracker` (a Proposed Update's Jira issue, and whether its CVEs
+are public yet). DEVELOPMENT.md records the design decisions.
 
 ## License
 
