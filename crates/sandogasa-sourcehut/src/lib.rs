@@ -372,9 +372,14 @@ pub fn validate_token(host: &str, token: &str) -> Result<bool, Box<dyn std::erro
     let host = host_of(host);
     let url = format!("https://git.{host}/query");
     sandogasa_cli::ensure_secure_url(&url)?;
+    validate_token_at(&url, token)
+}
+
+/// [`validate_token`]'s request, sent to the `/query` endpoint `url`.
+fn validate_token_at(url: &str, token: &str) -> Result<bool, Box<dyn std::error::Error>> {
     let http = build_http_client(token)?;
     let resp = http
-        .post(&url)
+        .post(url)
         .json(&json!({ "query": "{ me { username } }" }))
         .send()?;
     let status = resp.status();
@@ -679,18 +684,168 @@ mod tests {
         assert!(err.contains("access denied"), "{err}");
     }
 
-    #[test]
-    fn validate_token_true_false() {
-        let mut ok = mockito::Server::new();
-        let _o = ok
+    /// A mock `/query` answering `body` with `status`.
+    fn answering(status: usize, body: &str) -> (mockito::ServerGuard, mockito::Mock) {
+        let mut server = mockito::Server::new();
+        let mock = server
             .mock("POST", "/query")
-            .with_status(200)
-            .with_body(r#"{"data":{"me":{"username":"michel"}}}"#)
+            .with_status(status)
+            .with_body(body)
             .create();
-        // validate_token builds its own client for https://git.<host>;
-        // exercise the parsing via a direct gql round-trip instead.
-        let client = mock_client(&ok.url());
-        let me: MeData = client.gql("git", "{ me { username } }", json!({})).unwrap();
-        assert_eq!(me.me.unwrap().username, "michel");
+        (server, mock)
+    }
+
+    /// A mock `/query` answering `body` to a request for the page at
+    /// `cursor` (`null` for the first).
+    fn page(server: &mut mockito::ServerGuard, cursor: Value, body: &str) -> mockito::Mock {
+        server
+            .mock("POST", "/query")
+            .match_body(mockito::Matcher::PartialJson(
+                json!({ "variables": { "cursor": cursor } }),
+            ))
+            .with_status(200)
+            .with_body(body)
+            .expect(1)
+            .create()
+    }
+
+    #[test]
+    fn a_client_queries_each_services_own_host() {
+        let client = Client::new("https://sr.ht/", "tok").unwrap();
+        assert_eq!(client.service_url("todo"), "https://todo.sr.ht/query");
+        assert_eq!(client.service_url("git"), "https://git.sr.ht/query");
+        assert!(Client::new("not a host", "tok").is_err());
+        // A token that cannot go in a header.
+        assert!(Client::new("sr.ht", "tok\n").is_err());
+        assert!(validate_token("not a host", "tok").is_err());
+    }
+
+    #[test]
+    fn a_token_is_valid_when_the_instance_names_its_user() {
+        let (s, _m) = answering(200, r#"{"data":{"me":{"username":"michel"}}}"#);
+        let url = format!("{}/query", s.url());
+        assert!(validate_token_at(&url, "tok").unwrap());
+        for body in [
+            r#"{"data":{"me":{"username":""}}}"#,
+            r#"{"data":{"me":null}}"#,
+            r#"{"data":null,"errors":[{"message":"insufficient scope"}]}"#,
+        ] {
+            let (s, _m) = answering(200, body);
+            let url = format!("{}/query", s.url());
+            assert!(!validate_token_at(&url, "tok").unwrap(), "{body}");
+        }
+        for status in [401, 403] {
+            let (s, _m) = answering(status, "");
+            let url = format!("{}/query", s.url());
+            assert!(!validate_token_at(&url, "tok").unwrap(), "{status}");
+        }
+        let (s, _m) = answering(502, "bad gateway");
+        let url = format!("{}/query", s.url());
+        let err = validate_token_at(&url, "tok").unwrap_err().to_string();
+        assert!(err.contains("token check failed: 502"), "{err}");
+        assert!(err.contains("bad gateway"), "{err}");
+    }
+
+    #[test]
+    fn ticket_events_and_commits_are_read_page_by_page() {
+        let mut server = mockito::Server::new();
+        let events = |when: &str, cursor: &str| {
+            format!(
+                r#"{{"data":{{"events":{{"results":[{{"created":"{when}",
+                "ticket":{{"ref":"~m/p#1","subject":"s"}},"changes":[]}}],"cursor":{cursor}}}}}}}"#
+            )
+        };
+        let p1 = page(
+            &mut server,
+            Value::Null,
+            &events("2026-06-20T00:00:00Z", r#""c2""#),
+        );
+        let p2 = page(
+            &mut server,
+            json!("c2"),
+            &events("2026-06-10T00:00:00Z", "null"),
+        );
+        let client = mock_client(&server.url());
+        assert_eq!(
+            client.ticket_events("2026-06-01T00:00:00Z").unwrap().len(),
+            2
+        );
+        p1.assert();
+        p2.assert();
+
+        let mut server = mockito::Server::new();
+        let log = |id: &str, cursor: &str| {
+            format!(
+                r#"{{"data":{{"user":{{"repository":{{"log":{{"results":[{{"id":"{id}",
+                "author":{{"name":"M","email":"m@x","time":"2026-06-10T00:00:00Z"}},
+                "committer":{{"name":"M","email":"m@x","time":"2026-06-10T00:00:00Z"}}}}],
+                "cursor":{cursor}}}}}}}}}}}"#
+            )
+        };
+        let p1 = page(&mut server, Value::Null, &log("aaa", r#""c2""#));
+        let p2 = page(&mut server, json!("c2"), &log("bbb", "null"));
+        let client = mock_client(&server.url());
+        let commits = client
+            .commits_since("michel", "dotfiles", "2026-06-01T00:00:00Z")
+            .unwrap();
+        let ids: Vec<_> = commits.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["aaa", "bbb"]);
+        p1.assert();
+        p2.assert();
+
+        let mut server = mockito::Server::new();
+        let repos = |name: &str, cursor: &str| {
+            format!(
+                r#"{{"data":{{"user":{{"repositories":{{"results":[{{"name":"{name}"}}],
+                "cursor":{cursor}}}}}}}}}"#
+            )
+        };
+        let p1 = page(&mut server, Value::Null, &repos("dotfiles", r#""c2""#));
+        let p2 = page(&mut server, json!("c2"), &repos("scripts", "null"));
+        let client = mock_client(&server.url());
+        assert_eq!(client.repositories("michel").unwrap().len(), 2);
+        p1.assert();
+        p2.assert();
+    }
+
+    #[test]
+    fn an_unknown_user_or_repository_reads_as_nothing() {
+        let (s, _m) = answering(200, r#"{"data":{"events":null,"user":null}}"#);
+        let client = mock_client(&s.url());
+        assert!(
+            client
+                .ticket_events("2026-06-01T00:00:00Z")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(client.repositories("nobody").unwrap().is_empty());
+        assert!(
+            client
+                .commits_since("nobody", "x", "2026-06-01T00:00:00Z")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(client.user_email("nobody").unwrap(), None);
+        let (s, _m) = answering(200, r#"{"data":{"user":{"repository":null}}}"#);
+        let client = mock_client(&s.url());
+        assert!(
+            client
+                .commits_since("michel", "gone", "2026-06-01T00:00:00Z")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_reply_without_data_or_json_is_an_error() {
+        let (s, _m) = answering(200, "<html>maintenance</html>");
+        let client = mock_client(&s.url());
+        let err = client.repositories("michel").unwrap_err().to_string();
+        assert!(err.contains("sr.ht git response parse error"), "{err}");
+        assert!(err.contains("maintenance"), "{err}");
+        let (s, _m) = answering(200, r#"{"data":null}"#);
+        let client = mock_client(&s.url());
+        let err = client.user_email("michel").unwrap_err().to_string();
+        assert_eq!(err, "sr.ht git query returned no data");
     }
 }
