@@ -290,6 +290,7 @@ fn list_dates(dates: &[NaiveDate]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use wiremock::matchers::{body_string_contains, method, path};
     use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -338,6 +339,10 @@ mod tests {
             None
         );
         assert_eq!(describe(&meetings[0]), "Wed 2026-11-04 16:00 UTC (entry 1)");
+        // A time that cannot be read: the day alone.
+        let odd: Meeting =
+            serde_json::from_value(occurrence(2, "2026-11-04", "late", "UTC")).unwrap();
+        assert_eq!(describe(&odd), "2026-11-04 (entry 2)");
     }
 
     #[test]
@@ -383,48 +388,74 @@ mod tests {
 
     const EDIT: &str = r#"<form method="post"><select name="calendar_name"><option selected value="hs">hs</option></select>
         <input name="meeting_name" type="text" value="Hyperscale SIG">
+        <input name="meeting_time_start" type="text" value="16:00">
         <input name="csrf_token" type="hidden" value="t"></form>"#;
 
     /// The calendar as it stands: the occurrences left, which a
-    /// cancellation takes one of out of.
+    /// cancellation takes one of out of, and whether reading it fails.
     #[derive(Clone)]
-    struct Calendar(Arc<Mutex<Vec<serde_json::Value>>>);
+    struct Calendar(Arc<Mutex<Vec<serde_json::Value>>>, Arc<AtomicBool>);
 
     impl Respond for Calendar {
         fn respond(&self, _: &Request) -> ResponseTemplate {
+            if self.1.load(Ordering::SeqCst) {
+                return ResponseTemplate::new(500);
+            }
             let left = self.0.lock().unwrap().clone();
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({"arguments": {}, "meetings": left}))
         }
     }
 
-    /// A delete that takes the occurrence on its `from_date` away.
-    struct Delete(Calendar, bool);
+    /// What a delete does to the calendar.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Then {
+        /// Nothing, though fedocal redirects as if it had.
+        Keep,
+        /// Takes the occurrence on its `from_date` away.
+        Remove,
+        /// Takes every occurrence away.
+        Sweep,
+        /// Removes the first occurrence, then fails.
+        RefuseSecond,
+        /// Removes the occurrence, after which the calendar cannot be read.
+        Break,
+    }
+
+    struct Delete(Calendar, Then, AtomicUsize);
 
     impl Respond for Delete {
         fn respond(&self, request: &Request) -> ResponseTemplate {
-            let body = String::from_utf8_lossy(&request.body).to_string();
-            if self.1
-                && let Some(date) = body.split("from_date=").nth(1)
-            {
-                let date = date.split('&').next().unwrap().to_string();
-                self.0
-                    .0
-                    .lock()
-                    .unwrap()
-                    .retain(|o| o["meeting_date"] != date.as_str());
+            let calls = self.2.fetch_add(1, Ordering::SeqCst);
+            let mut left = self.0.0.lock().unwrap();
+            match self.1 {
+                Then::Keep => {}
+                Then::Sweep => left.clear(),
+                Then::RefuseSecond if calls > 0 => return ResponseTemplate::new(500),
+                Then::Remove | Then::RefuseSecond | Then::Break => {
+                    let body = String::from_utf8_lossy(&request.body).to_string();
+                    let date = body.split("from_date=").nth(1).unwrap();
+                    let date = date.split('&').next().unwrap().to_string();
+                    left.retain(|o| o["meeting_date"] != date.as_str());
+                    if self.1 == Then::Break {
+                        self.0.1.store(true, Ordering::SeqCst);
+                    }
+                }
             }
             ResponseTemplate::new(302).insert_header("location", "/hs/")
         }
     }
 
-    async fn fedocal(deletes: bool) -> (MockServer, Calendar) {
+    async fn fedocal(then: Then) -> (MockServer, Calendar) {
         let server = MockServer::start().await;
-        let calendar = Calendar(Arc::new(Mutex::new(vec![
-            occurrence(11, "2026-11-04", "16:00:00", "UTC"),
-            occurrence(11, "2026-11-11", "16:00:00", "UTC"),
-            occurrence(11, "2026-11-18", "16:00:00", "UTC"),
-        ])));
+        let calendar = Calendar(
+            Arc::new(Mutex::new(vec![
+                occurrence(11, "2026-11-04", "16:00:00", "UTC"),
+                occurrence(11, "2026-11-11", "16:00:00", "UTC"),
+                occurrence(11, "2026-11-18", "16:00:00", "UTC"),
+            ])),
+            Arc::new(AtomicBool::new(false)),
+        );
         Mock::given(method("GET"))
             .and(path("/api/meetings/"))
             .respond_with(calendar.clone())
@@ -443,7 +474,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/meeting/delete/11/"))
             .and(body_string_contains("confirm_delete=y"))
-            .respond_with(Delete(calendar.clone(), deletes))
+            .respond_with(Delete(calendar.clone(), then, AtomicUsize::new(0)))
             .mount(&server)
             .await;
         (server, calendar)
@@ -462,7 +493,7 @@ mod tests {
 
     #[tokio::test]
     async fn occurrences_are_cancelled_after_a_confirmation() {
-        let (server, calendar) = fedocal(true).await;
+        let (server, calendar) = fedocal(Then::Remove).await;
         let client = Client::with_base_url(&server.uri());
         let yes = |q: &str, default: bool| {
             assert_eq!(q, "Cancel these 2 occurrence(s)?");
@@ -491,7 +522,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_meeting_is_named_by_its_calendar() {
-        let (server, calendar) = fedocal(true).await;
+        let (server, calendar) = fedocal(Then::Remove).await;
         let client = Client::with_base_url(&server.uri());
         let yes = |_: &str, _: bool| Ok(true);
         let mut a = args(&["2026-11-11"]);
@@ -525,7 +556,7 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_is_cancelled_unasked_or_unchecked() {
-        let (server, _) = fedocal(false).await;
+        let (server, _) = fedocal(Then::Keep).await;
         let client = Client::with_base_url(&server.uri());
         let asked = |_: &str, _: bool| -> Result<bool, String> { panic!("no question expected") };
         // A dry run, a "no", a day without an occurrence, no day at all.
@@ -578,5 +609,72 @@ mod tests {
             list_dates(&[day("2026-11-04"), day("2026-11-11")]),
             "2026-11-04, 2026-11-11"
         );
+    }
+    #[tokio::test]
+    async fn an_error_part_way_names_what_was_cancelled_before_it() {
+        let yes = |_: &str, _: bool| Ok(true);
+        let two = || args(&["2026-11-04", "2026-11-11"]);
+        // The second delete fails.
+        let (server, _) = fedocal(Then::RefuseSecond).await;
+        let client = Client::with_base_url(&server.uri());
+        let err = run(&client, &two(), yes, fake_login(server.uri()))
+            .await
+            .unwrap_err();
+        assert!(
+            err.starts_with("cannot cancel the occurrence on 2026-11-11: ")
+                && err.ends_with(" (cancelled before it: 2026-11-04)"),
+            "{err}"
+        );
+        // The first delete takes the second occurrence with it.
+        let (server, _) = fedocal(Then::Sweep).await;
+        let client = Client::with_base_url(&server.uri());
+        let err = run(&client, &two(), yes, fake_login(server.uri()))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "the occurrence on 2026-11-11 is no longer there (cancelled before it: 2026-11-04)"
+        );
+        // The calendar cannot be read back after the first delete.
+        let (server, _) = fedocal(Then::Break).await;
+        let client = Client::with_base_url(&server.uri());
+        let err = run(&client, &two(), yes, fake_login(server.uri()))
+            .await
+            .unwrap_err();
+        assert!(
+            err.starts_with("cancelled 2026-11-04, but cannot read the calendar back: "),
+            "{err}"
+        );
+        assert!(!err.contains("cancelled before it"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_login_or_calendar_read_cancels_nothing() {
+        let (server, calendar) = fedocal(Then::Remove).await;
+        let client = Client::with_base_url(&server.uri());
+        let yes = |_: &str, _: bool| Ok(true);
+        let refused = || -> Result<Session, sandogasa_fedocal::Error> {
+            Err(sandogasa_fedocal::Error::Refused(vec!["no ticket".into()]))
+        };
+        let err = run(&client, &args(&["2026-11-04"]), yes, refused)
+            .await
+            .unwrap_err();
+        assert!(err.contains("no ticket"), "{err}");
+        let crashed = || -> Result<Session, sandogasa_fedocal::Error> { panic!("crashed") };
+        let err = run(&client, &args(&["2026-11-04"]), yes, crashed)
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("the login stopped: "), "{err}");
+        calendar.1.store(true, Ordering::SeqCst);
+        let err = run(
+            &client,
+            &args(&["2026-11-04"]),
+            yes,
+            fake_login(server.uri()),
+        )
+        .await
+        .unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(calendar.0.lock().unwrap().len(), 3);
     }
 }
