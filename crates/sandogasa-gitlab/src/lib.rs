@@ -1249,6 +1249,29 @@ impl GroupClient {
         Ok(Some(blocking_json_ok(resp, &format!("GitLab GET {url}"))?))
     }
 
+    /// The group's projects that are not archived, those of its
+    /// subgroups included, each with its full path
+    /// ([`GroupProject::path_with_namespace`]): what tells a project
+    /// still worked in from the archived ones a group keeps around,
+    /// which a project's own page does not say to an anonymous reader.
+    pub fn live_projects(&self) -> Result<Vec<GroupProject>, Box<dyn std::error::Error>> {
+        let url = format!(
+            "{}/api/v4/groups/{}/projects",
+            self.base_url,
+            self.group_path.replace('/', "%2F")
+        );
+        get_all_pages(
+            &self.http,
+            &url,
+            &[
+                ("simple", "true"),
+                ("archived", "false"),
+                ("include_subgroups", "true"),
+            ],
+            &[],
+        )
+    }
+
     /// Create an empty project `path` in the group (`POST /projects`),
     /// with `visibility` `public`, `internal` or `private`.
     pub fn create_project(
@@ -1497,6 +1520,11 @@ pub fn token_verdict(base_url: &str, token: &str) -> sandogasa_cli::credential::
 pub struct GroupProject {
     pub name: String,
     pub path: String,
+    /// The project's full path, its group's included
+    /// (`redhat/centos-stream/src/kernel/centos-stream-10`); empty when
+    /// GitLab's answer did not carry one.
+    #[serde(default)]
+    pub path_with_namespace: String,
 }
 
 /// List all projects under a GitLab group (public, no auth needed).
@@ -2371,6 +2399,63 @@ mod tests {
             })
             .unwrap();
         mock.assert();
+    }
+
+    #[test]
+    fn live_projects_asks_for_unarchived_ones_with_subgroups() {
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock(
+                "GET",
+                "/api/v4/groups/redhat%2Fcentos-stream%2Fsrc/projects",
+            )
+            .match_query(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::UrlEncoded("archived".into(), "false".into()),
+                mockito::Matcher::UrlEncoded("include_subgroups".into(), "true".into()),
+                mockito::Matcher::UrlEncoded("simple".into(), "true".into()),
+                mockito::Matcher::UrlEncoded("page".into(), "1".into()),
+            ]))
+            .with_status(200)
+            .with_body(
+                r#"[{"name": "qemu-kvm", "path": "qemu-kvm",
+                     "path_with_namespace": "redhat/centos-stream/src/qemu-kvm"},
+                    {"name": "centos-stream-10", "path": "centos-stream-10",
+                     "path_with_namespace":
+                         "redhat/centos-stream/src/kernel/centos-stream-10"},
+                    {"name": "old", "path": "old"}]"#,
+            )
+            .create();
+        let group = GroupClient::new(&server.url(), "redhat/centos-stream/src", "").unwrap();
+        let projects = group.live_projects().unwrap();
+        mock.assert();
+        let paths: Vec<&str> = projects
+            .iter()
+            .map(|p| p.path_with_namespace.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "redhat/centos-stream/src/qemu-kvm",
+                "redhat/centos-stream/src/kernel/centos-stream-10",
+                // An answer without the full path reads as none.
+                ""
+            ]
+        );
+        assert_eq!(projects[0].path, "qemu-kvm");
+    }
+
+    #[test]
+    fn live_projects_reports_a_group_gitlab_does_not_have() {
+        let mut server = mockito::Server::new();
+        server
+            .mock("GET", "/api/v4/groups/nope/projects")
+            .match_query(mockito::Matcher::Any)
+            .with_status(404)
+            .with_body(r#"{"message": "404 Group Not Found"}"#)
+            .create();
+        let group = GroupClient::new(&server.url(), "nope", "").unwrap();
+        let err = group.live_projects().unwrap_err().to_string();
+        assert!(err.contains("404"), "{err}");
     }
 
     #[test]

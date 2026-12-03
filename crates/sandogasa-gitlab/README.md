@@ -15,6 +15,8 @@ management and work-item status tracking.
   branch filter, `start_pull_mirror`, `pull_mirror` for its
   `update_status`), through the `/projects/:id/mirror/pull` API of
   GitLab 17.6 and later (Premium and Ultimate)
+- List a group's unarchived projects, those of its subgroups included,
+  each with its full path (`GroupClient::live_projects`)
 - URL parsing utilities for GitLab project and issue URLs
 
 ## Usage

@@ -26,6 +26,17 @@ runs other programs for some compressions, which it is kept from.
 Debian's `.deb` and source packages are planned, and can be added without
 breaking a caller. The tools move to the crate later, in #461 (Resolves #459).
 
+### sandogasa-gitlab lists a group's live projects
+
+A group on GitLab keeps archived projects beside the ones still worked
+in, and what GitLab answers an anonymous reader about a single project
+does not say which it is: CentOS Stream's source-git group holds many
+archived mirrors of packages that went back to dist-git.
+`GroupClient` gains `live_projects`, which lists a group's unarchived
+projects, those of its subgroups included, and `GroupProject` gains
+`path_with_namespace`, the full path that tells a subgroup's project
+from the group's own.
+
 ### cpu-sig-tracker sync-updates gets past a CVE source that is stuck
 
 `cpu-sig-tracker sync-updates` stopped for good, without a word, when a
