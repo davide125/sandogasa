@@ -214,4 +214,35 @@ mod tests {
         assert_eq!(r.instance, "koji.fedoraproject.org");
         assert_eq!(r.id, 100);
     }
+
+    #[test]
+    fn a_bad_id_or_a_url_without_one_is_named_in_the_error() {
+        let err = |input: &str| parse_ref(input, Some("koji")).unwrap_err().to_string();
+        assert_eq!(err("build:12x"), "invalid build ID: 12x");
+        assert_eq!(err("task:"), "invalid task ID: ");
+        assert_eq!(
+            parse_ref("task:1", None).unwrap_err().to_string(),
+            "--instance required for bare IDs"
+        );
+        assert_eq!(
+            err("https://koji.fedoraproject.org"),
+            "cannot parse URL: https://koji.fedoraproject.org"
+        );
+        for url in [
+            "https://koji.fedoraproject.org/koji/buildinfo",
+            "https://koji.fedoraproject.org/koji/taskinfo?taskID=abc",
+            "https://koji.fedoraproject.org/koji/packageinfo?packageID=7",
+        ] {
+            assert_eq!(
+                err(url),
+                format!("cannot extract build/task ID from URL: {url}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_reference_type_prints_as_the_word_koji_uses() {
+        assert_eq!(RefType::Build.to_string(), "build");
+        assert_eq!(RefType::Task.to_string(), "task");
+    }
 }
