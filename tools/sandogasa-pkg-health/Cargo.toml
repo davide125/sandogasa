@@ -32,5 +32,6 @@ sandogasa-build = { workspace = true }
 [dev-dependencies]
 sandogasa-bugzilla = { workspace = true, features = ["test-support"] }
 sandogasa-cli = { workspace = true, features = ["man"] }
+sandogasa-koji = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }
 wiremock = { workspace = true }

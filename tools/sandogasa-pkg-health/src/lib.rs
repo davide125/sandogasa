@@ -42,36 +42,15 @@ mod schema_tests {
             .join("data")
             .join("health-report.schema.json");
         let generated = json_schema();
-
         if std::env::var("UPDATE_SCHEMA").is_ok() {
             std::fs::write(&schema_path, &generated).expect("failed to write schema");
-            eprintln!("Updated {}", schema_path.display());
-            return;
         }
-
-        let committed = std::fs::read_to_string(&schema_path).unwrap_or_else(|_| {
-            panic!(
-                "Schema file not found at {}. Run:\n  \
-                 UPDATE_SCHEMA=1 cargo test -p sandogasa-pkg-health schema_up_to_date",
-                schema_path.display()
-            )
-        });
-
-        if generated != committed {
-            for (i, (a, b)) in generated.lines().zip(committed.lines()).enumerate() {
-                if a != b {
-                    panic!(
-                        "Schema is out of date (first difference at line {}). Run:\n  \
-                         UPDATE_SCHEMA=1 cargo test -p sandogasa-pkg-health schema_up_to_date\n\n\
-                         expected: {a}\n  actual: {b}",
-                        i + 1
-                    );
-                }
-            }
-            panic!(
-                "Schema is out of date (line count differs). Run:\n  \
-                 UPDATE_SCHEMA=1 cargo test -p sandogasa-pkg-health schema_up_to_date"
-            );
-        }
+        let committed = std::fs::read_to_string(&schema_path).unwrap_or_default();
+        assert!(
+            generated == committed,
+            "{} is out of date or missing. Run:\n  \
+             UPDATE_SCHEMA=1 cargo test -p sandogasa-pkg-health schema_up_to_date",
+            schema_path.display()
+        );
     }
 }

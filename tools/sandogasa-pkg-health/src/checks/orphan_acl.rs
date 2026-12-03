@@ -116,4 +116,60 @@ mod tests {
                 .unwrap()
         );
     }
+    /// A context whose services are at `uri`, with the workspace
+    /// `ws` if any.
+    fn ctx(uri: &str, ws: Option<crate::context::WorkspaceFacts>) -> Context {
+        let mut ctx = Context::for_test(
+            std::sync::Arc::new(sandogasa_bugzilla::BzClient::new(uri)),
+            std::sync::Arc::new(sandogasa_distgit::DistGitClient::with_base_url(uri)),
+            std::collections::BTreeMap::new(),
+            None,
+        );
+        ctx.workspace = ws.map(std::sync::Arc::new);
+        ctx
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_acl_left_on_an_orphaned_package_is_read_from_dist_git() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/0/rpms/ccze"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_users": {
+                    "owner": ["orphan"], "admin": [], "commit": ["salimma"],
+                    "collaborator": [], "ticket": []
+                },
+                "access_groups": {
+                    "admin": [], "commit": [], "collaborator": [], "ticket": []
+                },
+                "name": "ccze", "namespace": "rpms"
+            })))
+            .mount(&server)
+            .await;
+        let ws = crate::context::WorkspaceFacts {
+            user: Some("salimma".into()),
+            ..Default::default()
+        };
+        let ctx = ctx(&server.uri(), Some(ws));
+        assert!(OrphanAcl.needs_workspace());
+        assert!(!OrphanAcl.description().is_empty());
+        assert_eq!(OrphanAcl.id(), "orphan_acl");
+        let _ = OrphanAcl.cost_tier();
+        let data = OrphanAcl.run("ccze", None, &ctx).unwrap().data;
+        assert!(data["lingering"].as_bool().unwrap());
+        assert!(
+            OrphanAcl
+                .format_result(&data)
+                .contains("salimma still holds an ACL")
+        );
+        let err = OrphanAcl.run("gone", None, &ctx).unwrap_err();
+        assert!(err.starts_with("dist-git ACL lookup failed"), "{err}");
+        assert!(
+            OrphanAcl
+                .run("ccze", None, &self::ctx(&server.uri(), None))
+                .is_err()
+        );
+    }
 }

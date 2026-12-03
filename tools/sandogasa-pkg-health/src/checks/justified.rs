@@ -51,3 +51,40 @@ impl HealthCheck for Justified {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A context whose services are at `uri`, with the workspace
+    /// `ws` if any.
+    fn ctx(uri: &str, ws: Option<crate::context::WorkspaceFacts>) -> Context {
+        let mut ctx = Context::for_test(
+            std::sync::Arc::new(sandogasa_bugzilla::BzClient::new(uri)),
+            std::sync::Arc::new(sandogasa_distgit::DistGitClient::with_base_url(uri)),
+            std::collections::BTreeMap::new(),
+            None,
+        );
+        ctx.workspace = ws.map(std::sync::Arc::new);
+        ctx
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_package_is_justified_when_an_essential_inventory_names_it() {
+        let mut ws = crate::context::WorkspaceFacts::default();
+        ws.essential.insert("kept".into());
+        let ctx = ctx("http://127.0.0.1:9", Some(ws));
+        assert!(Justified.needs_workspace());
+        assert_eq!(Justified.cost_tier(), CostTier::Cheap);
+        let kept = Justified.run("kept", None, &ctx).unwrap().data;
+        assert_eq!(Justified.format_result(&kept), "in an essential inventory");
+        let other = Justified.run("other", None, &ctx).unwrap().data;
+        assert!(
+            Justified
+                .format_result(&other)
+                .contains("kondo would offer to cull it")
+        );
+        let without = super::tests::ctx("http://127.0.0.1:9", None);
+        assert!(Justified.run("kept", None, &without).is_err());
+    }
+}

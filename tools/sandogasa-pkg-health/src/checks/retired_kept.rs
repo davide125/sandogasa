@@ -95,4 +95,57 @@ mod tests {
         assert!(format(&verdict(true, true, false)).contains("move it to a retired inventory"));
         assert_eq!(format(&verdict(false, false, false)), "active in rawhide");
     }
+    /// A context whose services are at `uri`, with the workspace
+    /// `ws` if any.
+    fn ctx(uri: &str, ws: Option<crate::context::WorkspaceFacts>) -> Context {
+        let mut ctx = Context::for_test(
+            std::sync::Arc::new(sandogasa_bugzilla::BzClient::new(uri)),
+            std::sync::Arc::new(sandogasa_distgit::DistGitClient::with_base_url(uri)),
+            std::collections::BTreeMap::new(),
+            None,
+        );
+        ctx.workspace = ws.map(std::sync::Arc::new);
+        ctx
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retired_package_kept_outside_the_retired_inventory_is_found() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/rpms/old/raw/rawhide/f/dead.package"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("retired"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/rpms/broken/raw/rawhide/f/dead.package"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let mut ws = crate::context::WorkspaceFacts::default();
+        ws.essential.insert("old".into());
+        let ctx = ctx(&server.uri(), Some(ws));
+        assert!(RetiredKept.needs_workspace());
+        assert!(!RetiredKept.description().is_empty());
+        assert_eq!(RetiredKept.id(), "retired_kept");
+        let _ = RetiredKept.cost_tier();
+        let old = RetiredKept.run("old", None, &ctx).unwrap().data;
+        assert!(old["misplaced"].as_bool().unwrap());
+        assert!(
+            RetiredKept
+                .format_result(&old)
+                .contains("move it to a retired inventory")
+        );
+        let err = RetiredKept.run("broken", None, &ctx).unwrap_err();
+        assert!(
+            err.starts_with("dist-git retirement lookup failed"),
+            "{err}"
+        );
+        assert!(
+            RetiredKept
+                .run("old", None, &self::ctx(&server.uri(), None))
+                .is_err()
+        );
+    }
 }

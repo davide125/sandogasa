@@ -103,7 +103,28 @@ impl Context {
     /// Build a Context with default clients. Must be called from
     /// within a tokio runtime. Looks up FTBFS/FTI trackers once.
     pub async fn new(fedora_versions: &[u32], epel_versions: &[u32], verbose: bool) -> Self {
-        let bz = Arc::new(BzClient::new(BUGZILLA_URL));
+        Self::with_clients(
+            BzClient::new(BUGZILLA_URL),
+            DistGitClient::new(),
+            fedora_versions,
+            epel_versions,
+            verbose,
+            sandogasa_koji::is_available(),
+        )
+        .await
+    }
+
+    /// [`Context::new`] with these clients, and the koji CLI available
+    /// or not.
+    async fn with_clients(
+        bz: BzClient,
+        distgit: DistGitClient,
+        fedora_versions: &[u32],
+        epel_versions: &[u32],
+        verbose: bool,
+        koji_available: bool,
+    ) -> Self {
+        let bz = Arc::new(bz);
 
         if verbose {
             eprintln!("[pkg-health] looking up FTBFS/FTI tracker bugs");
@@ -130,7 +151,7 @@ impl Context {
         // The pending_update check verifies "stale" against Koji;
         // without the CLI it degrades (spec-only classification),
         // so warn once here rather than per package.
-        let koji: Option<Arc<KojiLookup>> = if sandogasa_koji::is_available() {
+        let koji: Option<Arc<KojiLookup>> = if koji_available {
             Some(Arc::new(|tag: &str, package: &str| {
                 sandogasa_koji::latest_tagged(tag, package, None).map(|b| b.map(|tb| tb.nvr))
             }))
@@ -145,7 +166,7 @@ impl Context {
 
         Self {
             runtime: Handle::current(),
-            distgit: Arc::new(DistGitClient::new()),
+            distgit: Arc::new(distgit),
             bz,
             fedora_versions: fedora_versions.to_vec(),
             epel_versions: epel_versions.to_vec(),
@@ -251,5 +272,99 @@ mod tests {
         let ids = fetch_version_trackers(&BzClient::new(&server.uri()), "F45").await;
         assert_eq!(ids.ftbfs, HashSet::from([100]));
         assert_eq!(ids.fti, HashSet::from([200]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_release_s_trackers_are_looked_up_once_and_koji_asked_if_there() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer};
+        let server = MockServer::start().await;
+        let tracker = |id: u64, alias: &str| {
+            serde_json::json!({
+                "id": id, "summary": "tracker", "status": "NEW", "resolution": "",
+                "product": "Fedora", "component": ["distribution"],
+                "severity": "unspecified", "priority": "unspecified",
+                "assigned_to": "a", "creator": "c",
+                "creation_time": "2026-01-01T00:00:00Z",
+                "last_change_time": "2026-01-01T00:00:00Z",
+                "alias": [alias], "blocks": [], "flags": []
+            })
+        };
+        Mock::given(method("GET"))
+            .and(path("/rest/bug"))
+            .respond_with({
+                let bugs = vec![
+                    tracker(1, "RAWHIDEFTBFS"),
+                    tracker(2, "F44FTBFS"),
+                    tracker(3, "EPEL9FailsToInstall"),
+                ];
+                move |r: &wiremock::Request| {
+                    wiremock::ResponseTemplate::new(200).set_body_json(
+                        sandogasa_bugzilla::test_support::answer(&bugs, r.url.query()),
+                    )
+                }
+            })
+            .mount(&server)
+            .await;
+        let ctx = |koji| {
+            Context::with_clients(
+                BzClient::new(&server.uri()),
+                DistGitClient::with_base_url(&server.uri()),
+                &[44],
+                &[9],
+                true,
+                koji,
+            )
+        };
+        let without = ctx(false).await;
+        assert!(without.koji.is_none());
+        let keys: Vec<&str> = without.trackers.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["epel9", "f44", "rawhide"]);
+        assert!(without.trackers["f44"].ftbfs.contains(&2));
+        assert!(without.trackers["epel9"].fti.contains(&3));
+        // With koji, the latest build in a tag is asked of it.
+        let with = ctx(true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("koji.sh");
+        std::fs::write(
+            &script,
+            "echo 'Build  Tag  Built by'\necho '-----  ---  --------'\n\
+             echo 'foo-1.0-1.fc44  f44-updates  me'\n",
+        )
+        .unwrap();
+        let lookup = with.koji.clone().unwrap();
+        let found = tokio::task::spawn_blocking(move || {
+            sandogasa_koji::set_stand_in(Some(script));
+            let found = lookup("f44-updates", "foo");
+            sandogasa_koji::set_stand_in(None);
+            found
+        })
+        .await
+        .unwrap();
+        assert_eq!(found, Ok(Some("foo-1.0-1.fc44".to_string())));
+    }
+
+    #[test]
+    fn a_graph_adds_its_dependents_binaries_and_sources() {
+        let graph: sandogasa_closure::DepsGraph = serde_json::from_value(serde_json::json!({
+            "roots": ["app"],
+            "binary_sources": {
+                "app": "app", "libfoo": "foo", "libfoo-devel": "foo", "src:foo": "foo"
+            },
+            "requirers": {"libfoo.so.1()(64bit)": ["app"]},
+            "providers": {"libfoo.so.1()(64bit)": [
+                {"binary": "libfoo", "source": "foo", "repoid": "rawhide"}
+            ]}
+        }))
+        .unwrap();
+        let mut facts = WorkspaceFacts::default();
+        facts.add_graph(&graph);
+        facts.add_graph(&graph);
+        assert_eq!(facts.dependents["foo"], BTreeSet::from(["app".to_string()]));
+        assert_eq!(facts.binaries["foo"], ["libfoo", "libfoo-devel"]);
+        assert_eq!(
+            facts.graph_known,
+            BTreeSet::from(["app".to_string(), "foo".to_string()])
+        );
     }
 }

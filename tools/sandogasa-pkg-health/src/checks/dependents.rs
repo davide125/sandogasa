@@ -163,4 +163,35 @@ mod tests {
         );
         assert!(format(&verdict(&ws, "never-walked")).starts_with("not in the graph"));
     }
+    /// A context whose services are at `uri`, with the workspace
+    /// `ws` if any.
+    fn ctx(uri: &str, ws: Option<crate::context::WorkspaceFacts>) -> Context {
+        let mut ctx = Context::for_test(
+            std::sync::Arc::new(sandogasa_bugzilla::BzClient::new(uri)),
+            std::sync::Arc::new(sandogasa_distgit::DistGitClient::with_base_url(uri)),
+            std::collections::BTreeMap::new(),
+            None,
+        );
+        ctx.workspace = ws.map(std::sync::Arc::new);
+        ctx
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_check_reads_the_workspace_s_graph() {
+        let ctx = ctx("http://127.0.0.1:9", Some(facts()));
+        assert!(Dependents.needs_workspace());
+        assert!(!Dependents.description().is_empty());
+        assert_eq!(Dependents.id(), "dependents");
+        let _ = Dependents.cost_tier();
+        let data = Dependents.run("rust-anyhow", None, &ctx).unwrap().data;
+        assert_eq!(
+            Dependents.format_result(&data),
+            format(&verdict(&facts(), "rust-anyhow"))
+        );
+        assert!(
+            Dependents
+                .run("app", None, &self::ctx("http://127.0.0.1:9", None))
+                .is_err()
+        );
+    }
 }
