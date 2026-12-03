@@ -129,6 +129,50 @@ pub struct PkgInfo {
     pub files: Vec<String>,
 }
 
+/// A package that answers to a name, a Provide or a file path, as
+/// [`Fedrq::providers`] lists them: enough to tell a source package
+/// from a binary one, what a binary one was built from, and whose build
+/// it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Provider {
+    /// The package's own name.
+    pub name: String,
+    /// Its architecture: `src` for a source package.
+    pub arch: String,
+    /// The source package a binary package was built from; `None` for a
+    /// source package.
+    pub source: Option<String>,
+    /// Its release, dist tag included (`3.el10`, `1.hs.el10`).
+    pub release: String,
+    /// Its Vendor tag (`CentOS`, `Fedora Project`), when it has one.
+    pub vendor: Option<String>,
+}
+
+impl Provider {
+    /// A provider, field by field: for callers that fake a lookup.
+    pub fn new(
+        name: impl Into<String>,
+        arch: impl Into<String>,
+        source: Option<&str>,
+        release: impl Into<String>,
+        vendor: Option<&str>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            arch: arch.into(),
+            source: source.map(str::to_string),
+            release: release.into(),
+            vendor: vendor.map(str::to_string),
+        }
+    }
+
+    /// Whether it is a source package.
+    pub fn is_source(&self) -> bool {
+        self.arch == "src" || self.arch == "nosrc"
+    }
+}
+
 /// Every path a file may be shipped under for a requirement on `path`:
 /// the path itself, then where the merges put it. `/bin`, `/sbin`,
 /// `/lib` and `/lib64` are symlinks into `/usr`, and since Fedora 42
@@ -1044,6 +1088,31 @@ impl Fedrq {
         Ok(result.iter().any(|s| !s.is_empty() && s != "(none)"))
     }
 
+    /// The packages that answer to any of `what`: a source package of
+    /// that name, and each binary package that is named so, provides it
+    /// or ships it as a file, with the source it was built from.
+    ///
+    /// One query, `fedrq pkgs -P -F line:name,arch,source_name,release,vendor`,
+    /// says both whether a name is a source package here and what
+    /// builds it when it is not: `zlib` is a source package in c9s, and
+    /// in c10s a Provide of `zlib-ng-compat`, built from `zlib-ng`.
+    /// Rows come once per architecture a repository carries.
+    pub fn providers<S: AsRef<std::ffi::OsStr>>(&self, what: &[S]) -> Result<Vec<Provider>, Error> {
+        if what.is_empty() {
+            return Ok(vec![]);
+        }
+        self.query(
+            &[
+                "pkgs",
+                "-P",
+                "-F",
+                "line:name,arch,source_name,release,vendor",
+            ],
+            what,
+        )
+        .map(parse_provider_lines)
+    }
+
     /// Return the BuildRequires of a source package.
     pub fn src_buildrequires(&self, srpm: &str) -> Result<Vec<String>, Error> {
         self.query(&["pkgs", "--src", "-F", "requires"], &[srpm])
@@ -1140,6 +1209,39 @@ fn parse_source_vr_lines(raw: Vec<String>) -> Vec<(String, String)> {
         .filter(|(_, version, release)| !version.is_empty() && !release.is_empty())
         .map(|(source, version, release)| (source, format!("{version}-{release}")))
         .collect()
+}
+
+/// `name : arch : source_name : release : vendor` rows, as
+/// [`Fedrq::providers`] asks for them, deduplicated in the order
+/// printed. A column fedrq has nothing for reads `(none)`: a source
+/// package's source, a package with no Vendor. A row short of a column
+/// is dropped.
+fn parse_provider_lines(raw: Vec<String>) -> Vec<Provider> {
+    let stated = |column: &str| {
+        let column = column.trim();
+        (!column.is_empty() && column != "(none)").then(|| column.to_string())
+    };
+    let mut out: Vec<Provider> = Vec::new();
+    for line in &raw {
+        let parts: Vec<&str> = line.splitn(5, " : ").collect();
+        let [name, arch, source, release, vendor] = parts[..] else {
+            continue;
+        };
+        let (Some(name), Some(arch)) = (stated(name), stated(arch)) else {
+            continue;
+        };
+        let provider = Provider {
+            name,
+            arch,
+            source: stated(source),
+            release: release.trim().to_string(),
+            vendor: stated(vendor),
+        };
+        if !out.contains(&provider) {
+            out.push(provider);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1298,6 +1400,97 @@ mod tests {
         assert_eq!(fq.repo.as_deref(), Some("@epel"));
         assert_eq!(fq.enabled, ["a", "b"]);
         assert_eq!(Fedrq::default().with_branch(None).branch, None);
+    }
+
+    #[test]
+    fn providers_asks_one_query_for_sources_binaries_and_their_vendor() {
+        // A row comes once for each architecture a repository carries.
+        let (dir, f) = answering(
+            "zlib-ng : src : (none) : 3.el10 : CentOS\n\
+             zlib-ng-compat : x86_64 : zlib-ng : 3.el10 : CentOS\n\
+             zlib-ng-compat : x86_64 : zlib-ng : 3.el10 : CentOS\n",
+            0,
+        );
+        assert_eq!(
+            f.providers(&["zlib-ng", "/usr/lib64/libz.so.1"]).unwrap(),
+            [
+                Provider::new("zlib-ng", "src", None, "3.el10", Some("CentOS")),
+                Provider::new(
+                    "zlib-ng-compat",
+                    "x86_64",
+                    Some("zlib-ng"),
+                    "3.el10",
+                    Some("CentOS")
+                ),
+            ]
+        );
+        assert_eq!(
+            asked(&dir),
+            "pkgs -P -F line:name,arch,source_name,release,vendor -b rawhide \
+             -- zlib-ng /usr/lib64/libz.so.1"
+        );
+
+        // A release fedrq does not know is an error, not an empty answer.
+        let (_dir, f) = answering("", 1);
+        let err = f.providers(&["zlib"]).unwrap_err();
+        assert!(matches!(err, Error::Exit { .. }), "{err:?}");
+
+        // Nothing to ask about is not a query for everything: fedrq is
+        // not run at all.
+        let (dir, f) = answering("everything\n", 0);
+        assert!(f.providers::<&str>(&[]).unwrap().is_empty());
+        assert!(!dir.path().join("args").exists());
+    }
+
+    #[test]
+    fn parse_provider_lines_tells_sources_binaries_and_vendors() {
+        // As c10s and EPEL 10 answered on 2026-12-03.
+        let raw = [
+            "bash : src : (none) : 7.el10 : Koji",
+            "bash : x86_64 : bash : 7.el10 : Koji",
+            "bash : x86_64 : bash : 7.el10 : Koji",
+            "zlib-ng-compat-devel : x86_64 : zlib-ng : 3.el10 : CentOS",
+            "htop : x86_64 : htop : 5.el10_0 : Fedora Project",
+            "odd : noarch : odd : 1.el10 : (none)",
+            "strange : noarch : strange : 1.el10 : Vendor : with a colon",
+            "(none) : x86_64 : x : 1 : y",
+            "garbage line",
+            "",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        let got = parse_provider_lines(raw);
+        assert_eq!(
+            got,
+            [
+                Provider::new("bash", "src", None, "7.el10", Some("Koji")),
+                Provider::new("bash", "x86_64", Some("bash"), "7.el10", Some("Koji")),
+                Provider::new(
+                    "zlib-ng-compat-devel",
+                    "x86_64",
+                    Some("zlib-ng"),
+                    "3.el10",
+                    Some("CentOS")
+                ),
+                Provider::new(
+                    "htop",
+                    "x86_64",
+                    Some("htop"),
+                    "5.el10_0",
+                    Some("Fedora Project")
+                ),
+                Provider::new("odd", "noarch", Some("odd"), "1.el10", None),
+                Provider::new(
+                    "strange",
+                    "noarch",
+                    Some("strange"),
+                    "1.el10",
+                    Some("Vendor : with a colon")
+                ),
+            ]
+        );
+        assert!(got[0].is_source());
+        assert!(!got[1].is_source());
     }
 
     #[test]

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### sandogasa-fedrq asks one query for a name's source package
+
+Telling whether a name is a source package in a release, and what
+builds it when it is not, took two `fedrq` runs (`src_exists`, then
+`resolve_to_source`), each paying fedrq's start-up. `Fedrq::providers`
+asks once, for names or file paths: each `Provider` is a source package
+of that name, or a binary package named so, providing it or shipping
+it, with the source package it was built from, its release and its
+Vendor.
+
 ### cbspkg build no longer asks about an `%autochangelog` behind Release after a merge
 
 `cbspkg build` on Hyperscale's `mstflint`, whose top commit on
