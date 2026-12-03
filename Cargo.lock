@@ -875,6 +875,7 @@ dependencies = [
  "sandogasa-rpmvercmp",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

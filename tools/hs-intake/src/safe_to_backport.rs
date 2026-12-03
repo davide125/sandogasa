@@ -227,8 +227,8 @@ pub fn safe_to_backport(
     let provides = compare_provides::compare_provides(srpm, target_branch, source_branch)?;
     let requires = compare_requires::compare_requires(srpm, target_branch, source_branch)?;
 
-    let target_fq = Fedrq::for_branch(target_branch.to_string());
-    let source_fq = Fedrq::for_branch(source_branch.to_string());
+    let target_fq = compare::fedrq_for(target_branch);
+    let source_fq = compare::fedrq_for(source_branch);
 
     // Use the target branch's subpackage names for all reverse-dep checks,
     // since those are the subpackages being replaced.
@@ -253,7 +253,7 @@ pub fn safe_to_backport(
     reverse_deps.insert(target_branch.to_string(), target_affected);
 
     for branch in also_check {
-        let branch_fq = Fedrq::for_branch(branch.clone());
+        let branch_fq = compare::fedrq_for(branch);
         let affected = check_branch_reverse_deps(
             srpm,
             &branch_fq,
@@ -372,6 +372,55 @@ pub fn print_result(result: &BackportResult, srpm: &str, target_branch: &str, so
 mod tests {
     use super::*;
     use crate::compare::VersionChange;
+
+    #[test]
+    fn a_backport_that_drops_a_provide_names_who_requires_it() {
+        // foo 2 in f44 bumps libfoo's soname; c10s has foo 1, which bar
+        // links against, and EPEL 10 has nothing that needs foo.
+        let _d = compare::stand_in_fedrq(&[
+            ("pkgs.requires.c10s.foo", "gcc\nfoo-libs = 1.0\n"),
+            ("pkgs.requires.f44.foo", "gcc\nfoo-libs = 2.0\nmeson\n"),
+            ("subpkgs.name.c10s.foo", "foo\nfoo-libs\n"),
+            ("subpkgs.name.f44.foo", "foo\nfoo-libs\n"),
+            (
+                "subpkgs.provides.c10s.foo",
+                "foo = 1.0\nfoo-libs = 1.0\nlibfoo.so.1()(64bit)\n",
+            ),
+            (
+                "subpkgs.provides.f44.foo",
+                "foo = 2.0\nfoo-libs = 2.0\nlibfoo.so.2()(64bit)\n",
+            ),
+            ("subpkgs.requires.c10s.foo", "glibc\n"),
+            ("subpkgs.requires.f44.foo", "glibc\n"),
+            ("whatrequires.source.c10s.foo", "bar\nfoo\nbar\n"),
+            (
+                "subpkgs.requires.c10s.bar",
+                "glibc\nlibfoo.so.1()(64bit)\nlibfoo.so.1()(64bit)\n",
+            ),
+        ]);
+        let result = safe_to_backport("foo", "c10s", "f44", &["epel10".to_string()]).unwrap();
+        assert!(!result.safe);
+        // Its own subpackages are not build dependencies to compare.
+        assert_eq!(result.build_requires.added, ["meson"]);
+        assert_eq!(result.provides.removed, ["libfoo.so.1()(64bit)"]);
+        let c10s = &result.reverse_deps["c10s"];
+        assert_eq!(c10s.len(), 1);
+        assert_eq!(c10s[0].package, "bar");
+        let required = &c10s[0].affected_requires;
+        assert_eq!(required.len(), 1, "once, however often it is listed");
+        assert_eq!(required[0].required, "libfoo.so.1()(64bit)");
+        assert_eq!(required[0].target_provides, ["libfoo.so.1()(64bit)"]);
+        assert!(required[0].source_provides.is_empty());
+        assert!(result.reverse_deps["epel10"].is_empty());
+        assert!(
+            result
+                .concerns
+                .iter()
+                .any(|c| c == "1 package(s) on c10s depend on affected subpackages: bar"),
+            "{:?}",
+            result.concerns
+        );
+    }
 
     fn empty_result() -> CompareResult {
         CompareResult {

@@ -87,8 +87,8 @@ pub fn compare_attr(
     read: fn(&Fedrq, &str) -> Result<Vec<String>, crate::fedrq::Error>,
     filter_self: bool,
 ) -> Result<CompareResult, crate::fedrq::Error> {
-    let source_fq = Fedrq::for_branch(source_branch.to_string());
-    let target_fq = Fedrq::for_branch(target_branch.to_string());
+    let source_fq = fedrq_for(source_branch);
+    let target_fq = fedrq_for(target_branch);
 
     let mut source = read(&source_fq, srpm)?;
     let mut target = read(&target_fq, srpm)?;
@@ -342,6 +342,60 @@ pub fn print_result(
         "{}",
         format_result(result, label, source_branch, target_branch, show_unchanged)
     );
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A script run with `sh` in place of `fedrq`, for the tests on this
+    /// thread.
+    static STAND_IN: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Queries of `branch`, or in a test, of the stand-in for `fedrq` set
+/// for the calling thread.
+pub(crate) fn fedrq_for(branch: &str) -> Fedrq {
+    let fq = Fedrq::for_branch(branch.to_string());
+    #[cfg(test)]
+    if let Some(script) = STAND_IN.with(|s| s.borrow().clone()) {
+        return fq.with_stand_in(script);
+    }
+    fq
+}
+
+/// For this thread's tests, answer `fedrq` from `answers`: each a file
+/// named `<query>.<format>.<branch>.<first operand>`, holding the lines
+/// to print. A query with no such file prints nothing.
+#[cfg(test)]
+pub(crate) fn stand_in_fedrq(answers: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (key, lines) in answers {
+        std::fs::write(dir.path().join(key), lines).unwrap();
+    }
+    let script = dir.path().join("fedrq.sh");
+    std::fs::write(
+        &script,
+        format!(
+            r#"q=$1; shift
+fmt=; branch=; op=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -F) fmt=$2; shift 2;;
+    -b) branch=$2; shift 2;;
+    --) op=$2; break;;
+    *) shift;;
+  esac
+done
+f="{}/$q.$fmt.$branch.$op"
+[ -f "$f" ] && cat "$f"
+exit 0
+"#,
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    STAND_IN.with(|s| *s.borrow_mut() = Some(script));
+    dir
 }
 
 #[cfg(test)]
