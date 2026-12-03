@@ -672,4 +672,249 @@ mod tests {
         let token = cli_session_token(&http, &path, FEDORA_IDP).await.unwrap();
         assert_eq!(token, "abc123");
     }
+
+    /// A mock ID provider whose discovery document is `metadata`.
+    async fn provider(metadata: ResponseTemplate) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/openid-configuration"))
+            .respond_with(metadata)
+            .mount(&server)
+            .await;
+        sandogasa_cli::install_crypto_provider();
+        server
+    }
+
+    /// Discovery naming `/Token` and `/UserInfo` on `server`.
+    fn endpoints(server_uri: &str) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "token_endpoint": format!("{server_uri}/Token"),
+            "userinfo_endpoint": format!("{server_uri}/UserInfo"),
+        }))
+    }
+
+    async fn answer(server: &MockServer, verb: &str, at: &str, with: ResponseTemplate) {
+        Mock::given(method(verb))
+            .and(path(at))
+            .respond_with(with)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn the_username_is_the_nickname_userinfo_gives() {
+        let server = MockServer::start().await;
+        answer(
+            &server,
+            "GET",
+            "/.well-known/openid-configuration",
+            endpoints(&server.uri()),
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path("/UserInfo"))
+            .and(wiremock::matchers::header("authorization", "Bearer abc123"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "sub": "x", "nickname": "alice" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        sandogasa_cli::install_crypto_provider();
+        let http = reqwest::Client::new();
+        assert_eq!(
+            username(&http, &server.uri(), "abc123").await.unwrap(),
+            "alice"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_username_lookup_fails_with_what_went_wrong() {
+        sandogasa_cli::install_crypto_provider();
+        let http = reqwest::Client::new();
+        let server =
+            provider(ResponseTemplate::new(200).set_body_json(serde_json::json!({}))).await;
+        let err = username(&http, &server.uri(), "t").await.unwrap_err();
+        assert_eq!(err, "OIDC metadata has no userinfo_endpoint");
+
+        let server = MockServer::start().await;
+        answer(
+            &server,
+            "GET",
+            "/.well-known/openid-configuration",
+            endpoints(&server.uri()),
+        )
+        .await;
+        answer(&server, "GET", "/UserInfo", ResponseTemplate::new(401)).await;
+        let err = username(&http, &server.uri(), "t").await.unwrap_err();
+        assert!(err.starts_with("userinfo request failed"), "{err}");
+
+        let server = MockServer::start().await;
+        answer(
+            &server,
+            "GET",
+            "/.well-known/openid-configuration",
+            endpoints(&server.uri()),
+        )
+        .await;
+        answer(
+            &server,
+            "GET",
+            "/UserInfo",
+            ResponseTemplate::new(200).set_body_string("{}"),
+        )
+        .await;
+        let err = username(&http, &server.uri(), "t").await.unwrap_err();
+        assert!(err.starts_with("cannot parse userinfo"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_broken_discovery_document_fails_the_refresh() {
+        sandogasa_cli::install_crypto_provider();
+        let http = reqwest::Client::new();
+        let refresh = |uri: String| {
+            let http = http.clone();
+            async move { refresh_tokens(&http, &uri, BODHI_CLIENT_ID, BODHI_SCOPE, "r").await }
+        };
+        let server = provider(ResponseTemplate::new(404)).await;
+        let err = refresh(server.uri()).await.unwrap_err();
+        assert!(err.starts_with("OIDC metadata request failed"), "{err}");
+        let server = provider(ResponseTemplate::new(200).set_body_string("<html>")).await;
+        let err = refresh(server.uri()).await.unwrap_err();
+        assert!(err.starts_with("cannot parse OIDC metadata"), "{err}");
+        let server =
+            provider(ResponseTemplate::new(200).set_body_json(serde_json::json!({}))).await;
+        let err = refresh(server.uri()).await.unwrap_err();
+        assert_eq!(err, "OIDC metadata has no token_endpoint");
+    }
+
+    #[tokio::test]
+    async fn a_refused_or_garbled_refresh_says_to_log_in_again() {
+        sandogasa_cli::install_crypto_provider();
+        let http = reqwest::Client::new();
+        let server = MockServer::start().await;
+        answer(
+            &server,
+            "GET",
+            "/.well-known/openid-configuration",
+            endpoints(&server.uri()),
+        )
+        .await;
+        answer(
+            &server,
+            "POST",
+            "/Token",
+            ResponseTemplate::new(400).set_body_string("invalid_grant"),
+        )
+        .await;
+        sandogasa_cli::install_crypto_provider();
+        let err = refresh_tokens(&http, &server.uri(), BODHI_CLIENT_ID, BODHI_SCOPE, "r")
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("token refresh failed (HTTP 400 Bad Request): invalid_grant"),
+            "{err}"
+        );
+        assert!(err.contains("re-authenticate with the bodhi CLI"), "{err}");
+
+        let server = MockServer::start().await;
+        answer(
+            &server,
+            "GET",
+            "/.well-known/openid-configuration",
+            endpoints(&server.uri()),
+        )
+        .await;
+        answer(
+            &server,
+            "POST",
+            "/Token",
+            ResponseTemplate::new(200).set_body_string("{}"),
+        )
+        .await;
+        let err = refresh_tokens(&http, &server.uri(), BODHI_CLIENT_ID, BODHI_SCOPE, "r")
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("cannot parse refreshed tokens"), "{err}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_error_that_outlasts_the_retries_is_reported() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/down"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(u64::from(AUTH_RETRY_ATTEMPTS))
+            .mount(&server)
+            .await;
+        sandogasa_cli::install_crypto_provider();
+        let http = reqwest::Client::new();
+        let url = format!("{}/down", server.uri());
+        let err = send_with_retry("metadata", || http.get(&url))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "metadata failed after retries: HTTP 503 Service Unavailable"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_session_without_a_refresh_token_is_refused() {
+        sandogasa_cli::install_crypto_provider();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        let store = serde_json::json!({
+            "tokens": { FEDORA_IDP: { "access_token": "old", "expires_at": 1 } }
+        });
+        std::fs::write(&path, store.to_string()).unwrap();
+        let http = reqwest::Client::new();
+        let err = cli_session_token(&http, &path, FEDORA_IDP)
+            .await
+            .unwrap_err();
+        assert!(err.contains("expired and has no refresh token"), "{err}");
+    }
+
+    #[test]
+    fn a_cache_that_cannot_be_read_or_understood_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the file should be.
+        let err = load_tokens(dir.path(), FEDORA_IDP).unwrap_err();
+        assert!(err.starts_with("cannot read"), "{err}");
+        let tokens = OidcTokens {
+            access_token: "a".into(),
+            refresh_token: None,
+            expires_at: None,
+            extra: Default::default(),
+        };
+        let err = save_tokens(dir.path(), FEDORA_IDP, &tokens).unwrap_err();
+        assert!(err.starts_with("cannot read"), "{err}");
+
+        let path = dir.path().join("client.json");
+        let cases = [
+            ("not json", "cannot parse", "cannot parse"),
+            (
+                r#"{"tokens":{"https://id.fedoraproject.org/openidc":5}}"#,
+                "unexpected token format",
+                "",
+            ),
+            ("[]", "", "is not a JSON object"),
+            (r#"{"tokens":[]}"#, "", "'tokens' in"),
+        ];
+        for (contents, on_load, on_save) in cases {
+            std::fs::write(&path, contents).unwrap();
+            if !on_load.is_empty() {
+                let err = load_tokens(&path, FEDORA_IDP).unwrap_err();
+                assert!(err.starts_with(on_load), "{contents}: {err}");
+            }
+            if !on_save.is_empty() {
+                let err = save_tokens(&path, FEDORA_IDP, &tokens).unwrap_err();
+                assert!(err.contains(on_save), "{contents}: {err}");
+            }
+        }
+        // The directory it would go in is a file.
+        let err = save_tokens(&path.join("client.json"), FEDORA_IDP, &tokens).unwrap_err();
+        assert!(!err.is_empty());
+    }
 }
