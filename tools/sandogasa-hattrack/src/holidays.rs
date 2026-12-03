@@ -16,7 +16,7 @@
 //! response) are surfaced — we only know the country, not the
 //! subdivision, so a regional holiday could mislead.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -56,9 +56,32 @@ pub struct HolidayEntry {
 /// (unknown country, network failure, parse failure) — holidays
 /// are an enrichment, never load-bearing.
 pub async fn holidays_for(cc: &str, date: NaiveDate, refresh: bool) -> Vec<HolidayEntry> {
+    let cache = dirs::cache_dir().map(|d| d.join("sandogasa-hattrack").join("holidays"));
+    holidays_from(NAGER_BASE_URL, cache.as_deref(), cc, date, refresh).await
+}
+
+/// Format a holiday for the human-readable output: collapses
+/// the local name when it duplicates the canonical name.
+pub fn format_holiday(entry: &HolidayEntry) -> String {
+    if entry.local_name.is_empty() || entry.local_name == entry.name {
+        entry.name.clone()
+    } else {
+        format!("{} ({})", entry.name, entry.local_name)
+    }
+}
+
+/// [`holidays_for`], asking the Nager.Date API at `base` and keeping
+/// its answers under `cache`, when there is one.
+async fn holidays_from(
+    base: &str,
+    cache: Option<&Path>,
+    cc: &str,
+    date: NaiveDate,
+    refresh: bool,
+) -> Vec<HolidayEntry> {
     let cc = cc.to_uppercase();
     let year = date.year();
-    let all = match load_or_fetch(&cc, year, refresh).await {
+    let all = match load_or_fetch(base, cache, &cc, year, refresh).await {
         Ok(v) => v,
         Err(_) => return Vec::new(),
     };
@@ -72,21 +95,17 @@ pub async fn holidays_for(cc: &str, date: NaiveDate, refresh: bool) -> Vec<Holid
         .collect()
 }
 
-/// Format a holiday for the human-readable output: collapses
-/// the local name when it duplicates the canonical name.
-pub fn format_holiday(entry: &HolidayEntry) -> String {
-    if entry.local_name.is_empty() || entry.local_name == entry.name {
-        entry.name.clone()
-    } else {
-        format!("{} ({})", entry.name, entry.local_name)
-    }
-}
-
 /// Read the year's holiday list from disk, falling back to a
 /// Nager.Date fetch when the cache is missing or `refresh` is
 /// set.
-async fn load_or_fetch(cc: &str, year: i32, refresh: bool) -> Result<Vec<NagerHoliday>, String> {
-    let path = cache_path(cc, year);
+async fn load_or_fetch(
+    base: &str,
+    cache: Option<&Path>,
+    cc: &str,
+    year: i32,
+    refresh: bool,
+) -> Result<Vec<NagerHoliday>, String> {
+    let path = cache_path(cache, cc, year);
     if !refresh
         && let Some(ref p) = path
         && p.exists()
@@ -95,15 +114,15 @@ async fn load_or_fetch(cc: &str, year: i32, refresh: bool) -> Result<Vec<NagerHo
     {
         return Ok(parsed);
     }
-    let fetched = fetch_from_nager(cc, year).await?;
+    let fetched = fetch_from_nager(base, cc, year).await?;
     if let Some(p) = path {
         let _ = save_cache(&p, &fetched);
     }
     Ok(fetched)
 }
 
-async fn fetch_from_nager(cc: &str, year: i32) -> Result<Vec<NagerHoliday>, String> {
-    let url = format!("{NAGER_BASE_URL}/PublicHolidays/{year}/{cc}");
+async fn fetch_from_nager(base: &str, cc: &str, year: i32) -> Result<Vec<NagerHoliday>, String> {
+    let url = format!("{base}/PublicHolidays/{year}/{cc}");
     let resp = reqwest::get(&url).await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("Nager.Date returned HTTP {}", resp.status()));
@@ -113,16 +132,12 @@ async fn fetch_from_nager(cc: &str, year: i32) -> Result<Vec<NagerHoliday>, Stri
         .map_err(|e| e.to_string())
 }
 
-/// Resolve `$XDG_CACHE_HOME/sandogasa-hattrack/holidays/
-/// {CC}-{YEAR}.json`. Returns `None` if no cache directory can
-/// be determined (e.g. no `HOME`, weird headless env) — the
-/// lookup still works, just without caching.
-fn cache_path(cc: &str, year: i32) -> Option<PathBuf> {
-    let mut p = dirs::cache_dir()?;
-    p.push("sandogasa-hattrack");
-    p.push("holidays");
-    p.push(format!("{cc}-{year}.json"));
-    Some(p)
+/// `{CC}-{YEAR}.json` under `cache`, by default
+/// `$XDG_CACHE_HOME/sandogasa-hattrack/holidays/`. `None` if no cache
+/// directory can be determined (e.g. no `HOME`, weird headless env) —
+/// the lookup still works, just without caching.
+fn cache_path(cache: Option<&Path>, cc: &str, year: i32) -> Option<PathBuf> {
+    Some(cache?.join(format!("{cc}-{year}.json")))
 }
 
 fn save_cache(path: &std::path::Path, holidays: &[NagerHoliday]) -> std::io::Result<()> {
@@ -141,8 +156,44 @@ mod tests {
     fn cache_path_uppercases_country_code() {
         // Caller is responsible for uppercasing, so this just
         // confirms the filename uses what it got.
-        let p = cache_path("IE", 2026).unwrap();
-        assert!(p.to_string_lossy().ends_with("IE-2026.json"));
+        let p = cache_path(Some(Path::new("/c")), "IE", 2026).unwrap();
+        assert_eq!(p, Path::new("/c/IE-2026.json"));
+        assert_eq!(cache_path(None, "IE", 2026), None);
+    }
+
+    #[tokio::test]
+    async fn a_day_s_nationwide_holidays_are_fetched_once_and_kept() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        sandogasa_cli::install_crypto_provider();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/PublicHolidays/2026/IE"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"date": "2026-03-17", "localName": "Lá Fhéile Pádraig",
+                 "name": "Saint Patrick's Day", "countryCode": "IE", "global": true},
+                {"date": "2026-03-17", "localName": "Regional", "name": "Regional",
+                 "countryCode": "IE", "global": false},
+                {"date": "2026-12-25", "localName": "Christmas Day",
+                 "name": "Christmas Day", "countryCode": "IE", "global": true}
+            ])))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let cache = tempfile::tempdir().unwrap();
+        let day = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        let base = server.uri();
+        let on = |date, refresh| holidays_from(&base, Some(cache.path()), "ie", date, refresh);
+        let found = on(day(3, 17), false).await;
+        let names: Vec<String> = found.iter().map(format_holiday).collect();
+        assert_eq!(names, ["Saint Patrick's Day (Lá Fhéile Pádraig)"]);
+        assert!(cache.path().join("IE-2026.json").exists());
+        // From the cache, then fetched again when told to refresh.
+        assert_eq!(on(day(12, 25), false).await.len(), 1);
+        assert!(on(day(6, 1), true).await.is_empty());
+        // A country Nager.Date does not know, and no cache at all.
+        let unknown = holidays_from(&server.uri(), None, "zz", day(3, 17), false).await;
+        assert!(unknown.is_empty());
     }
 
     #[test]

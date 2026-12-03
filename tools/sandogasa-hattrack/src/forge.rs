@@ -305,4 +305,134 @@ mod tests {
         assert_eq!(only[0].items[0].action, "pushed");
         assert_eq!(only[0].items[0].number, None);
     }
+
+    #[test]
+    fn each_kind_of_activity_has_a_word() {
+        let words: Vec<String> = [
+            "create_issue",
+            "comment_issue",
+            "close_issue",
+            "reopen_issue",
+            "create_pull_request",
+            "merge_pull_request",
+            "close_pull_request",
+            "approve_pull_request",
+            "reject_pull_request",
+            "comment_pull",
+            "commit_repo",
+            "create_repo",
+            "transfer_repo",
+        ]
+        .iter()
+        .map(|op| action_label(op))
+        .collect();
+        assert_eq!(
+            words,
+            [
+                "opened",
+                "commented",
+                "closed",
+                "reopened",
+                "PR opened",
+                "PR merged",
+                "PR closed",
+                "PR approved",
+                "PR changes requested",
+                "PR commented",
+                "pushed",
+                "created repo",
+                "transfer repo",
+            ]
+        );
+    }
+
+    /// A Forgejo whose feed for alice answers `status` and `feed`.
+    async fn forgejo(status: u16, feed: serde_json::Value) -> wiremock::MockServer {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        sandogasa_cli::install_crypto_provider();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/users/alice/activities/feeds"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(feed))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn feed() -> serde_json::Value {
+        serde_json::json!([
+            {"op_type": "comment_issue", "created": "2026-09-03T22:15:00Z",
+             "content": "[\"3677\",\"+1\"]",
+             "repo": {"full_name": "fesco/tickets", "html_url": "https://forge/fesco/tickets"},
+             "comment": {"html_url": "https://forge/fesco/tickets/issues/3677#c1"}},
+            {"op_type": "merge_pull_request", "created": "2026-09-01T08:00:00Z",
+             "content": "12|Fix the playbook",
+             "repo": {"full_name": "infra/ansible"}},
+            {"op_type": "commit_repo", "created": "2026-09-01T07:00:00Z",
+             "repo": {"full_name": "infra/ansible"}},
+            {"op_type": "create_issue", "created": "2026-07-01T08:00:00Z",
+             "content": "[\"3600\",\"Old\"]",
+             "repo": {"full_name": "fesco/tickets"}}
+        ])
+    }
+
+    #[tokio::test]
+    async fn the_report_lists_each_repository_s_recent_activity() {
+        let server = forgejo(200, feed()).await;
+        let now = DateTime::parse_from_rfc3339("2026-09-05T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let tickets = ["fesco/tickets".to_string()];
+        let none = ["nobody/nothing".to_string()];
+        for (repos, json) in [
+            (&[][..], false),
+            (&[][..], true),
+            (&tickets[..], false),
+            (&none[..], false),
+        ] {
+            cmd_forge("alice", repos, 30, &server.uri(), json, now)
+                .await
+                .unwrap();
+        }
+        let down = forgejo(500, serde_json::json!({"message": "down"})).await;
+        assert!(
+            cmd_forge("alice", &[], 30, &down.uri(), false, now)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_last_activity_seen_is_the_newest_in_the_given_repositories() {
+        let server = forgejo(200, feed()).await;
+        let seen = check_forge("alice", &server.uri(), &["infra/ansible".to_string()]).await;
+        assert_eq!(seen.detail.as_deref(), Some("PR merged infra/ansible#12"));
+        assert_eq!(
+            seen.last_active.as_deref(),
+            Some("2026-09-01T08:00:00+00:00")
+        );
+        let any = check_forge("alice", &server.uri(), &[]).await;
+        assert_eq!(any.detail.as_deref(), Some("commented fesco/tickets#3677"));
+        let pushed = feed()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["op_type"] == "commit_repo")
+            .cloned()
+            .collect::<Vec<_>>();
+        let only_pushes = forgejo(200, serde_json::Value::Array(pushed)).await;
+        let seen = check_forge("alice", &only_pushes.uri(), &[]).await;
+        assert_eq!(seen.detail.as_deref(), Some("pushed infra/ansible"));
+        let nothing = check_forge("alice", &server.uri(), &["nobody/nothing".to_string()]).await;
+        assert_eq!(
+            nothing.detail.as_deref(),
+            Some("no activity in nobody/nothing")
+        );
+        let empty = forgejo(200, serde_json::json!([])).await;
+        let seen = check_forge("alice", &empty.uri(), &[]).await;
+        assert_eq!(seen.detail.as_deref(), Some("no activity"));
+        let down = forgejo(500, serde_json::json!({"message": "down"})).await;
+        assert!(check_forge("alice", &down.uri(), &[]).await.error.is_some());
+    }
 }

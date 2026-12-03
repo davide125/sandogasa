@@ -281,31 +281,9 @@ pub async fn cmd_meetings(
     now: DateTime<Utc>,
     refresh: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let since = window.start(now);
-    let (u, t, x, base) = (
-        username.to_string(),
-        topic.to_string(),
-        extra_ids.to_vec(),
-        url.to_string(),
-    );
-    let (ids, rows) = tokio::task::spawn_blocking(move || {
-        let from_fas = if no_fas {
-            Vec::new()
-        } else {
-            fas_matrix_ids(&u)
-        };
-        let ids = matrix_ids(&u, &from_fas, &x);
-        let meetbot = Meetbot::with_base_url(&base).with_cache(TOOL_NAME, refresh);
-        fetch(&meetbot, &t, &ids, since, now).map(|rows| (ids, rows))
-    })
-    .await??;
-    let r = report(username, topic, since, ids, rows);
-    if json {
-        println!("{}", serde_json::to_string_pretty(&r)?);
-    } else {
-        print!("{}", render(&r, &window));
-    }
-    Ok(())
+    let meetbot = Meetbot::with_base_url(url).with_cache(TOOL_NAME, refresh);
+    let fas = (!no_fas).then_some(fas_matrix_ids as fn(&str) -> Vec<String>);
+    cmd_meetings_with(meetbot, username, topic, window, extra_ids, fas, json, now).await
 }
 
 /// The last `topic` meeting the user attended, for `last-seen`
@@ -318,22 +296,57 @@ pub async fn check_meetings(
     now: DateTime<Utc>,
     refresh: bool,
 ) -> ServiceLastSeen {
+    let meetbot = Meetbot::new().with_cache(TOOL_NAME, refresh);
+    check_meetings_with(meetbot, username, topic, from_fas, extra_ids, now).await
+}
+
+/// [`check_meetings`], asking `meetbot`.
+async fn check_meetings_with(
+    meetbot: Meetbot,
+    username: &str,
+    topic: &str,
+    from_fas: &[String],
+    extra_ids: &[String],
+    now: DateTime<Utc>,
+) -> ServiceLastSeen {
     let ids = matrix_ids(username, from_fas, extra_ids);
     let (t, i) = (topic.to_string(), ids);
     let since = now - Duration::days(365);
-    let result = tokio::task::spawn_blocking(move || {
-        fetch(
-            &Meetbot::new().with_cache(TOOL_NAME, refresh),
-            &t,
-            &i,
-            since,
-            now,
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())
-    .and_then(|r| r);
+    let result = tokio::task::spawn_blocking(move || fetch(&meetbot, &t, &i, since, now))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
     last_seen(username, topic, since, result)
+}
+
+/// [`cmd_meetings`], asking `meetbot`, and `fas` for the user's Matrix
+/// IDs unless it is `None`.
+#[allow(clippy::too_many_arguments)]
+async fn cmd_meetings_with(
+    meetbot: Meetbot,
+    username: &str,
+    topic: &str,
+    window: Window,
+    extra_ids: &[String],
+    fas: Option<fn(&str) -> Vec<String>>,
+    json: bool,
+    now: DateTime<Utc>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let since = window.start(now);
+    let (u, t, x) = (username.to_string(), topic.to_string(), extra_ids.to_vec());
+    let (ids, rows) = tokio::task::spawn_blocking(move || {
+        let from_fas = fas.map(|lookup| lookup(&u)).unwrap_or_default();
+        let ids = matrix_ids(&u, &from_fas, &x);
+        fetch(&meetbot, &t, &ids, since, now).map(|rows| (ids, rows))
+    })
+    .await??;
+    let r = report(username, topic, since, ids, rows);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&r)?);
+    } else {
+        print!("{}", render(&r, &window));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -590,5 +603,68 @@ mod tests {
         );
         let failed = last_seen("me", "fesco", since, Err("meetbot down".into()));
         assert_eq!(failed.error.as_deref(), Some("meetbot down"));
+    }
+
+    /// The Matrix IDs FAS gives for anyone, in place of asking FAS.
+    fn fas_says(_: &str) -> Vec<String> {
+        vec!["@me:matrix.org".to_string()]
+    }
+
+    #[test]
+    fn the_report_and_last_seen_read_a_year_of_meetings() {
+        let me: &[(&str, u32)] = &[("@me:matrix.org", 4)];
+        let none: &[(&str, u32)] = &[("@other:fedora.im", 1)];
+        let (rt, server) = meetbot(&[
+            ("2026-06-01T15:00:00", "fesco", me),
+            ("2026-06-08T15:00:00", "fesco", none),
+        ]);
+        let client = || Meetbot::with_base_url(&server.uri());
+        let now = at("2026-06-20T00:00:00Z");
+        let window = || Window::Since("2026-05-01".parse().unwrap());
+        // The Matrix ID only FAS knows, as text and as JSON.
+        for json in [false, true] {
+            rt.block_on(cmd_meetings_with(
+                client(),
+                "me",
+                "fesco",
+                window(),
+                &[],
+                Some(fas_says),
+                json,
+                now,
+            ))
+            .unwrap();
+        }
+        let seen = rt.block_on(check_meetings_with(
+            client(),
+            "me",
+            "fesco",
+            &fas_says("me"),
+            &[],
+            now,
+        ));
+        assert_eq!(
+            seen.last_active.as_deref(),
+            Some("2026-06-01T00:00:00+00:00")
+        );
+        // Without FAS, the fedora.im ID alone attended nothing.
+        let seen = rt.block_on(check_meetings_with(client(), "me", "fesco", &[], &[], now));
+        assert_eq!(seen.last_active, None);
+        assert!(seen.detail.unwrap().contains("attended none of 2"));
+        // A meetbot that cannot be reached fails both.
+        let down = || Meetbot::with_base_url("http://127.0.0.1:9");
+        let failed = rt.block_on(cmd_meetings_with(
+            down(),
+            "me",
+            "fesco",
+            window(),
+            &[],
+            None,
+            false,
+            now,
+        ));
+        assert!(failed.is_err());
+        let seen = rt.block_on(check_meetings_with(down(), "me", "fesco", &[], &[], now));
+        assert!(seen.error.is_some());
     }
 }

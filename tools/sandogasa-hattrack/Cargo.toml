@@ -34,4 +34,5 @@ sandogasa-build = { workspace = true }
 
 [dev-dependencies]
 sandogasa-cli = { workspace = true, features = ["man"] }
+tempfile = { workspace = true }
 wiremock = { workspace = true }

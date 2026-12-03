@@ -1056,4 +1056,96 @@ mod tests {
         );
         assert!(shown.contains("note:      note"), "{shown}");
     }
+
+    #[tokio::test]
+    async fn a_refusal_or_a_change_not_shown_is_reported_not_claimed() {
+        let refused = || -> Result<Session, sandogasa_fedocal::Error> {
+            Err(sandogasa_fedocal::Error::Refused(vec!["no ticket".into()]))
+        };
+        let crashed = || -> Result<Session, sandogasa_fedocal::Error> { panic!("crashed") };
+        let yes = |_: &str, _: bool| Ok(true);
+        let no = |_: &str, _: bool| Ok(false);
+
+        // An entry whose note never changes, whatever is submitted.
+        let server = calendar(serde_json::json!([entry(
+            7,
+            "me",
+            "me",
+            "2026-11-24",
+            "2027-01-04"
+        )]))
+        .await;
+        Mock::given(method("GET"))
+            .and(path("/meeting/edit/7/"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(EDIT_FORM))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/meeting/edit/7/"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", "/meeting/7/"))
+            .mount(&server)
+            .await;
+        let client = Client::with_base_url(&server.uri());
+        let update = update_args("2026-11-24", "2027-01-03", Some("Back on the 4th"));
+        let uri = || server.uri();
+        let done = away(&client, "me", &update, no, fake_login(uri()))
+            .await
+            .unwrap();
+        assert_eq!(done.outcome, "declined");
+        let err = away(&client, "me", &update, yes, fake_login(uri()))
+            .await
+            .unwrap_err();
+        assert!(err.contains("does not show it yet"), "{err}");
+        let err = away(&client, "me", &update, yes, refused)
+            .await
+            .unwrap_err();
+        assert!(err.contains("no ticket"), "{err}");
+        let err = away(&client, "me", &update, yes, crashed)
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("the login stopped: "), "{err}");
+        // A dry run with other days says what it would ask.
+        let mut other_days = update_args("2026-11-25", "2027-01-03", Some("Back on the 4th"));
+        other_days.dry_run = true;
+        let done = away(&client, "me", &other_days, no, fake_login(uri()))
+            .await
+            .unwrap();
+        assert_eq!(done.outcome, "dry_run");
+
+        // A calendar that takes new entries but never lists them.
+        let empty = calendar(serde_json::json!([])).await;
+        Mock::given(method("GET"))
+            .and(path("/vacation/add/"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(r#"<input name="csrf_token" value="t">"#),
+            )
+            .mount(&empty)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/vacation/add/"))
+            .respond_with(
+                ResponseTemplate::new(302).insert_header("location", "/vacation/2026/12/21/"),
+            )
+            .mount(&empty)
+            .await;
+        let client = Client::with_base_url(&empty.uri());
+        let file = args("2026-12-21", "2027-01-03");
+        let done = away(&client, "me", &file, no, fake_login(empty.uri()))
+            .await
+            .unwrap();
+        assert_eq!(done.outcome, "declined");
+        let err = away(&client, "me", &file, yes, fake_login(empty.uri()))
+            .await
+            .unwrap_err();
+        assert!(err.contains("does not list it yet"), "{err}");
+        let err = away(&client, "me", &file, yes, refused).await.unwrap_err();
+        assert!(err.contains("no ticket"), "{err}");
+        let err = away(&client, "me", &file, yes, crashed).await.unwrap_err();
+        assert!(err.starts_with("the login stopped: "), "{err}");
+
+        // A calendar that cannot be reached is asked nothing more.
+        let down = Client::with_base_url("http://127.0.0.1:9");
+        assert!(away(&down, "me", &file, yes, no_login).await.is_err());
+    }
 }
