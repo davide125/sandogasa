@@ -132,7 +132,7 @@ pub struct Client {
     http: reqwest::blocking::Client,
     /// Bare instance host, e.g. `sr.ht` (service subdomains are derived).
     host: String,
-    /// Test-only fixed endpoint (a mock server URL). `None` in
+    /// Fixed endpoint for tests (a mock server URL). `None` in
     /// production, where the per-service `https://<service>.<host>/query`
     /// URL is used.
     endpoint_override: Option<String>,
@@ -151,6 +151,18 @@ impl Client {
             http: build_http_client(token)?,
             host,
             endpoint_override: None,
+        })
+    }
+
+    /// A client sending every service's queries to `base`'s `/query`,
+    /// such as a mock server, so a caller's test can answer for
+    /// sr.ht. `base` may be plain HTTP.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn at_endpoint(base: &str, token: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        Ok(Self {
+            http: build_http_client(token)?,
+            host: String::new(),
+            endpoint_override: Some(base.to_string()),
         })
     }
 
@@ -530,11 +542,7 @@ mod tests {
     /// A client pointed at a mock server (bypasses the https service-URL
     /// derivation; all services resolve to the one mock endpoint).
     fn mock_client(base: &str) -> Client {
-        Client {
-            http: build_http_client("tok").unwrap(),
-            host: String::new(),
-            endpoint_override: Some(base.to_string()),
-        }
+        Client::at_endpoint(base, "tok").unwrap()
     }
 
     #[test]

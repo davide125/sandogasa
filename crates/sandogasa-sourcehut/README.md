@@ -19,6 +19,10 @@ for activity reporting:
   caller attributes owner vs third-party against the primary plus any
   extra emails it's told about.
 
+For callers' tests, behind the `test-support` feature,
+`Client::at_endpoint` sends every service's queries to one `/query`
+endpoint, such as a mock server.
+
 Authentication uses a personal access token from
 `meta.sr.ht/oauth2/personal-token` (sent as `Authorization: Bearer`),
 which by default grants read access to every service.

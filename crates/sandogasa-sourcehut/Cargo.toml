@@ -8,6 +8,10 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Client::at_endpoint, for other crates' tests.
+test-support = []
+
 [dependencies]
 reqwest = { workspace = true }
 sandogasa-cli = { workspace = true, features = ["http"] }

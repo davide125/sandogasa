@@ -11,6 +11,14 @@ feature with `set_stand_in`, which runs a script through `sh` with
 koji's arguments in place of `koji` on the calling thread, as the
 crate's own tests already did (Refs #327).
 
+### `sandogasa-sourcehut` can send its queries to a mock server in tests
+
+`sandogasa-sourcehut` sends each service's queries to its own host
+(`lists.`, `todo.`, `git.`), over HTTPS only, so a tool's test of code
+using it could not point it at a mock server. It gains a `test-support`
+feature with `Client::at_endpoint`, which sends every query to one
+`/query` endpoint, as the crate's own tests already did (Refs #327).
+
 ### dbranch uploads to the archive with the archive's own orig tarball
 
 libdeflate 1.25-1.1, uploaded with `dbranch update`, was rejected when
