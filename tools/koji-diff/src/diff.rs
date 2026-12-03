@@ -131,52 +131,6 @@ fn strip_mock_prefix(line: &str) -> &str {
     line
 }
 
-/// Parse a NEVRA string into an [`InstalledPackage`].
-///
-/// NEVRA format: `name-[epoch:]version-release.arch`
-///
-/// Examples:
-/// - `gcc-14.2.1-1.fc42.x86_64`
-/// - `glibc-2:2.40-1.fc42.x86_64`
-pub fn parse_nevra(s: &str) -> Option<InstalledPackage> {
-    let s = s.trim();
-    if s.is_empty() || !s.contains('-') || !s.contains('.') {
-        return None;
-    }
-
-    // Split off .arch (last dot).
-    let dot_pos = s.rfind('.')?;
-    let arch = &s[dot_pos + 1..];
-    if !VALID_ARCHES.contains(&arch) {
-        return None;
-    }
-
-    let name_ver_rel = &s[..dot_pos];
-
-    // Split off -release (last dash).
-    let rel_dash = name_ver_rel.rfind('-')?;
-    let release = &name_ver_rel[rel_dash + 1..];
-    let name_ver = &name_ver_rel[..rel_dash];
-
-    // Split off -[epoch:]version (second-to-last dash).
-    let ver_dash = name_ver.rfind('-')?;
-    let version = &name_ver[ver_dash + 1..];
-    let name = &name_ver[..ver_dash];
-
-    if name.is_empty() || version.is_empty() || release.is_empty() {
-        return None;
-    }
-
-    let evr = format!("{version}-{release}");
-
-    Some(InstalledPackage {
-        name: name.to_string(),
-        evr,
-        arch: arch.to_string(),
-        full: s.to_string(),
-    })
-}
-
 /// Compute the diff between two sets of installed packages.
 pub fn diff_packages(old: &[InstalledPackage], new: &[InstalledPackage]) -> PackageDiff {
     let old_map: BTreeMap<(&str, &str), &InstalledPackage> = old
@@ -364,60 +318,6 @@ pub fn print_diff(diff: &PackageDiff, ref1_label: &str, ref2_label: &str, color:
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // --- NEVRA parsing ---
-
-    #[test]
-    fn test_parse_nevra_simple() {
-        let pkg = parse_nevra("gcc-14.2.1-1.fc42.x86_64").unwrap();
-        assert_eq!(pkg.name, "gcc");
-        assert_eq!(pkg.evr, "14.2.1-1.fc42");
-        assert_eq!(pkg.arch, "x86_64");
-    }
-
-    #[test]
-    fn test_parse_nevra_with_epoch() {
-        let pkg = parse_nevra("glibc-2:2.40-1.fc42.x86_64").unwrap();
-        assert_eq!(pkg.name, "glibc");
-        assert_eq!(pkg.evr, "2:2.40-1.fc42");
-        assert_eq!(pkg.arch, "x86_64");
-    }
-
-    #[test]
-    fn test_parse_nevra_noarch() {
-        let pkg = parse_nevra("python3-setuptools-75.0-1.fc42.noarch").unwrap();
-        assert_eq!(pkg.name, "python3-setuptools");
-        assert_eq!(pkg.arch, "noarch");
-    }
-
-    #[test]
-    fn test_parse_nevra_complex_name() {
-        let pkg = parse_nevra("xorg-x11-server-Xwayland-24.1.1-1.fc42.x86_64").unwrap();
-        assert_eq!(pkg.name, "xorg-x11-server-Xwayland");
-        assert_eq!(pkg.evr, "24.1.1-1.fc42");
-    }
-
-    #[test]
-    fn test_parse_nevra_invalid_arch() {
-        assert!(parse_nevra("foo-1.0-1.fc42.badarch").is_none());
-    }
-
-    #[test]
-    fn test_parse_nevra_no_dashes() {
-        assert!(parse_nevra("nodashes").is_none());
-    }
-
-    #[test]
-    fn test_parse_nevra_empty() {
-        assert!(parse_nevra("").is_none());
-    }
-
-    #[test]
-    fn test_parse_nevra_size_suffix_ignored() {
-        // In some DNF output, the NEVRA might be followed by a size.
-        // We only parse the first whitespace-delimited token.
-        assert!(parse_nevra("123k").is_none());
-    }
 
     // --- Mock prefix stripping ---
 
@@ -736,6 +636,23 @@ DEBUG util.py:463:   bash                         x86_64  5.2.26-6.el10         
             classify_change("0.9.0-1.fc42", "1.0.0-1.el10"),
             ChangeLevel::MajorBreaking
         );
+    }
+
+    #[test]
+    fn each_change_level_has_its_own_mark_and_color() {
+        let levels = [
+            ChangeLevel::Same,
+            ChangeLevel::Compatible,
+            ChangeLevel::MinorBreaking,
+            ChangeLevel::MajorBreaking,
+        ];
+        // Two columns each, so the package names after them line up.
+        let labels: Vec<&str> = levels.iter().map(|l| l.label()).collect();
+        assert_eq!(labels, ["= ", "~ ", "! ", "!!"]);
+        let colors: std::collections::BTreeSet<&str> =
+            levels.iter().map(|l| l.ansi_color()).collect();
+        assert_eq!(colors.len(), levels.len());
+        assert!(colors.iter().all(|c| c.starts_with("\x1b[")));
     }
 
     #[test]

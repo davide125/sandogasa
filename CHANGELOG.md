@@ -36,6 +36,9 @@ a field is non-exhaustive (`Reference`, `Repos`, `Nevra`, `Header`,
 `resolve::Options`), each part has an error type of its own, and
 `across` takes its options as a struct.
 
+`hs-relmon review` and `cpu-sig-tracker untag` read their target with
+it, and `koji-diff`'s unused parser is gone.
+
 ### hs-relmon review and cpu-sig-tracker untag take a build as rpm prints it
 
 `hs-relmon review ethtool-6.18-1.hs.el10.x86_64`, with the architecture
