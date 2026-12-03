@@ -8,6 +8,14 @@
 # safe only because it never checks out or runs the pull request's
 # code: it reads the event's metadata, and the token has no
 # permissions. Keep it that way.
+#
+# Since 2026-12-02 GitHub blocks pull_request_target on public
+# repositories by default, so this file runs only because a repository
+# Actions policy ("Allow pull_request_target for contribution checks",
+# Settings, Actions, Policies) allows that event for this workflow
+# alone. Without it, each run ends in startup_failure and the check is
+# missing from the pull request rather than failing; renaming or
+# moving this file needs the policy's workflow path updated too.
 name: Contribution checks
 
 on:
