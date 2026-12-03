@@ -155,6 +155,16 @@ It asks at the `sources::Endpoints` it is given, where it read
 `Endpoints` gains `nvd` and `with_nvd`. `cpu-sig-tracker` still reads
 those variables, and passes them on.
 
+### sandogasa-fedrq asks one query for a name's source package
+
+Telling whether a name is a source package in a release, and what
+builds it when it is not, took two `fedrq` runs (`src_exists`, then
+`resolve_to_source`), each paying fedrq's start-up. `Fedrq::providers`
+asks once, for names or file paths: each `Provider` is a source package
+of that name, or a binary package named so, providing it or shipping
+it, with the source package it was built from, its release and its
+Vendor.
+
 ### dbranch's help and man page describe the whole tool
 
 `dbranch --help` and the man page said only that `dbranch` propagates a
