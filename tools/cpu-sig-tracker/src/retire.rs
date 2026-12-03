@@ -2203,4 +2203,94 @@ mod tests {
         assert!(note.contains("<!-- cpu-sig-tracker: retired declined -->"));
         assert!(mr_note_body(Reason::Unanswered, &unanswered, "u").contains("got no response"));
     }
+
+    #[test]
+    #[serial_test::serial]
+    fn the_mr_is_noted_and_closed_and_the_operator_named() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(MockServer::start());
+        let mr = "/api/v4/projects/CentOS%2Fproposed_updates%2Frpms%2Fglib2/merge_requests/7";
+        rt.block_on(async {
+            Mock::given(method("POST"))
+                .and(path(format!("{mr}/notes")))
+                .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"id": 1})))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("PUT"))
+                .and(path(mr))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "iid": 7, "title": "Fix", "state": "closed",
+                    "web_url": "https://gitlab.com/CentOS/proposed_updates/rpms/glib2/-/merge_requests/7",
+                    "source_branch": "c10s-fix", "target_branch": "c10s"
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/v4/user"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"id": 1, "username": "alice"})),
+                )
+                .mount(&server)
+                .await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let _env = crate::test_support::EnvGuard::new(&[
+            ("CPU_SIG_TRACKER_GITLAB_BASE", &server.uri()),
+            ("GITLAB_TOKEN", "test-token"),
+            ("XDG_CONFIG_HOME", &dir.path().to_string_lossy()),
+        ]);
+        let url = "https://gitlab.com/CentOS/proposed_updates/rpms/glib2/-/merge_requests/7";
+        let issue = "https://gitlab.com/CentOS/proposed_updates/rpms/glib2/-/issues/5";
+        let facts = RetireFacts::default();
+        tell_mr(url, Reason::Abandoned, &facts, issue, true, true);
+        // Another MR, which GitLab does not know: warned about.
+        let gone = "https://gitlab.com/CentOS/proposed_updates/rpms/glib2/-/merge_requests/8";
+        tell_mr(gone, Reason::Abandoned, &facts, issue, true, false);
+        tell_mr(
+            "not a merge request",
+            Reason::Abandoned,
+            &facts,
+            issue,
+            false,
+            false,
+        );
+        assert_eq!(
+            verified_by_operator("glib2-2.80-3.el10"),
+            "verified by alice: stock glib2-2.80-3.el10 carries the fix (no commit on record \
+             names it)"
+        );
+    }
+
+    #[test]
+    fn a_package_still_tagged_is_named_with_the_command_that_untags_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("koji.sh");
+        std::fs::write(
+            &script,
+            r#"case "$*" in
+*proposed_updates10s-packages-main-release*) echo "glib2-2.80-2~proposed.el10 proposed_updates10s-packages-main-release me" ;;
+*proposed_updates9s-packages-main-release*) ;;
+*) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        sandogasa_koji::set_stand_in(Some(script));
+        let tagged = check_package_untagged("c10s", "glib2", true);
+        let clear = check_package_untagged("c9s", "glib2", false);
+        let failed = check_package_untagged("c8s", "glib2", false);
+        let unknown = check_package_untagged("rawhide", "glib2", false);
+        sandogasa_koji::set_stand_in(None);
+        assert!(
+            matches!(&tagged, Check::Fail(m) if m.ends_with("cpu-sig-tracker untag glib2 --release c10s"))
+        );
+        assert!(matches!(clear, Check::Pass(_)));
+        assert!(matches!(failed, Check::Skipped(_)));
+        assert!(matches!(unknown, Check::Skipped(_)));
+    }
 }

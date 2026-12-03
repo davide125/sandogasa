@@ -1214,6 +1214,40 @@ mod tests {
         args.release = s(&["c9s"]);
         args.cve = s(&["CVE-2026-1"]);
         assert!(run_inner(&args).is_err());
+
+        args.cve = s(&["CVE-2026-125396"]);
+        let fix = run(&alma, &["rev-parse", "a9"]);
+        let import = run(&alma, &["rev-parse", "a9~1"]);
+        let elsewhere = run(&seed, &["rev-parse", "HEAD"]);
+        let err = |args: &ImportArgs| run_inner(args).unwrap_err().to_string();
+        // A commit given that is not on AlmaLinux's branch is skipped,
+        // which leaves nothing to import.
+        args.commit = vec![elsewhere];
+        assert!(run_inner(&args).is_err());
+        // Two commits given: which one to take is not clear.
+        args.commit = vec![import, fix.clone()];
+        let e = err(&args);
+        assert!(
+            e.contains("of the commits given are on AlmaLinux's a9"),
+            "{e}"
+        );
+        // A commit that changes no spec has nothing to take.
+        std::fs::write(alma.join("README"), "notes\n").unwrap();
+        run(&alma, &["add", "."]);
+        run(&alma, &["commit", "--quiet", "-m", "Note CVE-2026-125396"]);
+        args.commit = vec![run(&alma, &["rev-parse", "a9"])];
+        let e = err(&args);
+        assert!(e.contains("changes no spec"), "{e}");
+        // Without --commit, both commits naming the CVE are candidates.
+        args.commit = Vec::new();
+        let e = err(&args);
+        assert!(e.contains("commits on AlmaLinux's a9 name the CVE"), "{e}");
+        // The fix again, into a checkout with uncommitted changes.
+        run(&repo, &["branch", "-D", branch]);
+        std::fs::write(repo.join("ghostscript.spec"), "edited\n").unwrap();
+        args.commit = vec![fix];
+        let e = err(&args);
+        assert!(e.contains("has uncommitted changes"), "{e}");
     }
 
     #[test]

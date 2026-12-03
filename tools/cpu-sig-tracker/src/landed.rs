@@ -646,4 +646,111 @@ mod tests {
             assert_eq!(untag, by.is_some());
         }
     }
+
+    #[test]
+    #[serial_test::serial]
+    fn an_open_mr_whose_patch_stock_carries_is_read_from_gitlab() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(MockServer::start());
+        let ours = "/api/v4/projects/CentOS%2Fproposed_updates%2Frpms%2Fglib2";
+        let stock = "/api/v4/projects/redhat%2Fcentos-stream%2Frpms%2Fglib2";
+        let get = |at: String, body: serde_json::Value| {
+            Mock::given(method("GET"))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        };
+        rt.block_on(async {
+            get(
+                format!("{ours}/merge_requests/7"),
+                serde_json::json!({
+                    "iid": 7, "title": "Fix RHEL-1234", "state": "opened",
+                    "web_url": "https://gitlab.com/CentOS/proposed_updates/rpms/glib2/-/merge_requests/7",
+                    "source_branch": "c10s-RHEL-1234", "target_branch": "c10s"
+                }),
+            )
+            .mount(&server)
+            .await;
+            get(
+                format!("{ours}/merge_requests/7/diffs"),
+                serde_json::json!([{
+                    "old_path": "fix.patch", "new_path": "fix.patch", "new_file": true,
+                    "diff": "@@ -0,0 +1,4 @@\n+--- a/x.c\n++++ b/x.c\n+-old\n++new\n"
+                }]),
+            )
+            .mount(&server)
+            .await;
+            get(
+                format!("{stock}/repository/tree"),
+                serde_json::json!([
+                    {"name": "x-fix.patch", "path": "x-fix.patch", "type": "blob"},
+                    {"name": "glib2.spec", "path": "glib2.spec", "type": "blob"},
+                    {"name": "tests", "path": "tests", "type": "tree"}
+                ]),
+            )
+            .mount(&server)
+            .await;
+            Mock::given(method("GET"))
+                .and(path(format!("{stock}/repository/files/x-fix.patch/raw")))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_string("--- a/x.c\n+++ b/x.c\n-old\n+new\n"),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("{stock}/repository/files/glib2.spec/raw")))
+                .respond_with(ResponseTemplate::new(200).set_body_string("Name: glib2\n"))
+                .mount(&server)
+                .await;
+            // The commit that added the patch, and the branch's history.
+            Mock::given(method("GET"))
+                .and(path(format!("{stock}/repository/commits")))
+                .and(query_param("path", "x-fix.patch"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    {"id": "feedbeef99", "title": "Add the fix", "committed_date": "2026-06-05T10:00:00Z"}
+                ])))
+                .mount(&server)
+                .await;
+            get(
+                format!("{stock}/repository/commits"),
+                serde_json::json!([
+                    {"id": "c0ffee1234", "title": "Fix the overflow",
+                     "message": "Fix the overflow\n\nResolves: RHEL-1234\n",
+                     "committed_date": "2026-06-05T10:00:00Z"}
+                ]),
+            )
+            .mount(&server)
+            .await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let _env = crate::test_support::EnvGuard::new(&[
+            ("CPU_SIG_TRACKER_GITLAB_BASE", &server.uri()),
+            ("GITLAB_TOKEN", "test-token"),
+            ("XDG_CONFIG_HOME", &dir.path().to_string_lossy()),
+        ]);
+        let issue: gitlab::Issue = serde_json::from_value(serde_json::json!({
+            "iid": 5, "title": "glib2: fix RHEL-1234", "state": "opened",
+            "description": "- **MR**: [Fix](https://gitlab.com/CentOS/proposed_updates/rpms/glib2/-/merge_requests/7)\n",
+            "web_url": "https://gitlab.com/CentOS/proposed_updates/rpms/glib2/-/issues/5",
+            "labels": ["c10s"], "assignees": []
+        }))
+        .unwrap();
+        let l = landed(
+            &issue,
+            "glib2",
+            "c10s",
+            Some("glib2-2.80-2~proposed.el10"),
+            Some("glib2-2.80-3.el10"),
+            JiraFacts::default(),
+            true,
+        );
+        assert_eq!(l.mr_state.as_deref(), Some("opened"));
+        assert_eq!(l.mr_title.as_deref(), Some("Fix RHEL-1234"));
+        let patches = l.patches.as_ref().unwrap();
+        assert!(patches.all_carried(), "{patches:?}");
+        assert_eq!(patches.matched[0].1, "x-fix.patch");
+        assert!(l.by.is_some(), "{l:?}");
+        assert!(l.on.is_some(), "{l:?}");
+    }
 }

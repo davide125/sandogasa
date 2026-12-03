@@ -153,8 +153,16 @@ fn landed_suggestion(l: &crate::landed::Landed) -> Option<&'static str> {
     }
 }
 
+/// The rows, and the builds left in `-testing` once released.
+type Report = (Vec<Row>, Vec<StillInTesting>);
+
 pub fn run(args: &StatusArgs) -> ExitCode {
-    match build_report(args) {
+    print_report(args, build_report(args))
+}
+
+/// The report as `args` asks for it, or the error that stopped it.
+fn print_report(args: &StatusArgs, report: Result<Report, Box<dyn std::error::Error>>) -> ExitCode {
+    match report {
         Ok((rows, stale)) => {
             if args.json {
                 match serde_json::to_string_pretty(&rows) {
@@ -194,9 +202,7 @@ pub(crate) fn build_rows(args: &StatusArgs) -> Result<Vec<Row>, Box<dyn std::err
 /// [`build_rows`], and every build of the packages in scope that is in
 /// both a `-release` and its `-testing` tag, whether or not a tracking
 /// issue in the run is for it.
-pub(crate) fn build_report(
-    args: &StatusArgs,
-) -> Result<(Vec<Row>, Vec<StillInTesting>), Box<dyn std::error::Error>> {
+pub(crate) fn build_report(args: &StatusArgs) -> Result<Report, Box<dyn std::error::Error>> {
     let inventory =
         crate::dump_inventory::load_inventory(&args.inventory, args.release.as_deref())?;
 
@@ -3548,9 +3554,36 @@ name = "PackageKit"
             refresh: false,
             include_closed: false,
             no_unbuilt: true,
-            verbose: false,
+            // Says each step, which a run is the same without.
+            verbose: true,
         };
         let (rows, stale) = build_report(&args).expect("build_report");
+        // Printed as text and as JSON, and an error that stopped it.
+        let report = || Ok((rows.clone(), stale.clone()));
+        assert_eq!(print_report(&args, report()), ExitCode::SUCCESS);
+        let with = |json: bool, release: &str| StatusArgs {
+            inventory: args.inventory.clone(),
+            release: Some(release.to_string()),
+            packages: vec![],
+            json,
+            refresh: false,
+            include_closed: false,
+            no_unbuilt: true,
+            verbose: false,
+        };
+        let json = with(true, "c10s");
+        assert_eq!(print_report(&json, report()), ExitCode::SUCCESS);
+        assert_eq!(
+            print_report(&args, Err("no GitLab".into())),
+            ExitCode::FAILURE
+        );
+        // A release the inventory does not have.
+        let unknown = with(false, "c99s");
+        let err = build_report(&unknown).unwrap_err().to_string();
+        assert!(
+            err.starts_with("release 'c99s' not found in inventory"),
+            "{err}"
+        );
         let left = "PackageKit-1.2.8-9~proposed.el10".to_string();
         assert_eq!(
             stale,

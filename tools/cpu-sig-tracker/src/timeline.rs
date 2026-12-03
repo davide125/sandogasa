@@ -124,7 +124,19 @@ pub struct Row {
 }
 
 pub fn run(args: &TimelineArgs) -> ExitCode {
-    match build_rows(args) {
+    // Cheap first: without koji no row could be completed.
+    if let Err(e) =
+        sandogasa_cli::require_tools(&[("koji", "sudo dnf install koji centpkg", Some("version"))])
+    {
+        eprintln!("error: {e}");
+        return ExitCode::FAILURE;
+    }
+    print_rows(args, build_rows(args))
+}
+
+/// The rows as `args` asks for them, or the error that stopped them.
+fn print_rows(args: &TimelineArgs, rows: Result<Vec<Row>, Box<dyn std::error::Error>>) -> ExitCode {
+    match rows {
         Ok(rows) => {
             if args.json {
                 match serde_json::to_string_pretty(&rows) {
@@ -178,7 +190,6 @@ pub struct Sources {
 }
 
 pub(crate) fn build_rows(args: &TimelineArgs) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
-    sandogasa_cli::require_tools(&[("koji", "sudo dnf install koji centpkg", Some("version"))])?;
     let base = gitlab_base();
     let group = gitlab::group_client(&base, PROPOSED_UPDATES_GROUP)?;
     let state = if args.open_only { Some("opened") } else { None };
@@ -524,7 +535,15 @@ pub fn assemble(issue: &gitlab::Issue, package: &str, release: &str, s: &Sources
 /// Red Hat's advisory for `cve` on RHEL `major`: `(advisory, day)`
 /// from the security data API, which needs no account.
 fn rhel_advisory(cve: &str, major: &str, verbose: bool) -> Option<(String, String)> {
-    let url = format!("https://access.redhat.com/hydra/rest/securitydata/cve/{cve}.json");
+    rhel_advisory_at(
+        &format!("https://access.redhat.com/hydra/rest/securitydata/cve/{cve}.json"),
+        major,
+        verbose,
+    )
+}
+
+/// [`rhel_advisory`], reading the CVE's record at `url`.
+fn rhel_advisory_at(url: &str, major: &str, verbose: bool) -> Option<(String, String)> {
     let rt = tokio::runtime::Runtime::new().ok()?;
     let text = rt.block_on(async {
         let client = sandogasa_cli::http::builder(concat!(
@@ -534,7 +553,7 @@ fn rhel_advisory(cve: &str, major: &str, verbose: bool) -> Option<(String, Strin
         ))
         .build()
         .ok()?;
-        client.get(&url).send().await.ok()?.text().await.ok()
+        client.get(url).send().await.ok()?.text().await.ok()
     })?;
     let value: serde_json::Value = match serde_json::from_str(&text) {
         Ok(v) => v,
@@ -1169,5 +1188,164 @@ mod tests {
             vr("PackageKit-1.2.8-9.el10").as_deref(),
             Some("1.2.8-9.el10")
         );
+    }
+
+    fn timeline_args(json: bool, csv: bool) -> TimelineArgs {
+        TimelineArgs {
+            csv,
+            json,
+            open_only: false,
+            package: Vec::new(),
+            release: None,
+            verbose: true,
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_fix_s_timeline_is_read_from_gitlab_and_both_hubs() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(MockServer::start());
+        let issue = serde_json::json!({
+            "iid": 5, "title": "glib2: fix RHEL-1234", "state": "closed",
+            "description": "- **MR**: [Fix](https://gitlab.com/redhat/centos-stream/rpms/glib2/-/merge_requests/42) — merged\n",
+            "web_url": "https://gitlab.com/CentOS/proposed_updates/rpms/glib2/-/issues/5",
+            "labels": ["c10s", "security"], "assignees": [],
+            "created_at": "2026-06-01T10:00:00.000Z", "closed_at": "2026-07-01T10:00:00.000Z"
+        });
+        // Another package's, left out by --package.
+        let other = serde_json::json!({
+            "iid": 1, "title": "meta", "state": "opened", "description": "",
+            "web_url": "https://gitlab.com/CentOS/proposed_updates/rpms/other/-/issues/1", "labels": ["c10s"], "assignees": []
+        });
+        let issues = "/api/v4/groups/CentOS%2Fproposed_updates%2Frpms/issues";
+        let stock = "/api/v4/projects/redhat%2Fcentos-stream%2Frpms%2Fglib2";
+        rt.block_on(async {
+            Mock::given(method("GET"))
+                .and(path(issues))
+                .and(query_param("scope", "all"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([issue])))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(issues))
+                .and(query_param("labels", "c10s"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!([issue, other])),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("{stock}/merge_requests/42")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "iid": 42, "title": "Fix RHEL-1234", "state": "merged",
+                    "web_url": "https://gitlab.com/redhat/centos-stream/rpms/glib2/-/merge_requests/42",
+                    "source_branch": "c10s-RHEL-1234", "target_branch": "c10s",
+                    "created_at": "2026-06-02T10:00:00Z", "merged_at": "2026-06-10T10:00:00Z"
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("{stock}/repository/commits")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                    "id": "abc12345def", "title": "Fix the overflow",
+                    "message": "Fix the overflow\n\nResolves: RHEL-1234\n",
+                    "committed_date": "2026-06-10T10:00:00Z"
+                }])))
+                .mount(&server)
+                .await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("koji.sh");
+        std::fs::write(
+            &script,
+            r#"case "$*" in
+*"--profile cbs list-history"*)
+  echo "Mon Jun 08 10:00:00 2026 glib2-2.80-1.el10~proposed tagged into proposed_updates10s-packages-main-release by me" ;;
+*"--profile stream list-history"*)
+  echo "Thu Jun 11 10:00:00 2026 glib2-2.80-2.el10 tagged into c10s-candidate by bot"
+  echo "Fri Jun 12 10:00:00 2026 glib2-2.80-2.el10 tagged into c10s-pending-signed by bot" ;;
+*"buildinfo -- glib2-2.80-2.el10"*)
+  echo "Source: git+https://gitlab.com/redhat/centos-stream/rpms/glib2#abc12345def" ;;
+*) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        sandogasa_koji::set_stand_in(Some(script));
+        let _env = crate::test_support::EnvGuard::new(&[
+            ("CPU_SIG_TRACKER_GITLAB_BASE", &server.uri()),
+            ("GITLAB_TOKEN", "test-token"),
+            ("XDG_CONFIG_HOME", &dir.path().to_string_lossy()),
+        ]);
+        let mut args = timeline_args(false, false);
+        args.package = vec!["glib2".to_string()];
+        let rows = build_rows(&args);
+        sandogasa_koji::set_stand_in(None);
+        let rows = rows.unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(
+            (row.release.as_str(), row.package.as_str()),
+            ("c10s", "glib2")
+        );
+        assert_eq!(row.mr_merged.as_deref(), Some("2026-06-10"));
+        assert_eq!(row.stock_fix.as_deref(), Some("glib2-2.80-2.el10"));
+        assert!(
+            row.stock_fix_by
+                .as_deref()
+                .is_some_and(|b| b == "built from stock commit abc12345 naming RHEL-1234"),
+            "{:?}",
+            row.stock_fix_by
+        );
+        // Printed each way, and an error that stopped them.
+        let rows = || Ok(vec![row.clone()]);
+        for (json, csv) in [(false, false), (true, false), (false, true)] {
+            assert_eq!(
+                print_rows(&timeline_args(json, csv), rows()),
+                ExitCode::SUCCESS
+            );
+        }
+        assert_eq!(
+            print_rows(&timeline_args(false, false), Err("no GitLab".into())),
+            ExitCode::FAILURE
+        );
+    }
+
+    #[test]
+    fn rhel_s_advisory_is_the_earliest_for_the_base_product() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(MockServer::start());
+        rt.block_on(
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "affected_release": [
+                        {"product_name": "Red Hat Enterprise Linux 10", "advisory": "RHSA-2026:2",
+                         "release_date": "2026-07-02T00:00:00Z"},
+                        {"product_name": "Red Hat Enterprise Linux 10", "advisory": "RHSA-2026:1",
+                         "release_date": "2026-07-01T00:00:00Z"},
+                        {"product_name": "Red Hat Enterprise Linux 10.0 Extended Update Support",
+                         "advisory": "RHSA-2026:0", "release_date": "2026-06-01T00:00:00Z"}
+                    ]
+                })))
+                .mount(&server),
+        );
+        let url = format!("{}/cve/CVE-2026-1.json", server.uri());
+        assert_eq!(
+            rhel_advisory_at(&url, "10", true),
+            Some(("RHSA-2026:1".into(), "2026-07-01".into()))
+        );
+        let rt2 = tokio::runtime::Runtime::new().unwrap();
+        let garbled = rt2.block_on(MockServer::start());
+        rt2.block_on(
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+                .mount(&garbled),
+        );
+        assert_eq!(rhel_advisory_at(&garbled.uri(), "10", true), None);
     }
 }
