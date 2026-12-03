@@ -819,7 +819,8 @@ mod tests {
             &[],
             NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
             NaiveDate::from_ymd_opt(2026, 3, 31).unwrap(),
-            false,
+            // Says each search, which a run is the same without.
+            true,
         )
         .await
         .unwrap();
@@ -853,6 +854,14 @@ mod tests {
         };
         let mut reviews = ReviewSection::default();
         reviews.submitted.push(bug(9, "Package Review"));
+        // Two reviews done for others, one of them finished.
+        reviews.done_for_others.push(bug(10, "Package Review"));
+        reviews.done_completed.push(bug(10, "Package Review"));
+        reviews.done_for_others.push(BugEntry {
+            status: "ASSIGNED".into(),
+            resolution: String::new(),
+            ..bug(11, "Package Review")
+        });
         let report = BugzillaReport {
             instance: crate::config::REDHAT_BUGZILLA.to_string(),
             after: 0,
@@ -879,6 +888,15 @@ mod tests {
         let deep = format_markdown(&report, 2);
         assert!(deep.contains("#### Review requests submitted"), "{deep}");
         assert!(deep.contains("show_bug.cgi?id=1) bug 1"), "{deep}");
+        assert!(
+            deep.contains(
+                "#### Reviews done for others\n\n\
+                 - [#10](https://bugzilla.redhat.com/show_bug.cgi?id=10) bug 10 (CLOSED ERRATA)\n  \
+                 - Completed\n\
+                 - [#11](https://bugzilla.redhat.com/show_bug.cgi?id=11) bug 11 (ASSIGNED)\n"
+            ),
+            "{deep}"
+        );
     }
 
     #[tokio::test]

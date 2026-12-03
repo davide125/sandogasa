@@ -116,6 +116,27 @@ pub fn sourcehut_report(
     let token = find_token(&cfg.instance, tokens)?;
     let client = Client::new(&cfg.instance, &token)
         .map_err(|e| format!("Sourcehut client setup for {}: {e}", cfg.instance))?;
+    Ok(sourcehut_report_with(
+        &client,
+        cfg,
+        user,
+        since,
+        until,
+        owner_emails,
+        verbose,
+    ))
+}
+
+/// [`sourcehut_report`], asking `client`.
+fn sourcehut_report_with(
+    client: &Client,
+    cfg: &SourcehutConfig,
+    user: &str,
+    since: NaiveDate,
+    until: NaiveDate,
+    owner_emails: &[String],
+    verbose: bool,
+) -> SourcehutReport {
     // RFC3339 lower bound for the paginated-until-older service calls;
     // the exact window is applied by `date_in_range` below.
     let since_ts = format!("{since}T00:00:00Z");
@@ -159,26 +180,19 @@ pub fn sourcehut_report(
     if verbose {
         eprintln!("[sourcehut] {}: commits for ~{user}", cfg.instance);
     }
-    report.commits = match collect_commits(
-        &client,
-        user,
-        since,
-        until,
-        &since_ts,
-        owner_emails,
-        verbose,
-    ) {
-        Ok(commits) => commits,
-        Err(e) => {
-            warn(
-                verbose,
-                &format!("Sourcehut commits ({}): {e}", cfg.instance),
-            );
-            Vec::new()
-        }
-    };
+    report.commits =
+        match collect_commits(client, user, since, until, &since_ts, owner_emails, verbose) {
+            Ok(commits) => commits,
+            Err(e) => {
+                warn(
+                    verbose,
+                    &format!("Sourcehut commits ({}): {e}", cfg.instance),
+                );
+                Vec::new()
+            }
+        };
 
-    Ok(report)
+    report
 }
 
 /// Enumerate the user's own repos and collect commits landed there within
@@ -526,6 +540,96 @@ mod tests {
             NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
             NaiveDate::from_ymd_opt(2026, 6, 30).unwrap(),
         )
+    }
+
+    #[test]
+    fn a_report_reads_each_service_and_warns_past_one_that_fails() {
+        use mockito::Matcher;
+        let mut server = mockito::Server::new();
+        let mut on = |query: Matcher, status: usize, body: &str| {
+            server
+                .mock("POST", "/query")
+                .match_body(query)
+                .with_status(status)
+                .with_body(body)
+                .create()
+        };
+        let asked = |text: &str| Matcher::Regex(regex_escape(text));
+        let _patches = on(
+            asked("patches("),
+            200,
+            r#"{"data":{"user":{"patches":{"results":[
+                {"created":"2026-06-10T00:00:00Z","subject":"[PATCH] a","status":"APPLIED","list":{"name":"devel"}},
+                {"created":"2026-05-10T00:00:00Z","subject":"[PATCH] old","status":"APPLIED","list":{"name":"devel"}}
+            ],"cursor":null}}}}"#,
+        );
+        let _events = on(asked("events("), 500, "");
+        let _email = on(
+            asked("{ email }"),
+            200,
+            r#"{"data":{"user":{"email":"M@example.org"}}}"#,
+        );
+        let _repos = on(
+            asked("repositories("),
+            200,
+            r#"{"data":{"user":{"repositories":{"results":[
+                {"name":"dotfiles"},{"name":"gone"}
+            ],"cursor":null}}}}"#,
+        );
+        let log = |repo: &str| {
+            Matcher::AllOf(vec![
+                asked("log("),
+                Matcher::PartialJson(serde_json::json!({ "variables": { "repo": repo } })),
+            ])
+        };
+        let _dotfiles = on(
+            log("dotfiles"),
+            200,
+            r#"{"data":{"user":{"repository":{"log":{"results":[
+                {"id":"aaa","message":"mine\n\nbody","author":{"name":"M","email":"m@example.org","time":"2026-06-10T00:00:00Z"},
+                 "committer":{"name":"M","email":"m@example.org","time":"2026-06-10T00:00:00Z"}},
+                {"id":"bbb","message":"theirs","author":{"name":"T","email":"t@example.org","time":"2026-06-11T00:00:00Z"},
+                 "committer":{"name":"M","email":"m@example.org","time":"2026-06-11T00:00:00Z"}}
+            ],"cursor":null}}}}}"#,
+        );
+        let _gone = on(log("gone"), 500, "");
+        let client = Client::at_endpoint(&server.url(), "tok").unwrap();
+        let cfg = SourcehutConfig {
+            instance: "sr.ht".into(),
+        };
+        let (since, until) = win();
+        let report = sourcehut_report_with(&client, &cfg, "michel", since, until, &[], true);
+        assert_eq!(report.instance, "sr.ht");
+        let patches: Vec<&str> = report.patches.iter().map(|p| p.subject.as_str()).collect();
+        assert_eq!(patches, ["[PATCH] a"]);
+        // The ticket feed failed: warned about, and its sections empty.
+        assert!(report.opened_tickets.is_empty() && report.closed_tickets.is_empty());
+        // The account's email marks its commits, whatever its case; the
+        // repository whose log failed is skipped.
+        let commits: Vec<(&str, &str, bool)> = report
+            .commits
+            .iter()
+            .map(|c| (c.id.as_str(), c.subject.as_str(), c.owner))
+            .collect();
+        assert_eq!(commits, [("aaa", "mine", true), ("bbb", "theirs", false)]);
+        // With the wildcard, every commit is the user's and the account's
+        // email is not asked for.
+        let all =
+            sourcehut_report_with(&client, &cfg, "michel", since, until, &["*".into()], false);
+        assert!(all.commits.iter().all(|c| c.owner));
+    }
+
+    /// `text` as a regex matching it literally.
+    fn regex_escape(text: &str) -> String {
+        text.chars()
+            .map(|c| {
+                if "\\.+*?()|[]{}^$".contains(c) {
+                    format!("\\{c}")
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect()
     }
 
     #[test]

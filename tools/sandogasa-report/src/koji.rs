@@ -475,6 +475,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_report_compares_each_tag_at_the_start_with_what_was_tagged_since() {
+        // hyperscale9s answers; hyperscale10s fails, and is skipped.
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("koji.sh");
+        std::fs::write(
+            &script,
+            r#"case "$*" in
+*list-tagged*hyperscale9s-packages-main-release*)
+  echo "Build                Tag                               Built by"
+  echo "-------------------  --------------------------------  --------"
+  echo "foo-1.0-1.el9        hyperscale9s-packages-main-release  alice"
+  echo "bar-2.0-1.el9        hyperscale9s-packages-main-release  bob" ;;
+*list-history*hyperscale9s-packages-main-release*)
+  echo "Thu Jun 04 10:00:00 2026 foo-1.1-1.el9 tagged into hyperscale9s-packages-main-release by alice"
+  echo "Fri Jun 05 10:00:00 2026 foo-1.0-5.el9 tagged into hyperscale9s-packages-main-release by alice"
+  echo "Fri Jun 05 11:00:00 2026 baz-0.1-1.el9 tagged into hyperscale9s-packages-main-release by alice"
+  echo "Fri Jun 05 12:00:00 2026 bar-2.1-1.el9 tagged into hyperscale9s-packages-main-release by bob"
+  echo "Fri Jun 05 13:00:00 2026 noversion tagged into hyperscale9s-packages-main-release by alice" ;;
+*) echo "no such tag" >&2; exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        sandogasa_koji::set_stand_in(Some(script));
+        let domain = DomainConfig {
+            koji_profile: Some("cbs".into()),
+            koji_tags: vec!["hyperscale{9s,10s}-packages-main-release".into()],
+            ..Default::default()
+        };
+        let day = |d| chrono::NaiveDate::from_ymd_opt(2026, 6, d).unwrap();
+        let report = koji_report(&domain, Some("alice"), day(1), day(30), true).unwrap();
+        sandogasa_koji::set_stand_in(None);
+        let found: Vec<(&str, &ChangeKind, &str)> = report
+            .packages
+            .values()
+            .map(|p| {
+                (
+                    p.name.as_str(),
+                    &p.change,
+                    p.versions["el9"].version.as_str(),
+                )
+            })
+            .collect();
+        // bar is bob's; foo's later tagging of an older build does not
+        // replace the newer one.
+        assert_eq!(
+            found,
+            [
+                ("baz", &ChangeKind::New, "0.1"),
+                ("foo", &ChangeKind::Updated, "1.1")
+            ]
+        );
+        // A domain with no tags is told so.
+        let none = DomainConfig::default();
+        assert_eq!(
+            koji_report(&none, None, day(1), day(30), false).unwrap_err(),
+            "no koji_tags configured for this domain"
+        );
+    }
+
+    #[test]
     fn distro_from_tag_el9() {
         assert_eq!(distro_from_tag("hyperscale9s-packages-main-release"), "el9");
     }
