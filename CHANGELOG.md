@@ -72,6 +72,21 @@ Both read their target with `sandogasa-pkgref`. `koji-diff` had a third
 reader of such text, a NEVRA parser that nothing called: it is removed,
 and its cases are that crate's tests (Fixes #352).
 
+### sandogasa-cbs tells whose build an EL package is
+
+CentOS Stream's packages, EPEL's and each CentOS SIG's are built for
+the same releases and installed side by side, and a change to each goes
+somewhere else. `origin::origin` tells them apart from a build's
+release and its Vendor tag, as an `Origin`: `Stream` (CentOS Stream's
+or RHEL's), `Epel`, `Sig` with the SIG's name, `Fedora`, or `Unknown`.
+The Vendor decides when it names a SIG (`CentOS Hyperscale SIG`) or is
+`Fedora Project`; otherwise the release does, as far as it goes:
+`.hs.el10` and `~proposed.el10` name their SIG, `.el10s` says only that
+a SIG built it, and a plain `.el10` is `Unknown`, since CentOS Stream
+and EPEL both end their releases so. `Origin::docs` gives where the
+project is documented: the SIG's page under <https://sigs.centos.org/>,
+or EPEL's documentation.
+
 ### cpu-sig-tracker sync-updates gets past a CVE source that is stuck
 
 `cpu-sig-tracker sync-updates` stopped for good, without a word, when a
