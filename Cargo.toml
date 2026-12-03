@@ -30,6 +30,7 @@ members = [
     "crates/sandogasa-nvd",
     "crates/sandogasa-repology",
     "crates/sandogasa-review",
+    "crates/sandogasa-rhel-jira",
     "crates/sandogasa-rpmvercmp",
     "crates/sandogasa-sourcehut",
     "tools/cbspkg",
@@ -182,6 +183,7 @@ sandogasa-meetbot = { version = "0.29", path = "crates/sandogasa-meetbot" }
 sandogasa-nvd = { version = "0.29", path = "crates/sandogasa-nvd" }
 sandogasa-repology = { version = "0.29", path = "crates/sandogasa-repology" }
 sandogasa-review = { version = "0.29", path = "crates/sandogasa-review" }
+sandogasa-rhel-jira = { version = "0.29", path = "crates/sandogasa-rhel-jira" }
 sandogasa-rpmvercmp = { version = "0.29", path = "crates/sandogasa-rpmvercmp" }
 sandogasa-sourcehut = { version = "0.29", path = "crates/sandogasa-sourcehut" }
 semver = "1"

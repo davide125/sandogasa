@@ -67,9 +67,10 @@ Where a CVE is fixed, and whether a build has that fix.
   strings.
 
 Used by `fedora-cve-triage` (closing CVE bugs a Bodhi update already
-fixes), `ebranch` (which CVE bugs a security update closes) and
-`cpu-sig-tracker` (a Proposed Update's Jira issue, and whether its CVEs
-are public yet). DEVELOPMENT.md records the design decisions.
+fixes), `ebranch` (which CVE bugs a security update closes),
+`cpu-sig-tracker` (a Proposed Update's CVEs: how severe, and whether
+public yet) and `sandogasa-rhel-jira` (the RHEL issue a CentOS Stream
+change needs). DEVELOPMENT.md records the design decisions.
 
 ## License
 
