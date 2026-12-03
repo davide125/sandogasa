@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### `sandogasa-fedrq` can run a stand-in for fedrq in tests
+
+A test of code that asks fedrq could check only the command it would
+run, not what came of running it, since faking `fedrq` meant changing
+`PATH`, which every test thread shares. `sandogasa-fedrq` gains a
+`test-support` feature with `Fedrq::with_stand_in`, which runs a script
+through `sh` with fedrq's arguments in place of `fedrq`, for that one
+`Fedrq` value. The crate's own tests now use it for every query
+(Refs #327).
+
 ### cpu-sig-tracker config keeps the GitLab token when a later check fails
 
 `cpu-sig-tracker config` saved nothing until every prompt had been

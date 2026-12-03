@@ -9,6 +9,10 @@ for querying Fedora and EPEL RPM repositories.
 - Find reverse dependencies (whatrequires) for a set of packages
 - Find source packages that BuildRequire a set of capabilities
 - Query BuildRequires for source packages
+- For callers' tests, behind the `test-support` feature:
+  `Fedrq::with_stand_in`, which runs a script through `sh` with
+  fedrq's arguments in place of `fedrq`, so a test can answer for it
+  without changing `PATH`
 
 ## Usage
 

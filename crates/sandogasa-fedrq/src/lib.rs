@@ -21,6 +21,8 @@ pub struct Fedrq {
     /// Repositories queried as well as the branch's (`-e`), such as a
     /// SIG's published repository, `@baseurl:<url>`.
     pub enabled: Vec<String>,
+    /// A script run with `sh` in place of `fedrq`, for tests.
+    stand_in: Option<PathBuf>,
 }
 
 impl Fedrq {
@@ -46,6 +48,15 @@ impl Fedrq {
     /// any already added.
     pub fn with_enabled(mut self, repos: Vec<String>) -> Self {
         self.enabled.extend(repos);
+        self
+    }
+
+    /// The same queries, answered by running `sh <script>` with
+    /// fedrq's arguments instead of `fedrq`, so a test can fake fedrq
+    /// without touching `PATH`, which every test thread shares.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_stand_in(mut self, script: impl Into<PathBuf>) -> Self {
+        self.stand_in = Some(script.into());
         self
     }
 }
@@ -448,27 +459,13 @@ pub fn libdnf5_cache_dir() -> PathBuf {
     cache_base().join("libdnf5")
 }
 
-/// Remove the fedrq smartcache directory so the next query fetches
-/// fresh repository metadata.
-fn clear_cache() -> std::io::Result<()> {
-    remove_if_present(&cache_dir())
-}
-
-/// Remove the libdnf5 metadata cache so the next query for the host's
-/// native branch refetches fresh metadata (the smartcache clear alone
-/// doesn't cover the native branch — see [`libdnf5_cache_dir`]).
-fn clear_libdnf5_cache() -> std::io::Result<()> {
-    remove_if_present(&libdnf5_cache_dir())
-}
-
 /// Remove both the fedrq smartcache and the libdnf5 metadata cache so
 /// the next query refetches fresh metadata for every branch (native or
 /// not). Use after an action that changes repo contents server-side
 /// (e.g. `koji regen-repo`): clearing only the smartcache leaves
 /// libdnf5 serving the pre-regen metadata for the host's native branch.
 pub fn clear_all_caches() -> std::io::Result<()> {
-    clear_cache()?;
-    clear_libdnf5_cache()
+    clear_caches_in(&cache_dir(), &libdnf5_cache_dir())
 }
 
 /// Expire one repo's cached metadata — every entry named
@@ -479,16 +476,7 @@ pub fn clear_all_caches() -> std::io::Result<()> {
 /// by the minute, like a staging COPR or a Koji side tag, where the
 /// day-old cache of the branch itself is still fine.
 pub fn expire_repo_cache(repoid_prefix: &str) -> std::io::Result<usize> {
-    let mut removed = remove_prefixed(&libdnf5_cache_dir(), repoid_prefix)?;
-    if let Ok(branches) = std::fs::read_dir(cache_dir()) {
-        for entry in branches {
-            let path = entry?.path();
-            if path.is_dir() {
-                removed += remove_prefixed(&path, repoid_prefix)?;
-            }
-        }
-    }
-    Ok(removed)
+    expire_repo_cache_in(&cache_dir(), &libdnf5_cache_dir(), repoid_prefix)
 }
 
 /// The start of the repoid fedrq gives a Koji tag's repo (`@koji:<tag>`):
@@ -527,7 +515,43 @@ fn remove_if_present(dir: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// [`clear_all_caches`], given the two cache directories.
+fn clear_caches_in(cache: &std::path::Path, libdnf5: &std::path::Path) -> std::io::Result<()> {
+    remove_if_present(cache)?;
+    remove_if_present(libdnf5)
+}
+
+/// [`expire_repo_cache`], given the two cache directories.
+fn expire_repo_cache_in(
+    cache: &std::path::Path,
+    libdnf5: &std::path::Path,
+    repoid_prefix: &str,
+) -> std::io::Result<usize> {
+    let mut removed = remove_prefixed(libdnf5, repoid_prefix)?;
+    if let Ok(branches) = std::fs::read_dir(cache) {
+        for entry in branches {
+            let path = entry?.path();
+            if path.is_dir() {
+                removed += remove_prefixed(&path, repoid_prefix)?;
+            }
+        }
+    }
+    Ok(removed)
+}
+
 impl Fedrq {
+    /// `fedrq`, or the test's stand-in for it.
+    fn command(&self) -> Command {
+        match &self.stand_in {
+            Some(script) => {
+                let mut cmd = Command::new("sh");
+                cmd.arg(script);
+                cmd
+            }
+            None => Command::new("fedrq"),
+        }
+    }
+
     fn apply_opts(&self, cmd: &mut Command) {
         if let Some(branch) = &self.branch {
             cmd.args(["-b", branch]);
@@ -570,7 +594,7 @@ impl Fedrq {
     /// helper reports such a failure too, but callers that fold an
     /// error into "no packages" would read it as an empty repo.
     pub fn repolist(&self) -> Result<Vec<String>, Error> {
-        let mut cmd = Command::new("fedrq");
+        let mut cmd = self.command();
         cmd.arg("repolist");
         self.apply_opts(&mut cmd);
         Self::run(&mut cmd)
@@ -588,7 +612,7 @@ impl Fedrq {
     /// both of which are global, and Rust's test threads run in
     /// parallel. `Command::get_args` is the whole mechanism.
     fn query_command<S: AsRef<std::ffi::OsStr>>(&self, args: &[&str], operands: &[S]) -> Command {
-        let mut cmd = Command::new("fedrq");
+        let mut cmd = self.command();
         cmd.args(args);
         self.apply_opts(&mut cmd);
         cmd.arg("--");
@@ -617,7 +641,7 @@ impl Fedrq {
 
     /// The command [`Self::query_json`] runs.
     fn json_command<S: AsRef<std::ffi::OsStr>>(&self, args: &[&str], operands: &[S]) -> Command {
-        let mut cmd = Command::new("fedrq");
+        let mut cmd = self.command();
         cmd.args(args);
         self.apply_opts(&mut cmd);
         cmd.arg("--");
@@ -1638,5 +1662,276 @@ mod tests {
             None
         );
         assert_eq!(pkg.capability_version("pkgconfig(cairo)"), None);
+    }
+
+    /// A fedrq stand-in that records its arguments, prints `out` and
+    /// exits with `code`, and a rawhide `Fedrq` that runs it. The
+    /// directory holds the script, so it lives as long as the test.
+    fn answering(out: &str, code: i32) -> (tempfile::TempDir, Fedrq) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("out"), out).unwrap();
+        let script = dir.path().join("fedrq.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "printf '%s\\n' \"$@\" > '{d}/args'\n\
+                 cat '{d}/out'\n\
+                 echo 'no such branch' >&2\n\
+                 exit {code}\n",
+                d = dir.path().display()
+            ),
+        )
+        .unwrap();
+        let f = Fedrq::for_branch("rawhide").with_stand_in(script);
+        (dir, f)
+    }
+
+    /// The arguments the stand-in was last run with, space-separated.
+    fn asked(dir: &tempfile::TempDir) -> String {
+        std::fs::read_to_string(dir.path().join("args"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn line_queries_keep_the_nonblank_lines_fedrq_prints() {
+        let (dir, f) = answering(" a \n\nb\n", 0);
+        let x = ["x".to_string()];
+        let check = |got: Result<Vec<String>, Error>, args: &str| {
+            assert_eq!(got.unwrap(), ["a", "b"], "{args}");
+            assert_eq!(asked(&dir), args);
+        };
+        check(f.repolist(), "repolist -b rawhide");
+        check(
+            f.subpkgs_provides("x"),
+            "subpkgs -S -F provides -b rawhide -- x",
+        );
+        check(
+            f.subpkgs_requires("x"),
+            "subpkgs -S -F requires -b rawhide -- x",
+        );
+        check(f.subpkgs_names("x"), "subpkgs -S -F name -b rawhide -- x");
+        check(f.whatrequires(&x), "whatrequires -F source -b rawhide -- x");
+        check(
+            f.whatrequires_src(&x),
+            "whatrequires -A src -F name -b rawhide -- x",
+        );
+        check(
+            f.src_requires("x"),
+            "pkgs --src -F requires -b rawhide -- x",
+        );
+        check(
+            f.resolve_to_source("x"),
+            "pkgs -P -S -F source_name -b rawhide -- x",
+        );
+        check(
+            f.pkg_provides("x"),
+            "pkgs --notsrc -F provides -b rawhide -- x",
+        );
+        check(
+            f.pkg_requires("x"),
+            "pkgs --notsrc -F requires -b rawhide -- x",
+        );
+        check(
+            f.provides_of_provider("x"),
+            "pkgs -P -F provides -b rawhide -- x",
+        );
+    }
+
+    #[test]
+    fn column_queries_pair_up_their_rows() {
+        let x = ["x".to_string()];
+        let (_dir, f) = answering("foo : 1.0 : 2.fc45\n(none) :  : \nbad row\n", 0);
+        assert_eq!(
+            f.subpkgs_nvrs("x").unwrap(),
+            [("foo".into(), "1.0".into(), "2.fc45".into())]
+        );
+        let vr = [("foo".to_string(), "1.0-2.fc45".to_string())];
+        assert_eq!(f.resolve_source_vr("x").unwrap(), vr);
+        assert_eq!(f.pkgs_source_vr(&["x"]).unwrap(), vr);
+
+        // The same package from two repositories is one NVR.
+        let (dir, f) = answering("foo : 1 : 2\nfoo : 1 : 2\nbar : 3 : 4\n", 0);
+        assert_eq!(f.src_nvrs(&x).unwrap(), ["foo-1-2", "bar-3-4"]);
+        assert_eq!(
+            asked(&dir),
+            "pkgs --src -F line:name,version,release -b rawhide -- x"
+        );
+
+        let (dir, f) = answering("python3-a+b : python-a\n(none)\n", 0);
+        let pairs = [("python3-a+b".to_string(), "python-a".to_string())];
+        assert_eq!(f.whatrequires_binaries(&x).unwrap(), pairs);
+        assert_eq!(
+            asked(&dir),
+            "whatrequires -F line:name,source -b rawhide -- x"
+        );
+        assert_eq!(f.whatrequires_notsrc(&x).unwrap(), pairs);
+        assert_eq!(
+            asked(&dir),
+            "whatrequires -S -F line:name,source -b rawhide -- x"
+        );
+    }
+
+    #[test]
+    fn json_queries_read_the_array_fedrq_prints() {
+        let x = ["x".to_string()];
+        let (dir, f) = answering(r#"[{"name": "foo", "repoid": "fedora"}]"#, 0);
+        let check = |got: Result<Vec<PkgInfo>, Error>, formatter: &str, operand: &str| {
+            let names: Vec<String> = got.unwrap().into_iter().map(|p| p.name).collect();
+            assert_eq!(names, ["foo"], "{formatter}");
+            assert_eq!(asked(&dir), format!("{formatter} -b rawhide -- {operand}"));
+        };
+        let fields = "name,provides,source_name,repoid";
+        check(
+            f.subpkgs_provides_info(&x),
+            &format!("subpkgs -S -F json:{fields}"),
+            "x",
+        );
+        let fields = "name,requires,source_name,repoid";
+        check(
+            f.subpkgs_info(&x),
+            &format!("subpkgs -S -F json:{fields}"),
+            "x",
+        );
+        check(
+            f.srcs_info(&x),
+            &format!("pkgs --src -F json:{fields}"),
+            "x",
+        );
+        check(
+            f.whatrequires_notsrc_info(&x),
+            &format!("whatrequires -S -F json:{fields}"),
+            "x",
+        );
+        check(
+            f.providers_info(&x),
+            "pkgs -P -S -F json:name,requires,provides,source_name,repoid",
+            "x",
+        );
+        check(
+            f.providers_vr_info(&x),
+            "pkgs -P -S -F json:name,provides,source_name,repoid,version,release",
+            "x",
+        );
+        check(
+            f.pkgs_requires_info(&x),
+            "pkgs --notsrc -F json:name,requires",
+            "x",
+        );
+        check(
+            f.pkgs_provides_info(&x),
+            "pkgs --notsrc -F json:name,provides",
+            "x",
+        );
+        check(
+            f.file_providers_info(&x),
+            "pkgs -P -S -F json:name,files,provides",
+            "x",
+        );
+        check(
+            f.binaries_info(),
+            "pkgs -S -F json:name,requires,provides,source_name,repoid,version,release",
+            "*",
+        );
+    }
+
+    #[test]
+    fn an_empty_batch_runs_nothing() {
+        // Without operands fedrq would sweep the whole repository.
+        let (dir, f) = answering("unexpected\n", 1);
+        let none: [String; 0] = [];
+        assert!(f.whatrequires(&none).unwrap().is_empty());
+        assert!(f.whatrequires_binaries(&none).unwrap().is_empty());
+        assert!(f.whatrequires_notsrc(&none).unwrap().is_empty());
+        assert!(f.whatrequires_notsrc_info(&none).unwrap().is_empty());
+        assert!(f.whatrequires_src(&none).unwrap().is_empty());
+        assert!(f.pkgs_source_vr(&[]).unwrap().is_empty());
+        assert!(f.subpkgs_provides_info(&none).unwrap().is_empty());
+        assert!(f.subpkgs_info(&none).unwrap().is_empty());
+        assert!(f.srcs_info(&none).unwrap().is_empty());
+        assert!(f.providers_info(&none).unwrap().is_empty());
+        assert!(f.providers_vr_info(&none).unwrap().is_empty());
+        assert!(f.pkgs_requires_info(&none).unwrap().is_empty());
+        assert!(f.pkgs_provides_info(&none).unwrap().is_empty());
+        assert!(f.file_providers_info(&none).unwrap().is_empty());
+        assert!(f.src_nvrs(&none).unwrap().is_empty());
+        assert!(!dir.path().join("args").exists());
+    }
+
+    #[test]
+    fn source_checks_leave_out_none() {
+        let (_dir, f) = answering("(none)\n", 0);
+        assert!(!f.src_exists("x").unwrap());
+        assert!(f.all_sources().unwrap().is_empty());
+        let (dir, f) = answering("b\n(none)\na\nb\n", 0);
+        assert!(f.src_exists("x").unwrap());
+        assert_eq!(asked(&dir), "pkgs --src -b rawhide -- x");
+        assert_eq!(f.all_sources().unwrap(), ["a", "b"]);
+        assert_eq!(asked(&dir), "pkgs -F source -b rawhide -- *");
+    }
+
+    #[test]
+    fn a_failed_run_reports_fedrqs_status_and_stderr() {
+        let (_dir, f) = answering("", 3);
+        let err = f.repolist().unwrap_err();
+        assert!(matches!(err, Error::Exit { .. }), "{err:?}");
+        let msg = err.to_string();
+        assert!(msg.contains('3'), "{msg}");
+        assert!(msg.ends_with(": no such branch"), "{msg}");
+        assert!(f.subpkgs_info(&["x".to_string()]).is_err());
+    }
+
+    #[test]
+    fn output_that_is_not_the_json_asked_for_is_an_error() {
+        let (_dir, f) = answering("not json\n", 0);
+        let x = ["x".to_string()];
+        for err in [
+            f.subpkgs_info(&x).unwrap_err(),
+            f.binaries_info().unwrap_err(),
+            f.pkgs_requires_info(&x).unwrap_err(),
+            f.pkgs_provides_info(&x).unwrap_err(),
+            f.whatrequires_notsrc_info(&x).unwrap_err(),
+        ] {
+            assert!(matches!(err, Error::Parse(_)), "{err:?}");
+            assert!(err.to_string().starts_with("unexpected fedrq output: "));
+        }
+    }
+
+    #[test]
+    fn cache_clearing_removes_both_caches_and_expiry_only_one_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cache, libdnf5) = (dir.path().join("fedrq"), dir.path().join("libdnf5"));
+        std::fs::create_dir_all(cache.join("45/copr:x-abc")).unwrap();
+        std::fs::create_dir_all(cache.join("45/fedora-def")).unwrap();
+        std::fs::write(cache.join("stray-file"), b"").unwrap();
+        std::fs::create_dir_all(&libdnf5).unwrap();
+        std::fs::write(libdnf5.join("copr:x.solv"), b"").unwrap();
+        assert_eq!(expire_repo_cache_in(&cache, &libdnf5, "copr:x").unwrap(), 2);
+        assert!(cache.join("45/fedora-def").exists());
+        assert!(!cache.join("45/copr:x-abc").exists());
+
+        clear_caches_in(&cache, &libdnf5).unwrap();
+        assert!(!cache.exists() && !libdnf5.exists());
+        // Already gone is nothing to do, and nothing to expire.
+        clear_caches_in(&cache, &libdnf5).unwrap();
+        assert_eq!(expire_repo_cache_in(&cache, &libdnf5, "copr:x").unwrap(), 0);
+    }
+
+    #[test]
+    fn a_dependency_is_named_by_its_first_word() {
+        assert_eq!(dep_name("foo >= 1.0"), "foo");
+        assert_eq!(dep_name("libfoo.so.1()(64bit)"), "libfoo.so.1()(64bit)");
+        assert_eq!(dep_name(""), "");
+    }
+
+    #[test]
+    fn either_alternative_of_an_or_satisfies_it() {
+        let pkg = PkgInfo::new("b", vec![], vec!["b = 2".to_string()], None, "fedora");
+        assert!(pkg.satisfies("(a or b >= 1)"));
+        assert!(!pkg.satisfies("(a or b >= 3)"));
+        // An operator with no name before it constrains nothing.
+        assert!(!pkg.satisfies("(>= 2)"));
     }
 }
