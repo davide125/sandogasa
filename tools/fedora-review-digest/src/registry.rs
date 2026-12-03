@@ -14,7 +14,7 @@ pub fn fetch(
     name: &str,
     parse: fn(&str) -> Option<String>,
 ) -> Result<Option<String>, String> {
-    let out = std::process::Command::new(&argv[0])
+    let out = command(&argv[0])
         .args(&argv[1..])
         .output()
         .map_err(|e| format!("running {}: {e}", argv[0]))?;
@@ -26,6 +26,43 @@ pub fn fetch(
         ));
     }
     Ok(parse(&String::from_utf8_lossy(&out.stdout)))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A script run with `sh` in place of `curl`, for the tests on this
+    /// thread.
+    static CURL: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A command running `program`, or in a test, the stand-in for `curl`.
+fn command(program: &str) -> std::process::Command {
+    #[cfg(test)]
+    if program == "curl"
+        && let Some(script) = CURL.with(|c| c.borrow().clone())
+    {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg(script);
+        return cmd;
+    }
+    std::process::Command::new(program)
+}
+
+/// For this thread's tests, run `script` with `sh` in place of `curl`;
+/// it writes its arguments to `args` in the returned directory.
+#[cfg(test)]
+pub(crate) fn stand_in_curl(script: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("curl");
+    let log = dir.path().join("args");
+    std::fs::write(
+        &path,
+        format!("echo \"$*\" > '{}'\n{script}\n", log.display()),
+    )
+    .unwrap();
+    CURL.with(|c| *c.borrow_mut() = Some(path));
+    dir
 }
 
 #[cfg(test)]

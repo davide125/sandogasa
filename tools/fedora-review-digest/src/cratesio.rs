@@ -53,6 +53,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_latest_stable_version_is_asked_of_crates_io() {
+        let d =
+            crate::registry::stand_in_curl(r#"echo '{"crate":{"max_stable_version":"0.8.1"}}'"#);
+        assert_eq!(
+            fetch_max_stable_version("trustfall_core"),
+            Ok(Some("0.8.1".into()))
+        );
+        let args = std::fs::read_to_string(d.path().join("args")).unwrap();
+        assert!(
+            args.trim_end()
+                .ends_with("https://crates.io/api/v1/crates/trustfall_core"),
+            "{args}"
+        );
+        let _d = crate::registry::stand_in_curl("exit 22");
+        assert_eq!(
+            fetch_max_stable_version("nope"),
+            Err("crates.io lookup for nope failed (curl exit Some(22))".into())
+        );
+    }
+
+    #[test]
     fn argv_has_useragent_and_url() {
         let a = crates_io_argv("trustfall_core");
         assert_eq!(a[0], "curl");

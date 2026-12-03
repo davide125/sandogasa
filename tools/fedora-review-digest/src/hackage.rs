@@ -55,6 +55,15 @@ mod tests {
     }
 
     #[test]
+    fn the_latest_version_is_asked_of_hackage() {
+        let _d = crate::registry::stand_in_curl(r#"echo '{"normal-version":["0.6.10"]}'"#);
+        assert_eq!(
+            fetch_latest_version("shell-monad"),
+            Ok(Some("0.6.10".into()))
+        );
+    }
+
+    #[test]
     fn argv_asks_for_json_with_a_user_agent() {
         let argv = hackage_argv("shell-monad");
         assert_eq!(argv[0], "curl");

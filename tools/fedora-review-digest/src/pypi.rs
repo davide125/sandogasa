@@ -51,6 +51,12 @@ mod tests {
     }
 
     #[test]
+    fn the_latest_version_is_asked_of_pypi() {
+        let _d = crate::registry::stand_in_curl(r#"echo '{"info":{"version":"0.0.20"}}'"#);
+        assert_eq!(fetch_latest_version("cstq"), Ok(Some("0.0.20".into())));
+    }
+
+    #[test]
     fn the_request_names_the_project_and_the_tool() {
         let argv = pypi_argv("cstq");
         assert_eq!(argv.last().unwrap(), "https://pypi.org/pypi/cstq/json");
