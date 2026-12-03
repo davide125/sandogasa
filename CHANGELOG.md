@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### `sandogasa-koji` can run a stand-in for koji in other crates' tests
+
+A tool's test of code that asks Koji through `sandogasa-koji` could not
+fake `koji` without changing `PATH`, which every test thread shares, so
+such code went untested. `sandogasa-koji` gains a `test-support`
+feature with `set_stand_in`, which runs a script through `sh` with
+koji's arguments in place of `koji` on the calling thread, as the
+crate's own tests already did (Refs #327).
+
 ### dbranch uploads to the archive with the archive's own orig tarball
 
 libdeflate 1.25-1.1, uploaded with `dbranch update`, was rejected when

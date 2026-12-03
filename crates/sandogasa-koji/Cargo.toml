@@ -8,6 +8,10 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# set_stand_in, for other crates' tests.
+test-support = []
+
 [dependencies]
 serde_json = { workspace = true }
 chrono = { workspace = true }

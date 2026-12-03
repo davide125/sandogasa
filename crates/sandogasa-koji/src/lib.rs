@@ -54,7 +54,7 @@ pub const WAIT_TIMEOUT_ENV: &str = "SANDOGASA_KOJI_WAIT_TIMEOUT";
 static UNRESPONSIVE: std::sync::Mutex<Option<std::collections::BTreeSet<String>>> =
     std::sync::Mutex::new(None);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// A script a test runs with `sh` in place of `koji`. Per thread,
     /// so tests running in parallel never see each other's.
@@ -62,9 +62,17 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// For the calling thread, run `sh <script>` with koji's arguments in
+/// place of `koji`, so a test can answer for it without changing
+/// `PATH`, which every test thread shares; `None` goes back to `koji`.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_stand_in(script: Option<std::path::PathBuf>) {
+    STAND_IN.with(|s| *s.borrow_mut() = script);
+}
+
 /// `koji`, or in a test the stand-in this thread set.
 fn koji() -> Command {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(script) = STAND_IN.with(|s| s.borrow().clone()) {
         let mut cmd = Command::new("sh");
         cmd.arg(script);
@@ -1293,7 +1301,7 @@ Thu May  7 11:33:13 2026 PackageKit-1.2.8-9.el10 owner changed to ckelley
             ),
         )
         .unwrap();
-        STAND_IN.with(|s| *s.borrow_mut() = Some(script));
+        set_stand_in(Some(script));
         dir
     }
 

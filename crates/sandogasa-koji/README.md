@@ -33,6 +33,10 @@ CentOS Build System).
 - `hub_unresponsive(profile)` — whether this profile's hub has already
   failed to answer in this process, so a caller with many queries left
   can stop asking
+- `set_stand_in(script)`, for callers' tests, behind the `test-support`
+  feature — runs a script through `sh` with koji's arguments in place
+  of `koji` on the calling thread, so a test can answer for it without
+  changing `PATH`
 
 ## Timeouts
 
