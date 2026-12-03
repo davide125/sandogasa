@@ -591,6 +591,8 @@ mod tests {
         let opts = FetchOpts {
             hub_url: server.uri(),
             page_size: 4,
+            // Says each step, which a run is the same without.
+            verbose: true,
             ..opts(4)
         };
         let report = run(&mut store, &opts).unwrap();
@@ -652,6 +654,47 @@ mod tests {
         assert!(filled.pages >= 3, "{filled:?}");
         // And the gap is closed, so a second sync asks for nothing.
         assert!(store.gaps("fedora", GAP).unwrap().is_empty());
+    }
+
+    #[test]
+    fn progress_says_how_far_back_the_walk_reached_and_what_is_left() {
+        let filled = Filled {
+            pages: 2,
+            builds: 20,
+        };
+        let page = Page {
+            tasks: vec![task(1, 7_000.0), task(2, 6_400.0)],
+        };
+        // Two pages took the walk back a third of the gap, to 7000.
+        let step = crate::sweep::Step {
+            listed: Some(Span {
+                from: 7_000.0,
+                to: 10_000.0,
+            }),
+            next: Some(Cursor {
+                before: 7_000.0,
+                offset: 0,
+            }),
+        };
+        let at = |secs| Some(std::time::Duration::from_secs(secs));
+        assert_eq!(
+            progress(&filled, &page, &step, GAP, at(3)),
+            "page 2 (2 task(s)) in 3s, listed back to 1970-01-01 01:56 — 33% of the gap, \
+             ~4 page(s) to go"
+        );
+        // Nothing listed yet: no estimate. And the last page.
+        let none = crate::sweep::Step {
+            listed: None,
+            next: step.next,
+        };
+        assert_eq!(
+            progress(&filled, &page, &none, GAP, None),
+            "page 2 (2 task(s)) in ?, listed back to 1970-01-01 02:46 — 0% of the gap"
+        );
+        let last = crate::sweep::Step { next: None, ..step };
+        assert!(progress(&filled, &page, &last, GAP, None).ends_with(", done"));
+        // The test pages time nothing.
+        assert_eq!(Canned::new(&[], 1).last_request(), None);
     }
 
     #[test]

@@ -311,6 +311,61 @@ mod tests {
     }
 
     #[test]
+    fn a_checkout_is_read_release_by_release_oldest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let older = r#"<Project xmlns="http://schemas.microsoft.com/project"><Tasks>
+            <Task><Name>Mass rebuild (if needed)</Name>
+              <Start>2016-07-08T08:00:00</Start><Finish>2016-07-29T17:00:00</Finish></Task>
+            </Tasks></Project>"#;
+        for (release, xml) in [("f-45", MODERN), ("f-25", older)] {
+            std::fs::create_dir(dir.path().join(release)).unwrap();
+            std::fs::write(dir.path().join(release).join("Fedora.Schedule.xml"), xml).unwrap();
+        }
+        // Neither a release nor one with a schedule: passed over.
+        std::fs::create_dir(dir.path().join("f-46")).unwrap();
+        std::fs::create_dir(dir.path().join("templates")).unwrap();
+        let events = events(dir.path()).unwrap();
+        let found: Vec<(u32, &str)> = events.iter().map(|e| (e.release, e.kind.slug())).collect();
+        assert_eq!(
+            found,
+            [
+                (25, "mass-rebuild"),
+                (45, "mass-rebuild"),
+                (45, "beta-freeze"),
+                (45, "final-freeze"),
+            ]
+        );
+        // No checkout there at all, and a schedule that is not XML.
+        let missing = dir.path().join("missing");
+        assert!(
+            super::events(&missing)
+                .unwrap_err()
+                .starts_with(&missing.display().to_string())
+        );
+        std::fs::write(
+            dir.path().join("f-45/Fedora.Schedule.xml"),
+            "<Project></Tasks>",
+        )
+        .unwrap();
+        let err = super::events(dir.path()).unwrap_err();
+        assert!(err.starts_with("schedule XML: "), "{err}");
+    }
+
+    #[test]
+    fn a_range_after_its_milestone_still_wins() {
+        let xml = r#"<Project xmlns="http://schemas.microsoft.com/project"><Tasks>
+            <Task><Name>Mass Rebuild starts</Name>
+              <Start>2026-07-22T08:00:00</Start><Finish>2026-07-22T08:00:00</Finish></Task>
+            <Task><Name>Mass Rebuild: RPMs</Name>
+              <Start>2026-07-15T08:00:00</Start><Finish>2026-08-11T17:00:00</Finish></Task>
+            </Tasks></Project>"#;
+        let events = events_in(xml, 45).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].name, "Mass Rebuild: RPMs");
+        assert_eq!(events[0].start, day(2026, 7, 15));
+    }
+
+    #[test]
     fn a_task_without_dates_is_skipped_rather_than_failing() {
         let xml = r#"<Project xmlns="http://schemas.microsoft.com/project"><Tasks>
             <Task><Name>Mass Rebuild: RPMs</Name></Task>
