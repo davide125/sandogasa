@@ -93,6 +93,25 @@ remote playing a part, `package()` the package they are for, and
 `name_for(role)` the name to add one under: the SIG's name
 (`proposed_updates`, `hyperscale`) for a SIG's repo.
 
+## Source-git
+
+Some CentOS Stream packages are maintained in source-git: a project
+under `STREAM_SOURCE_GROUP` (`redhat/centos-stream/src`) takes the merge
+requests, and the dist-git repository (`stream_project`) is generated
+from it. `source_git_project` finds a package's project among the
+group's unarchived ones, which
+`sandogasa_gitlab::GroupClient::live_projects` lists, as a
+`SourceGitProject`: `Branches` for a project named after the package,
+with a branch for each release (`src/qemu-kvm`), and `Release` for the
+kernel's, which has a project for each release
+(`src/kernel/centos-stream-10`). A package with no project there is
+maintained in dist-git.
+
+A project with branches takes a release's changes only while it keeps
+that release's branch up. `source_git_left_behind` tells from the date
+of the newest commit on each side: dist-git's more than
+`SOURCE_GIT_LAG_DAYS` (365) after source-git's, as on `openssl`'s `c9s`.
+
 ## Mock configs
 
 `Collection::mock_config` names the mock config whose buildroot
