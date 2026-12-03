@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### dbranch uploads to the archive with the archive's own orig tarball
+
+libdeflate 1.25-1.1, uploaded with `dbranch update`, was rejected when
+it left DELAYED on 2026-12-03: "Refers to non-existing file
+'libdeflate_1.25.orig.tar.gz'". The upload left the orig out, as it
+should for an upstream version the archive has, but the `.dsc` named
+the `.tar.gz` the Salsa repository's pristine-tar produced, and the
+archive has `libdeflate_1.25.orig.tar.xz`; dak looks the file up in the
+pool by name. Before building for an upload to the archive, `dbranch`
+now compares the orig files it would use (the tarball, any components
+and their signatures) with the ones the archive's `.dsc` lists for that
+upstream version, by name and SHA-256. On a mismatch it downloads the
+archive's, checks them, and only then moves the local ones aside and
+puts the downloads in place, after asking at a terminal (or under
+`--yes`); elsewhere it stops and prints the commands. A source package
+built in an earlier run is checked and rebuilt the same way before the
+`build` stage (Fixes #353).
+
 ### `sandogasa-fedrq` can run a stand-in for fedrq in tests
 
 A test of code that asks fedrq could check only the command it would

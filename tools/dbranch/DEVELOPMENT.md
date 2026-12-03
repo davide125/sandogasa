@@ -336,6 +336,57 @@ the source stage as the fix. Rules for anything touching this:
 - Skip the check entirely when the source stage ran in the same
   invocation — the artifact is fresh by construction.
 
+### An upload that leaves the orig out uses the archive's orig
+
+libdeflate 1.25-1.1 was rejected on 2026-12-03: its `.dsc` named
+`libdeflate_1.25.orig.tar.gz`, from the Salsa repository's
+pristine-tar, and the archive has `libdeflate_1.25.orig.tar.xz`. With
+`-si` and an unchanged upstream version the upload left the orig out,
+and dak finds such a file in the pool by name only (dak at d46c9a48:
+`_check_hashes` in `daklib/checks.py` rejects a missing file, and
+`daklib/archive.py` rejects a pool name with other bytes). So the
+`source` stage of a run that uploads to the archive compares the orig
+it would use with the archive's (`crate::archiveorig`):
+
+- **Only the archive's files, alone, will do.** The comparison covers
+  every orig file the `.dsc` lists: the tarball, component tarballs
+  (`.orig-<comp>.tar.*`) and `.asc` signatures. Another name, the same
+  name with other bytes, a second orig beside the right one (which
+  leaves dpkg-source to choose) or a stale signature all count as a
+  mismatch.
+- **The archive's orig replaces ours, not `-sa`.** dak seems to accept
+  a second orig under another name (no check against it was found), so
+  including ours would leave the pool with two tarballs for one
+  upstream version. Every download goes to `<name>.dbranch-download`
+  and is checked against the `.dsc`'s SHA-256 before anything of ours
+  moves; a failure removes the downloads and leaves our files as they
+  were. Only then are ours moved aside, not deleted, to a name no
+  earlier run used (`.dbranch-replaced`, then `.1` and on), and the
+  downloads take the real names.
+- **Every archive version with this upstream counts.** dak only refuses
+  one name with two contents, so two revisions of one upstream version
+  (oldstable's 1.0-1, unstable's 1.0-2) can list differently compressed
+  origs. A local set matching any of them is fine; otherwise the newest
+  version's is used.
+- **Built in one run, uploaded in another**: a run with `upload` but
+  not `source` reads the `.dsc` already built and, when it names other
+  orig files than the archive's, puts the local orig right and rebuilds
+  the source package before the `build` stage, so the chroot builds
+  what is uploaded. A binary-including upload whose source package was
+  rebuilt that way needs its binaries built again, and stops to say
+  so when `build` isn't in the run.
+- **A swapped tarball can disagree with the tree**: when the archive's
+  tarball has other contents than the tree's upstream (a release
+  tarball with generated files, another repack), dpkg-source reports
+  upstream changes; that failure says the orig was just replaced.
+- **Read from the pool directly.** `rmadison -a source` gives the
+  archive's version and area, and the `.dsc` and the orig come from
+  `deb.debian.org`'s pool by `curl`, so no `deb-src` line is needed. A
+  check that can't run (no rmadison or curl, the archive unreachable)
+  is a warning, and the build goes on as before.
+- **Not for a new upstream version**: when the archive has no source
+  for it, the orig ships with the upload anyway.
+
 ### Uploads that go through NEW include binaries
 
 dak holds an upload for ftp-master review when it brings a source

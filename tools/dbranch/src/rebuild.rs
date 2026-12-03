@@ -1609,6 +1609,272 @@ fn commit_copyright(
     ui.run_required(&plan::commit_file_argv(subject, rel), repo)
 }
 
+/// One of the archive's source packages for this upstream version, and
+/// the orig files its `.dsc` lists.
+type ArchiveOrigs = (
+    crate::archiveorig::ArchiveSource,
+    Vec<crate::archiveorig::Orig>,
+);
+
+/// The orig files the archive's `.dsc`s list for this package's upstream
+/// version, one entry per archive version that has it (usually one).
+/// Empty when the archive has no source for that upstream version (a new
+/// one, whose orig ships with the upload), for a native package, under
+/// `--dry-run` (which narrates the commands), and when the archive can't
+/// be read, which is a warning.
+fn archive_origs(ui: &Ui, repo: &Path) -> Result<Vec<ArchiveOrigs>, Box<dyn std::error::Error>> {
+    use crate::archiveorig as ao;
+    let (package, version) = top_package_version(repo)?;
+    if !version.contains('-') {
+        return Ok(Vec::new()); // a native package has no orig
+    }
+    if !ui.dry_run {
+        for tool in ["rmadison", "curl", "sha256sum"] {
+            if !sandogasa_cli::tool_exists(tool) {
+                eprintln!(
+                    "note: {tool} not found, so the orig tarball was not compared with the archive's"
+                );
+                return Ok(Vec::new());
+            }
+        }
+    }
+    ui.step("Check that the orig tarball is the archive's, which the upload leaves out");
+    status_line(ui, "Comparing the orig tarball with the archive's ...");
+    let (code, out) = ui.run_capture(&ao::rmadison_argv(&package), repo)?;
+    if ui.dry_run {
+        // What a real run does with rmadison's answer.
+        let pool = format!("{}/{}", ao::MIRROR, ao::pool_dir("<area>", &package));
+        ui.show_command(&ao::curl_argv(&format!("{pool}/{package}_<version>.dsc")));
+        ui.show_command(&ao::sha256sum_argv(&format!(
+            "../{package}_<upstream>.orig.tar.*"
+        )));
+        eprintln!(
+            "note: when the archive has this upstream version and its .dsc lists other orig \
+             files than these, a real run downloads the archive's (curl -o \
+             ../<name>.dbranch-download), checks each with sha256sum, moves this build's aside \
+             (mv ../<name> ../<name>.dbranch-replaced) and puts the downloads in place"
+        );
+        return Ok(Vec::new());
+    }
+    if code != 0 {
+        eprintln!(
+            "warning: rmadison failed (exit {code}), so the orig tarball was not compared with the archive's"
+        );
+        return Ok(Vec::new());
+    }
+    let upstream = ao::upstream_version(&version);
+    let mut found = Vec::new();
+    for archive in ao::archive_sources(&out, &package, &version) {
+        let (code, dsc) = ui.run_capture(&ao::curl_argv(&ao::dsc_url(&archive, &package)), repo)?;
+        let origs = match code {
+            0 => ao::dsc_origs(&dsc, &package, upstream),
+            _ => Vec::new(),
+        };
+        if origs.is_empty() {
+            eprintln!(
+                "warning: could not read the orig tarball from {package}'s {} .dsc",
+                archive.version
+            );
+            continue;
+        }
+        found.push((archive, origs));
+    }
+    Ok(found)
+}
+
+/// A file's SHA-256, by `sha256sum` (narrated, as it is part of the
+/// check); empty when it can't be read.
+fn file_sha256(ui: &Ui, repo: &Path, path: &str) -> Result<String, Box<dyn std::error::Error>> {
+    use crate::archiveorig as ao;
+    let (_, out) = ui.run_capture(&ao::sha256sum_argv(path), repo)?;
+    Ok(ao::parse_sha256sum(&out).unwrap_or_default())
+}
+
+/// Make the build use the archive's own orig files when the archive has
+/// this upstream version already: an upload that leaves the orig out is
+/// rejected unless every orig file the `.dsc` names is in the pool, byte
+/// for byte (see [`crate::archiveorig`]). Returns whether the files were
+/// replaced.
+///
+/// Local orig files matching any of `archives` are left alone. Otherwise
+/// the newest archive version's are downloaded, each to a temporary name
+/// and checked against its `.dsc`'s SHA-256; only when all are good are
+/// ours moved aside, to names no earlier run used, and the downloads put
+/// in place, so a failure leaves our files as they were. That asks at a
+/// terminal (default yes) and is done under `--yes`; elsewhere the run
+/// stops, naming the commands.
+fn ensure_archive_orig(
+    ui: &Ui,
+    repo: &Path,
+    assume_yes: bool,
+    archives: &[ArchiveOrigs],
+) -> Result<bool, Box<dyn std::error::Error>> {
+    use crate::archiveorig::{self as ao, Verdict};
+    // rmadison lists the oldest suite first; the newest version wins.
+    let Some((archive, theirs)) = archives.last() else {
+        return Ok(false);
+    };
+    let (package, version) = top_package_version(repo)?;
+    let upstream = ao::upstream_version(&version).to_string();
+    let parent = repo
+        .canonicalize()?
+        .parent()
+        .ok_or("no parent directory")?
+        .to_path_buf();
+    let mut names: Vec<String> = std::fs::read_dir(&parent)?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| ao::is_orig(name, &package, &upstream))
+        .collect();
+    names.sort();
+    let mut local = Vec::new();
+    for name in names {
+        let sha256 = file_sha256(ui, repo, &format!("../{name}"))?;
+        local.push(ao::Orig { name, sha256 });
+    }
+    if let Some((_, origs)) = archives
+        .iter()
+        .find(|(_, origs)| ao::verdict(&local, origs) == Verdict::Matches)
+    {
+        let listed: Vec<&str> = origs.iter().map(|o| o.name.as_str()).collect();
+        println!("{} is the archive's orig tarball", listed.join(", "));
+        return Ok(false);
+    }
+    let ours: Vec<String> = local.into_iter().map(|o| o.name).collect();
+    let here = match ours.as_slice() {
+        [] => "no orig tarball".to_string(),
+        names => names.join(", "),
+    };
+    let listed: Vec<String> = theirs
+        .iter()
+        .map(|o| format!("{} (sha256 {})", o.name, o.sha256))
+        .collect();
+    println!(
+        "The archive has {} for {package} {upstream} ({}), and this build would use {here}: \
+         dak rejects an upload whose .dsc names an orig the pool doesn't have as it is.",
+        listed.join(", "),
+        archive.version
+    );
+
+    let downloads: Vec<(String, String, Vec<String>, Vec<String>)> = theirs
+        .iter()
+        .map(|o| {
+            let partial = format!("../{}.dbranch-download", o.name);
+            let target = format!("../{}", o.name);
+            let fetch = ao::download_argv(&ao::pool_url(archive, &package, &o.name), &partial);
+            let place = ["mv", &partial, &target].map(String::from).to_vec();
+            (partial, o.sha256.clone(), fetch, place)
+        })
+        .collect();
+    let taken = |name: &str| parent.join(name).exists();
+    let aside: Vec<Vec<String>> = ours
+        .iter()
+        .map(|name| {
+            let to = ao::aside_name(name, taken);
+            ["mv", &format!("../{name}"), &format!("../{to}")]
+                .map(String::from)
+                .to_vec()
+        })
+        .collect();
+
+    let use_archive = if assume_yes {
+        true
+    } else if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        false
+    } else {
+        ui.confirm("Download the archive's orig and move this build's aside?")
+    };
+    if !use_archive {
+        let mut steps: Vec<String> = Vec::new();
+        for (partial, sha256, fetch, _) in &downloads {
+            steps.push(crate::ui::command_line(fetch));
+            steps.push(format!("sha256sum {partial}   # expect {sha256}"));
+        }
+        steps.extend(aside.iter().map(|a| crate::ui::command_line(a)));
+        steps.extend(
+            downloads
+                .iter()
+                .map(|(_, _, _, place)| crate::ui::command_line(place)),
+        );
+        return Err(format!(
+            "the orig tarball is not the archive's; run, from the repository:\n  {}",
+            steps.join("\n  ")
+        )
+        .into());
+    }
+
+    // Every download checked before anything of ours moves.
+    ui.step("Download the archive's orig files and check them");
+    let fetched = (|| -> Result<(), Box<dyn std::error::Error>> {
+        for (partial, sha256, fetch, _) in &downloads {
+            ui.run_required(fetch, repo)?;
+            if !ui.dry_run && file_sha256(ui, repo, partial)? != *sha256 {
+                return Err(format!(
+                    "{} does not have the checksum the archive's .dsc lists ({sha256})",
+                    partial.trim_end_matches(".dbranch-download")
+                )
+                .into());
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = fetched {
+        for (partial, ..) in &downloads {
+            let _ = std::fs::remove_file(repo.join(partial));
+        }
+        return Err(
+            format!("{e}; the downloads were removed, and this build's orig is untouched").into(),
+        );
+    }
+    ui.step(match aside.is_empty() {
+        true => "Put the archive's orig in place",
+        false => "Put the archive's orig in place, keeping this build's beside it",
+    });
+    for argv in &aside {
+        ui.run_required(argv, repo)?;
+    }
+    for (_, _, _, place) in &downloads {
+        ui.run_required(place, repo)?;
+    }
+    Ok(true)
+}
+
+/// Before building or uploading a source package an earlier run built:
+/// whether its `.dsc` names the archive's orig files. When it doesn't,
+/// the local orig is put right and the source package rebuilt, so the
+/// chroot build and the upload use what the archive can resolve. Returns
+/// whether it was rebuilt.
+fn ensure_built_dsc_uses_archive_orig(
+    ui: &Ui,
+    repo: &Path,
+    upstream_git: Option<&UpstreamGit>,
+    assume_yes: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    use crate::archiveorig as ao;
+    let (package, version) = top_package_version(repo)?;
+    let dsc_path = repo.join(format!("../{}", plan::dsc_filename(&package, &version)));
+    let Ok(dsc) = std::fs::read_to_string(&dsc_path) else {
+        return Ok(false); // nothing built: ensure_source deals with that
+    };
+    let archives = archive_origs(ui, repo)?;
+    let ours = ao::dsc_origs(&dsc, &package, ao::upstream_version(&version));
+    if archives.is_empty()
+        || archives
+            .iter()
+            .any(|(_, theirs)| ao::verdict(&ours, theirs) == ao::Verdict::Matches)
+    {
+        return Ok(false);
+    }
+    println!(
+        "{} names another orig tarball than the archive's; rebuilding the source package",
+        dsc_path.display()
+    );
+    ensure_archive_orig(ui, repo, assume_yes, &archives)?;
+    // The orig was settled just now, so the source stage needn't ask again.
+    source_stage(ui, repo, false, upstream_git, false, assume_yes)?;
+    Ok(true)
+}
+
 /// The shared `build → lint → push → upload → tag` tail, driven by both
 /// `rebuild` and `update`. The caller has already done the head stage
 /// (merge or import) and is on `target`. `build_suite` is the
@@ -1644,8 +1910,31 @@ fn build_pipeline(
         None
     };
 
+    // An upload to the archive leaves the orig out (or, with binaries
+    // for NEW, would add a second one), so the build must use the
+    // archive's own orig when it has one for this upstream version.
+    let check_archive_orig = stages.upload && !include_orig;
     if stages.source {
-        source_stage(ui, repo, include_orig, upstream_git)?;
+        source_stage(
+            ui,
+            repo,
+            include_orig,
+            upstream_git,
+            check_archive_orig,
+            assume_yes,
+        )?;
+    }
+    // A source package built in an earlier run has to name the
+    // archive's orig too, before the chroot builds it or it is uploaded.
+    if check_archive_orig && !stages.source {
+        let rebuilt = ensure_built_dsc_uses_archive_orig(ui, repo, upstream_git, assume_yes)?;
+        if rebuilt && binaries && !stages.build {
+            return Err(
+                "the source package was rebuilt with the archive's orig tarball, so \
+                        the binaries have to be built again: --stage build,upload"
+                    .into(),
+            );
+        }
     }
     if stages.build {
         let (package, version) = pkg_ver.as_ref().unwrap();
@@ -1661,6 +1950,7 @@ fn build_pipeline(
                 false,
                 include_orig,
                 upstream_git,
+                check_archive_orig,
                 assume_yes,
             )?;
         }
@@ -1705,6 +1995,7 @@ fn build_pipeline(
                 include_orig,
                 include_orig,
                 upstream_git,
+                check_archive_orig,
                 assume_yes,
             )?;
         }
@@ -2551,6 +2842,7 @@ fn built_before(path: &Path, commit_time: u64) -> bool {
 /// doing a step the caller didn't ask for. `--yes` answers yes
 /// throughout, and `--dry-run` skips the check — nothing has been built
 /// for it to look at.
+#[allow(clippy::too_many_arguments)]
 fn ensure_source(
     ui: &Ui,
     repo: &Path,
@@ -2558,6 +2850,7 @@ fn ensure_source(
     need_orig: bool,
     include_orig: bool,
     upstream_git: Option<&UpstreamGit>,
+    check_archive_orig: bool,
     assume_yes: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if ui.dry_run {
@@ -2584,7 +2877,14 @@ fn ensure_source(
         ui.confirm(&format!("{reason} — rebuild the source package first?"))
     };
     if rebuild {
-        return source_stage(ui, repo, include_orig, upstream_git);
+        return source_stage(
+            ui,
+            repo,
+            include_orig,
+            upstream_git,
+            check_archive_orig,
+            assume_yes,
+        );
     }
     if missing {
         return Err(format!("{reason}: run the source stage first (--stage source)").into());
@@ -3230,6 +3530,8 @@ fn source_stage(
     repo: &Path,
     include_orig: bool,
     upstream_git: Option<&UpstreamGit>,
+    check_archive_orig: bool,
+    assume_yes: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Packaged from upstream's git: there is no downloaded tarball, so
     // generate the orig from the upstream tag first (and record it on
@@ -3246,11 +3548,20 @@ fn source_stage(
             None => ui.run_required(&plan::gbp_export_orig_argv(), repo)?,
         }
     }
+    // An upload that leaves the orig out relies on dak finding the very
+    // same file in the pool.
+    let replaced = check_archive_orig && {
+        let archives = archive_origs(ui, repo)?;
+        ensure_archive_orig(ui, repo, assume_yes, &archives)?
+    };
     let no_pre_clean = git::pristine(repo);
     ui.step(&source_step(include_orig, no_pre_clean));
     let result = ui.run_required(&plan::debuild_argv(include_orig, no_pre_clean), repo);
     if result.is_err() && !no_pre_clean {
         eprintln!("{}", PRE_CLEAN_HINT);
+    }
+    if result.is_err() && replaced {
+        eprintln!("{}", REPLACED_ORIG_HINT);
     }
     result
 }
@@ -3262,6 +3573,14 @@ const PRE_CLEAN_HINT: &str = "note: debuild ran `debian/rules clean` first, beca
      has uncommitted, untracked or ignored files. If that failed on a build-dep \
      this host lacks (an included makefile, a `dh --with` addon), commit or \
      remove those files: on a clean tree dbranch skips the clean (-nc).";
+
+/// Said when a source build fails after its orig was swapped for the
+/// archive's: the tree has to match that tarball's contents.
+const REPLACED_ORIG_HINT: &str = "note: the orig tarball was just replaced by the archive's. \
+     Only if dpkg-source reported upstream changes is that the cause: the archive's \
+     tarball then has other contents than this tree's upstream (a release tarball with \
+     generated files, or another repack). The replaced one is kept beside it as \
+     *.dbranch-replaced.";
 
 /// Said when the tag stage's `dh clean` fails, which on a host
 /// without the build-deps is usually `debian/rules` failing to load.
@@ -4885,7 +5204,17 @@ mod tests {
         let changes = "damo_3.2.8-1_source.changes";
         build_artifact(dir.path(), changes, FULL_CHANGES, -60);
         assert_eq!(source_state(dir.path(), changes, true), SourceState::Stale);
-        ensure_source(&ui_dry(), dir.path(), changes, true, true, None, true).unwrap();
+        ensure_source(
+            &ui_dry(),
+            dir.path(),
+            changes,
+            true,
+            true,
+            None,
+            false,
+            true,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -4906,6 +5235,7 @@ mod tests {
             true,
             true,
             None,
+            false,
             false,
         )
         .unwrap_err()
@@ -5156,8 +5486,8 @@ E: damo: an-error\n";
     #[test]
     fn source_stage_dry_run_narrates() {
         let dir = setup();
-        source_stage(&ui_dry(), dir.path(), true, None).unwrap();
-        source_stage(&ui_dry(), dir.path(), false, None).unwrap();
+        source_stage(&ui_dry(), dir.path(), true, None, false, false).unwrap();
+        source_stage(&ui_dry(), dir.path(), false, None, false, false).unwrap();
     }
 
     #[test]

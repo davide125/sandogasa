@@ -609,6 +609,22 @@ Like `rpmbuild`'s build stages, `--stage` selects what to run
   versions `dbranch` generates reuse the upstream version, so dpkg would
   otherwise leave the tarball out. The flag is always in the narrated
   command, so you can see which one a run chose.
+
+  An upload to the archive that leaves the orig out works only if the
+  archive's pool has the very file the `.dsc` names. So when the run
+  includes `upload` and the archive already has this upstream version,
+  `source` first compares the orig files it would use (the tarball, any
+  component tarballs and their `.asc` signatures) with the ones the
+  archive's `.dsc` lists (`rmadison -a source`, then the `.dsc` from the
+  pool, and `sha256sum`). If they differ, such as pristine-tar's
+  `.tar.gz` where the archive has `.tar.xz`, it moves the local ones
+  aside as `<name>.dbranch-replaced` (numbered when that name is taken)
+  and downloads the archive's with `curl`, each checked against the
+  `.dsc` before it takes the real name, after asking at a terminal
+  (default yes; `--yes` does it). Without a terminal it stops and prints
+  those commands. A run that uploads a source package built in an
+  earlier run checks that its `.dsc` names the archive's orig, and
+  rebuilds it, before the `build` stage, when it doesn't.
 - **`build`** — `pbuilder-dist <codename> ../<dsc>` — scratch-build
   the source package in the codename's chroot.
 
