@@ -168,6 +168,16 @@ fn check_login(tool: &str, interactive: bool, verbose: bool) -> Result<(), Strin
         return Err(explanation);
     }
     eprintln!("{explanation}\n");
+    fix_login(user, |question| sandogasa_cli::confirm(question, true))
+}
+
+/// Offer to make the certificate for the Kerberos ticket's `user`,
+/// asking `confirm`, and once `centos-cert` has made it, try the login
+/// again.
+fn fix_login(
+    user: Option<String>,
+    confirm: impl FnOnce(&str) -> std::io::Result<bool>,
+) -> Result<(), String> {
     let [_, cert_cmd] = fix_commands(user.as_deref());
     let Some(user) = user else {
         return Err(
@@ -175,8 +185,7 @@ fn check_login(tool: &str, interactive: bool, verbose: bool) -> Result<(), Strin
                 .to_string(),
         );
     };
-    let go = sandogasa_cli::confirm(&format!("Run `{cert_cmd}` now?"), true)
-        .map_err(|e| e.to_string())?;
+    let go = confirm(&format!("Run `{cert_cmd}` now?")).map_err(|e| e.to_string())?;
     if !go {
         return Err("CBS login not fixed".to_string());
     }
@@ -255,6 +264,59 @@ mod tests {
         assert!(login().is_err());
         assert_eq!(kerberos_user().as_deref(), Some("tester"));
         assert_eq!(cert_valid(), None);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn without_koji_the_login_check_says_so() {
+        let _t = FakeTools::new();
+        assert!(login().unwrap_err().starts_with("cannot run koji: "));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn the_certificate_is_made_and_the_login_tried_again_once_confirmed() {
+        let t = refused();
+        t.fake("centos-cert", &[("-u tester", "made")]);
+        t.fake("koji", &[("--profile cbs moshimoshi", "hello, tester!")]);
+        let mut asked = None;
+        fix_login(Some("tester".into()), |q| {
+            asked = Some(q.to_string());
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(asked.as_deref(), Some("Run `centos-cert -u tester` now?"));
+        // Still refused with the new certificate: koji's reason.
+        t.fake("koji", &[("moshimoshi", "!SSLError: CERTIFICATE_UNKNOWN")]);
+        let err = fix_login(Some("tester".into()), |_| Ok(true)).unwrap_err();
+        assert!(
+            err.contains("koji says: SSLError: CERTIFICATE_UNKNOWN"),
+            "{err}"
+        );
+        assert!(err.contains("centos-cert -u tester"), "{err}");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn the_certificate_is_not_made_unless_it_can_and_should_be() {
+        let t = refused();
+        let never = |_: &str| -> std::io::Result<bool> { panic!("not to be asked") };
+        let err = fix_login(None, never).unwrap_err();
+        assert!(err.contains("run the kinit above first"), "{err}");
+        let err = fix_login(Some("tester".into()), |_| Ok(false)).unwrap_err();
+        assert_eq!(err, "CBS login not fixed");
+        let err = fix_login(Some("tester".into()), |_| {
+            Err(std::io::Error::other("no terminal"))
+        })
+        .unwrap_err();
+        assert_eq!(err, "no terminal");
+        // centos-cert missing, then failing.
+        let err = fix_login(Some("tester".into()), |_| Ok(true)).unwrap_err();
+        assert!(err.starts_with("cannot run centos-cert: "), "{err}");
+        t.fake("centos-cert", &[]);
+        let err = fix_login(Some("tester".into()), |_| Ok(true)).unwrap_err();
+        assert!(err.contains("centos-cert failed"), "{err}");
+        assert!(err.contains("kinit tester@FEDORAPROJECT.ORG"), "{err}");
     }
 
     #[test]
