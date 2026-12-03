@@ -7,6 +7,8 @@ use clap::{Parser, Subcommand};
 mod list;
 mod script;
 mod sync;
+#[cfg(test)]
+mod test_support;
 
 use list::ListArgs;
 use script::ScriptArgs;

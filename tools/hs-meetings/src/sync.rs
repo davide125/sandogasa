@@ -46,6 +46,11 @@ pub struct SyncArgs {
 }
 
 pub fn run(args: &SyncArgs) -> ExitCode {
+    run_with(args, &Meetbot::new())
+}
+
+/// [`run`], asking `client`.
+fn run_with(args: &SyncArgs, client: &Meetbot) -> ExitCode {
     let range = match sandogasa_cli::date::resolve_date_range(
         args.since,
         args.until,
@@ -75,7 +80,6 @@ pub fn run(args: &SyncArgs) -> ExitCode {
         }
     };
 
-    let client = Meetbot::new();
     let meetings = match client.search(&args.topic) {
         Ok(m) => m,
         Err(e) => {
@@ -88,7 +92,7 @@ pub fn run(args: &SyncArgs) -> ExitCode {
     // cross-channel overlaps) by log length. The SIG only ever
     // has one real meeting per day, so the longest log is taken
     // as the canonical one.
-    let meetings = dedup_by_longest_log(&client, meetings, |winner, dropped| {
+    let meetings = dedup_by_longest_log(client, meetings, |winner, dropped| {
         let d = winner.datetime.date();
         eprintln!(
             "warning: {} fragments on {d}, keeping longest log:",
@@ -328,7 +332,92 @@ fn extract_date(text: &str) -> Option<NaiveDate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{found, meetbot, serve};
     use chrono::NaiveDateTime;
+
+    fn sync(file: &std::path::Path, dry_run: bool) -> SyncArgs {
+        SyncArgs {
+            dry_run,
+            file: file.display().to_string(),
+            period: Some("2026".into()),
+            since: None,
+            topic: DEFAULT_TOPIC.into(),
+            until: None,
+        }
+    }
+
+    #[test]
+    fn new_meetings_are_added_to_the_file_once() {
+        // Two fragments on 2026-04-22, the second with the longer log.
+        let (rt, server) = meetbot(
+            200,
+            serde_json::json!([
+                found("2026-04-22T15:00", DEFAULT_TOPIC),
+                found("2026-04-22T15:08", DEFAULT_TOPIC),
+                found("2026-05-06T15:00", DEFAULT_TOPIC),
+            ]),
+        );
+        let logs = "/meeting_matrix_fedoraproject-org/2026-04-22/centos-hyperscale-sig.2026-04-22";
+        serve(&rt, &server, &format!("{logs}-15.00.log.html"), "short");
+        serve(
+            &rt,
+            &server,
+            &format!("{logs}-15.08.log.html"),
+            "a much longer log",
+        );
+        let client = Meetbot::with_base_url(&server.uri());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("meetings.md");
+        // A dry run writes nothing.
+        assert_eq!(run_with(&sync(&file, true), &client), ExitCode::SUCCESS);
+        assert!(!file.exists());
+        assert_eq!(run_with(&sync(&file, false), &client), ExitCode::SUCCESS);
+        let written = std::fs::read_to_string(&file).unwrap();
+        // One entry a day, the fragments of 2026-04-22 kept as one.
+        let entries: Vec<&str> = written.lines().filter(|l| l.starts_with("* ")).collect();
+        assert_eq!(entries.len(), 2, "{written}");
+        assert!(written.contains("2026-05-06"), "{written}");
+        // The longer log of the two wins.
+        assert!(written.contains("2026-04-22-15.08.log.html"), "{written}");
+        assert!(!written.contains("2026-04-22-15.00"), "{written}");
+        // A second run finds nothing to add and leaves the file alone.
+        assert_eq!(run_with(&sync(&file, false), &client), ExitCode::SUCCESS);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
+    }
+
+    #[test]
+    fn a_file_or_period_that_cannot_be_read_fails_the_sync() {
+        let (_rt, server) = meetbot(200, serde_json::json!([]));
+        let client = Meetbot::with_base_url(&server.uri());
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the file should be.
+        assert_eq!(
+            run_with(&sync(dir.path(), false), &client),
+            ExitCode::FAILURE
+        );
+        // A file that is not a meetings list.
+        let file = dir.path().join("meetings.md");
+        std::fs::write(&file, "### 2026\n\n* an entry with no date\n").unwrap();
+        assert_eq!(run_with(&sync(&file, false), &client), ExitCode::FAILURE);
+        let mut bad = sync(&file, false);
+        bad.period = Some("someday".into());
+        assert_eq!(run_with(&bad, &client), ExitCode::FAILURE);
+        // A meetbot that fails, and a file that cannot be written.
+        let (_rt, down) = meetbot(503, serde_json::json!([]));
+        let unreachable = Meetbot::with_base_url(&down.uri());
+        let fresh = dir.path().join("fresh.md");
+        assert_eq!(
+            run_with(&sync(&fresh, false), &unreachable),
+            ExitCode::FAILURE
+        );
+        let (_rt, one) = meetbot(
+            200,
+            serde_json::json!([found("2026-05-06T15:00", DEFAULT_TOPIC)]),
+        );
+        let one = Meetbot::with_base_url(&one.uri());
+        let nowhere = dir.path().join("missing/meetings.md");
+        assert_eq!(run_with(&sync(&nowhere, false), &one), ExitCode::FAILURE);
+    }
 
     fn meeting(ts: &str) -> Meeting {
         Meeting {

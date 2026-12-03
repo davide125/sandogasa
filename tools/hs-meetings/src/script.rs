@@ -72,13 +72,52 @@ struct ScriptJson<'a> {
 }
 
 pub fn run(args: &ScriptArgs) -> ExitCode {
+    let meetbot = Meetbot::new().with_cache(env!("CARGO_PKG_NAME"), false);
+    run_with(args, &meetbot, open_issues)
+}
+
+/// The newest `topic` meeting recorded before `date`, with its
+/// action items — Followups material.
+pub fn previous_meeting(
+    meetbot: &Meetbot,
+    topic: &str,
+    date: NaiveDate,
+) -> Result<Option<Previous>, Box<dyn std::error::Error>> {
+    let meetings = meetbot.search(topic)?;
+    let Some(meeting) = meetings
+        .iter()
+        .rfind(|m: &&Meeting| m.topic == topic && m.datetime.date() < date)
+    else {
+        return Ok(None);
+    };
+    let minutes = meetbot.minutes(meeting)?;
+    Ok(Some(Previous {
+        date: meeting.datetime.date(),
+        summary_url: meeting.summary_url.clone(),
+        action_items: sandogasa_meetbot::parse_action_items(&minutes),
+    }))
+}
+
+/// The group's open issues minus the automated new-version ones;
+/// public, so no token.
+fn open_issues() -> Result<Vec<Issue>, Box<dyn std::error::Error>> {
+    GroupClient::new(GITLAB_URL, GROUP, "")?
+        .list_issues_where(&[("state", "opened"), ("not[labels]", NEW_VERSION_LABEL)])
+}
+
+/// [`run`], reading the previous meeting from `meetbot` and the
+/// group's open issues from `open_issues`.
+fn run_with(
+    args: &ScriptArgs,
+    meetbot: &Meetbot,
+    open_issues: impl FnOnce() -> Result<Vec<Issue>, Box<dyn std::error::Error>>,
+) -> ExitCode {
     let date = args
         .date
         .unwrap_or_else(|| sandogasa_cli::date::next_weekday(today(), Weekday::Wed));
     // Both sources are best effort: a script with an empty section
     // still beats typing the template by hand.
-    let meetbot = Meetbot::new().with_cache(env!("CARGO_PKG_NAME"), false);
-    let previous = match previous_meeting(&meetbot, &args.topic, date) {
+    let previous = match previous_meeting(meetbot, &args.topic, date) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("warning: no followups: {e}");
@@ -113,35 +152,6 @@ pub fn run(args: &ScriptArgs) -> ExitCode {
         print!("{script}");
     }
     ExitCode::SUCCESS
-}
-
-/// The newest `topic` meeting recorded before `date`, with its
-/// action items — Followups material.
-pub fn previous_meeting(
-    meetbot: &Meetbot,
-    topic: &str,
-    date: NaiveDate,
-) -> Result<Option<Previous>, Box<dyn std::error::Error>> {
-    let meetings = meetbot.search(topic)?;
-    let Some(meeting) = meetings
-        .iter()
-        .rfind(|m: &&Meeting| m.topic == topic && m.datetime.date() < date)
-    else {
-        return Ok(None);
-    };
-    let minutes = meetbot.minutes(meeting)?;
-    Ok(Some(Previous {
-        date: meeting.datetime.date(),
-        summary_url: meeting.summary_url.clone(),
-        action_items: sandogasa_meetbot::parse_action_items(&minutes),
-    }))
-}
-
-/// The group's open issues minus the automated new-version ones;
-/// public, so no token.
-fn open_issues() -> Result<Vec<Issue>, Box<dyn std::error::Error>> {
-    GroupClient::new(GITLAB_URL, GROUP, "")?
-        .list_issues_where(&[("state", "opened"), ("not[labels]", NEW_VERSION_LABEL)])
 }
 
 /// The Tickets and Membership lists: archived Pagure imports dropped,
@@ -284,6 +294,63 @@ fn today() -> NaiveDate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{found, meetbot, serve};
+
+    const MINUTES: &str =
+        "Action items\n------------\n* salimma to branch edk2\n\nPeople present\n";
+
+    #[test]
+    fn the_script_takes_followups_from_the_last_meeting_before_the_date() {
+        let (rt, server) = meetbot(
+            200,
+            serde_json::json!([
+                found("2026-08-26T15:00", DEFAULT_TOPIC),
+                found("2026-09-02T15:00", DEFAULT_TOPIC),
+                found("2026-08-27T09:00", "something-else"),
+            ]),
+        );
+        serve(
+            &rt,
+            &server,
+            "/meeting_matrix_fedoraproject-org/2026-08-26/centos-hyperscale-sig.2026-08-26-15.00.txt",
+            MINUTES,
+        );
+        let client = Meetbot::with_base_url(&server.uri());
+        let previous = previous_meeting(&client, DEFAULT_TOPIC, date("2026-09-02"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(previous.date, date("2026-08-26"));
+        assert_eq!(previous.action_items, ["salimma to branch edk2"]);
+        assert!(previous.summary_url.starts_with(&server.uri()));
+        // No meeting before the first one.
+        assert_eq!(
+            previous_meeting(&client, DEFAULT_TOPIC, date("2026-01-01")).unwrap(),
+            None
+        );
+        // The whole script, as text and as JSON, and with GitLab down.
+        let args = |json| ScriptArgs {
+            date: Some(date("2026-09-02")),
+            json,
+            topic: DEFAULT_TOPIC.into(),
+        };
+        let issues = || {
+            Ok(vec![issue(
+                "tracker",
+                156,
+                "Branch edk2",
+                &[],
+                "2026-09-01",
+            )])
+        };
+        assert_eq!(run_with(&args(false), &client, issues), ExitCode::SUCCESS);
+        assert_eq!(run_with(&args(true), &client, issues), ExitCode::SUCCESS);
+        let down = || Err("GitLab is down".into());
+        assert_eq!(run_with(&args(false), &client, down), ExitCode::SUCCESS);
+        // A meetbot that fails leaves Followups empty, not the script.
+        let (_rt, broken) = meetbot(503, serde_json::json!([]));
+        let broken = Meetbot::with_base_url(&broken.uri());
+        assert_eq!(run_with(&args(false), &broken, issues), ExitCode::SUCCESS);
+    }
 
     fn issue(project: &str, iid: u64, title: &str, labels: &[&str], created: &str) -> Issue {
         serde_json::from_value(serde_json::json!({

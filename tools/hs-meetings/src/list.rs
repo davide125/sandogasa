@@ -44,6 +44,11 @@ struct Row<'a> {
 }
 
 pub fn run(args: &ListArgs) -> ExitCode {
+    run_with(args, &Meetbot::new())
+}
+
+/// [`run`], asking `client`.
+fn run_with(args: &ListArgs, client: &Meetbot) -> ExitCode {
     let range = match sandogasa_cli::date::resolve_date_range(
         args.since,
         args.until,
@@ -56,7 +61,6 @@ pub fn run(args: &ListArgs) -> ExitCode {
         }
     };
 
-    let client = Meetbot::new();
     let meetings = match client.search(&args.topic) {
         Ok(m) => m,
         Err(e) => {
@@ -124,6 +128,50 @@ fn in_range(meeting: &Meeting, range: (NaiveDate, NaiveDate)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{found, meetbot};
+
+    fn list(json: bool, period: Option<&str>) -> ListArgs {
+        ListArgs {
+            json,
+            period: period.map(str::to_string),
+            since: None,
+            topic: DEFAULT_TOPIC.into(),
+            until: None,
+        }
+    }
+
+    #[test]
+    fn meetings_are_listed_as_a_table_or_json_within_the_period() {
+        let (_rt, server) = meetbot(
+            200,
+            serde_json::json!([
+                found("2026-04-22T15:08", DEFAULT_TOPIC),
+                found("2025-12-17T16:00", DEFAULT_TOPIC),
+            ]),
+        );
+        let client = Meetbot::with_base_url(&server.uri());
+        assert_eq!(
+            run_with(&list(false, Some("2026")), &client),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run_with(&list(true, Some("2026")), &client),
+            ExitCode::SUCCESS
+        );
+        // Nothing in the period: said so.
+        assert_eq!(
+            run_with(&list(false, Some("2024")), &client),
+            ExitCode::SUCCESS
+        );
+        // A period that is not one, and a meetbot that fails.
+        assert_eq!(
+            run_with(&list(false, Some("someday")), &client),
+            ExitCode::FAILURE
+        );
+        let (_rt, down) = meetbot(503, serde_json::json!([]));
+        let client = Meetbot::with_base_url(&down.uri());
+        assert_eq!(run_with(&list(false, None), &client), ExitCode::FAILURE);
+    }
 
     fn sample_meeting(ts: &str) -> Meeting {
         Meeting {
