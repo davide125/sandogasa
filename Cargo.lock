@@ -335,6 +335,7 @@ dependencies = [
  "sandogasa-koji",
  "sandogasa-kojihub",
  "sandogasa-nvd",
+ "sandogasa-pkgref",
  "sandogasa-rpmvercmp",
  "serde",
  "serde_json",
