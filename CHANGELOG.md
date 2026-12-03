@@ -68,6 +68,10 @@ reason. Both now read a build with its architecture, its epoch, or as
 an RPM file's name (`ethtool-6.18-1.hs.el10.src.rpm`), and reduce it to
 the NVR. A package name and a plain NVR are read as before.
 
+Both read their target with `sandogasa-pkgref`. `koji-diff` had a third
+reader of such text, a NEVRA parser that nothing called: it is removed,
+and its cases are that crate's tests (Fixes #352).
+
 ### cpu-sig-tracker sync-updates gets past a CVE source that is stuck
 
 `cpu-sig-tracker sync-updates` stopped for good, without a word, when a
