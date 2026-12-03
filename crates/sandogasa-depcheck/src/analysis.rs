@@ -480,55 +480,24 @@ mod tests {
     use super::*;
 
     /// A repository where one capability has several providers at
-    /// different versions, as f44 has for `crate(webpki-roots)`.
-    struct CompatRepo;
-
-    impl RepoQuery for CompatRepo {
-        fn repolist(&self) -> Result<Vec<String>, String> {
-            Ok(vec!["fixture".to_string()])
-        }
-        fn src_nvrs(&self, _: &[String]) -> Result<Vec<String>, String> {
-            Ok(vec![])
-        }
-        fn subpkgs_names(&self, _: &str) -> Result<Vec<String>, String> {
-            Ok(vec![])
-        }
-        fn subpkgs_nvrs(&self, _: &str) -> Result<Vec<(String, String, String)>, String> {
-            Ok(vec![])
-        }
-        fn pkgs_source_vr(&self, _: &[&str]) -> Result<Vec<(String, String)>, String> {
-            Ok(vec![])
-        }
-        fn subpkgs_provides(&self, _: &str) -> Result<Vec<String>, String> {
-            Ok(vec![])
-        }
-        fn pkg_provides(&self, _: &str) -> Result<Vec<String>, String> {
-            Ok(vec![])
-        }
-        fn provides_of_provider(&self, _: &str) -> Result<Vec<String>, String> {
-            Ok(vec![])
-        }
-        fn pkg_requires(&self, _: &str) -> Result<Vec<String>, String> {
-            Ok(vec![])
-        }
-        fn subpkgs_requires(&self, _: &str) -> Result<Vec<String>, String> {
-            Ok(vec![])
-        }
-        fn src_requires(&self, _: &str) -> Result<Vec<String>, String> {
-            Ok(vec![])
-        }
-        fn whatrequires(&self, _: &[String]) -> Result<Vec<String>, String> {
-            Ok(vec![])
-        }
-        // What `fedrq pkgs -P -S -F source_name <dep>` answers on f44.
-        fn resolve_to_source(&self, dep: &str) -> Result<Vec<String>, String> {
-            Ok(match dep.trim() {
-                "crate(webpki-roots) = 0.26.11" => vec!["rust-webpki-roots0.26".to_string()],
-                "crate(webpki-roots) = 0.25.4" => vec!["rust-webpki-roots0.25".to_string()],
+    /// different versions, as f44 has for `crate(webpki-roots)`: what
+    /// `fedrq pkgs -P -S -F source_name <dep>` answers there.
+    fn webpki_roots() -> Tables {
+        Tables {
+            sources: [
+                (
+                    "crate(webpki-roots) = 0.26.11",
+                    vec!["rust-webpki-roots0.26"],
+                ),
+                (
+                    "crate(webpki-roots) = 0.25.4",
+                    vec!["rust-webpki-roots0.25"],
+                ),
                 // The updated package itself, and nothing else.
-                "crate(webpki-roots) = 1.0.9" => vec!["rust-webpki-roots".to_string()],
-                _ => vec![],
-            })
+                ("crate(webpki-roots) = 1.0.9", vec!["rust-webpki-roots"]),
+            ]
+            .into(),
+            ..Default::default()
         }
     }
 
@@ -540,7 +509,7 @@ mod tests {
         // the in-update check alone calls it broken.
         let updated: BTreeSet<&str> = ["rust-webpki-roots"].into();
         assert!(
-            satisfied_outside_update("crate(webpki-roots) = 0.26.11", &CompatRepo, &updated),
+            satisfied_outside_update("crate(webpki-roots) = 0.26.11", &webpki_roots(), &updated),
             "the compat package still provides it"
         );
     }
@@ -552,13 +521,13 @@ mod tests {
         // there is nothing else to fall back on.
         let updated: BTreeSet<&str> = ["rust-webpki-roots"].into();
         assert!(
-            !satisfied_outside_update("crate(webpki-roots) = 1.0.9", &CompatRepo, &updated),
+            !satisfied_outside_update("crate(webpki-roots) = 1.0.9", &webpki_roots(), &updated),
             "only the updated package provides this"
         );
         // And a capability nothing provides is not rescued either.
         assert!(!satisfied_outside_update(
             "crate(webpki-roots) = 9.9.9",
-            &CompatRepo,
+            &webpki_roots(),
             &updated
         ));
     }
@@ -666,5 +635,289 @@ mod tests {
         ]
         .into();
         assert!(compare_provides(&old, &new).is_empty());
+    }
+
+    /// A repository answered from tables: what each binary package or
+    /// source provides and requires, which capabilities anything
+    /// provides, the reverse dependencies, and which sources provide a
+    /// versioned requirement. Anything not listed is not there. The
+    /// batched queries are the trait's defaults over these.
+    #[derive(Default)]
+    struct Tables {
+        provides: BTreeMap<&'static str, Vec<&'static str>>,
+        requires: BTreeMap<&'static str, Vec<&'static str>>,
+        build_requires: BTreeMap<&'static str, Vec<&'static str>>,
+        provided: BTreeSet<&'static str>,
+        rdeps: Vec<&'static str>,
+        sources: BTreeMap<&'static str, Vec<&'static str>>,
+        whatrequires_fails: bool,
+    }
+
+    fn row(table: &BTreeMap<&'static str, Vec<&'static str>>, key: &str) -> Vec<String> {
+        table
+            .get(key)
+            .map(|v| v.iter().map(|s| s.to_string()).collect())
+            .unwrap_or_default()
+    }
+
+    impl RepoQuery for Tables {
+        fn repolist(&self) -> Result<Vec<String>, String> {
+            Ok(vec!["fixture".to_string()])
+        }
+        fn src_nvrs(&self, _: &[String]) -> Result<Vec<String>, String> {
+            Ok(vec![])
+        }
+        fn subpkgs_names(&self, _: &str) -> Result<Vec<String>, String> {
+            Ok(vec![])
+        }
+        fn subpkgs_nvrs(&self, _: &str) -> Result<Vec<(String, String, String)>, String> {
+            Ok(vec![])
+        }
+        fn pkgs_source_vr(&self, _: &[&str]) -> Result<Vec<(String, String)>, String> {
+            Ok(vec![])
+        }
+        fn subpkgs_provides(&self, srpm: &str) -> Result<Vec<String>, String> {
+            Ok(row(&self.provides, srpm))
+        }
+        fn pkg_provides(&self, name: &str) -> Result<Vec<String>, String> {
+            Ok(row(&self.provides, name))
+        }
+        fn provides_of_provider(&self, capability: &str) -> Result<Vec<String>, String> {
+            Ok(if self.provided.contains(capability) {
+                vec![capability.to_string()]
+            } else {
+                vec!["(none)".to_string()]
+            })
+        }
+        fn pkg_requires(&self, name: &str) -> Result<Vec<String>, String> {
+            Ok(row(&self.requires, name))
+        }
+        fn subpkgs_requires(&self, srpm: &str) -> Result<Vec<String>, String> {
+            Ok(row(&self.requires, srpm))
+        }
+        fn src_requires(&self, srpm: &str) -> Result<Vec<String>, String> {
+            Ok(row(&self.build_requires, srpm))
+        }
+        fn whatrequires(&self, _: &[String]) -> Result<Vec<String>, String> {
+            if self.whatrequires_fails {
+                return Err("fedrq exited with exit status: 1".to_string());
+            }
+            Ok(self.rdeps.iter().map(|s| s.to_string()).collect())
+        }
+        fn resolve_to_source(&self, dep: &str) -> Result<Vec<String>, String> {
+            Ok(row(&self.sources, dep.trim()))
+        }
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn changes(c: &[ChangedProvide]) -> Vec<(String, Option<String>)> {
+        let mut out: Vec<_> = c.iter().map(|c| (c.old.clone(), c.new.clone())).collect();
+        out.sort();
+        out
+    }
+
+    /// `foo` 1 -> 2: `libfoo.so.1` goes away, `foo-devel` moves to 2.
+    fn foo_update() -> (Tables, Tables, Vec<ChangedProvide>) {
+        let new = Tables {
+            provides: [
+                ("foo-libs", vec!["libfoo.so.2()(64bit)", "foo-libs = 2-1"]),
+                ("foo-devel", vec!["foo-devel = 2-1"]),
+            ]
+            .into(),
+            requires: [
+                (
+                    "foo-libs",
+                    vec![
+                        "glibc",
+                        "libgone.so.1()(64bit)",
+                        "rpmlib(CompressedFileNames) <= 3.0.4-1",
+                        "(foo-devel if bar)",
+                        "(baz or qux)",
+                        " ",
+                    ],
+                ),
+                ("foo-devel", vec!["foo-libs = 2-1"]),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let stable = Tables {
+            provided: ["glibc", "bar"].into(),
+            rdeps: vec!["bar", "baz", "foo", "(none)", "bar", "ok"],
+            requires: [
+                (
+                    "bar",
+                    vec!["libfoo.so.1()(64bit)", "libfoo.so.1()(64bit)", "glibc"],
+                ),
+                ("baz", vec!["foo-devel < 2"]),
+                ("ok", vec!["foo-devel >= 2"]),
+            ]
+            .into(),
+            build_requires: [
+                ("bar", vec!["foo-devel >= 2"]),
+                ("baz", vec!["foo-devel = 1-1"]),
+            ]
+            .into(),
+            // A compat package keeps the old foo-devel around.
+            sources: [("foo-devel < 2", vec!["foo1", "foo"])].into(),
+            ..Default::default()
+        };
+        let changed = vec![
+            ChangedProvide {
+                old: "libfoo.so.1()(64bit)".to_string(),
+                new: None,
+            },
+            ChangedProvide {
+                old: "foo-devel = 1-1".to_string(),
+                new: Some("foo-devel = 2-1".to_string()),
+            },
+        ];
+        (stable, new, changed)
+    }
+
+    #[test]
+    fn an_update_is_checked_for_its_own_requires_and_its_reverse_deps() {
+        let (stable, new, changed) = foo_update();
+        let binaries = strings(&["foo-libs", "foo-devel"]);
+        let a = analyze(&strings(&["foo"]), &binaries, &changed, &stable, &new, true).unwrap();
+
+        // Its own Requires: what neither the update nor the stable
+        // repository provides, named by source, with the failing parts
+        // of a boolean dependency spelled out.
+        let mut issues = a.installability_issues;
+        issues.sort_by(|a, b| a.dep.cmp(&b.dep));
+        assert_eq!(
+            issues,
+            [
+                UnsatisfiedDep {
+                    package: "foo".to_string(),
+                    dep: "(baz or qux)".to_string(),
+                    unresolved: strings(&["baz", "qux"]),
+                },
+                UnsatisfiedDep {
+                    package: "foo".to_string(),
+                    dep: "libgone.so.1()(64bit)".to_string(),
+                    unresolved: vec![],
+                },
+            ]
+        );
+
+        // Its reverse dependencies, without itself: bar loses a
+        // library at install time (reported once), baz's BuildRequires
+        // pins the old foo-devel, which nothing else provides; its
+        // Requires is met by the compat package.
+        let r = &a.reverse_deps;
+        assert_eq!(r.keys().collect::<Vec<_>>(), ["bar", "baz", "ok"]);
+        assert_eq!(r["ok"].status, "ok");
+        assert!(r["ok"].issues.is_empty());
+        let issues = |pkg: &str| -> Vec<(BreakKind, String, String)> {
+            r[pkg]
+                .issues
+                .iter()
+                .map(|i| (i.kind, i.dep.clone(), i.changed_provide.clone()))
+                .collect()
+        };
+        assert_eq!(r["bar"].status, "broken");
+        assert_eq!(
+            issues("bar"),
+            [(
+                BreakKind::Fti,
+                "libfoo.so.1()(64bit)".to_string(),
+                "libfoo.so.1()(64bit)".to_string()
+            )]
+        );
+        assert_eq!(
+            issues("baz"),
+            [(
+                BreakKind::Ftbfs,
+                "foo-devel = 1-1".to_string(),
+                "foo-devel".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn with_no_provide_changed_no_reverse_dep_is_read() {
+        let (mut stable, new, _) = foo_update();
+        // Asking would fail, so not asking is what lets this pass.
+        stable.whatrequires_fails = true;
+        let a = analyze(
+            &strings(&["foo"]),
+            &strings(&["foo-libs", "foo-devel"]),
+            &[],
+            &stable,
+            &new,
+            false,
+        )
+        .unwrap();
+        assert_eq!(a.installability_issues.len(), 2);
+        assert!(a.reverse_deps.is_empty());
+    }
+
+    #[test]
+    fn a_failed_reverse_dep_lookup_fails_the_check() {
+        let (mut stable, new, changed) = foo_update();
+        stable.whatrequires_fails = true;
+        let err = analyze(
+            &strings(&["foo"]),
+            &strings(&["foo-devel"]),
+            &changed,
+            &stable,
+            &new,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err, "whatrequires failed: fedrq exited with exit status: 1");
+    }
+
+    #[test]
+    fn changed_provides_are_compared_across_the_whole_update() {
+        // foo moves libfoo.so.1 to its new compat package foo1, which
+        // is not a removal; its own version provide is an update.
+        let stable = Tables {
+            provides: [("foo", vec!["foo = 1", "libfoo.so.1()(64bit)"])].into(),
+            ..Default::default()
+        };
+        let new = Tables {
+            provides: [
+                ("foo", vec!["foo = 2"]),
+                ("foo1", vec!["libfoo.so.1()(64bit)"]),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let updated = strings(&["foo", "foo1"]);
+        let expected = [("foo = 1".to_string(), Some("foo = 2".to_string()))];
+        assert_eq!(
+            changes(&compute_changed_provides_via_subpkgs(
+                &updated, &stable, &new, false
+            )),
+            expected
+        );
+        // Through Koji the new side is read by binary package name.
+        assert_eq!(
+            changes(&compute_changed_provides_via_koji(
+                &updated, &updated, &stable, &new, true
+            )),
+            expected
+        );
+        // And a binary missing from the new repository takes its
+        // provides with it.
+        assert_eq!(
+            changes(&compute_changed_provides_via_koji(
+                &strings(&["foo"]),
+                &updated,
+                &stable,
+                &new,
+                false
+            )),
+            [
+                ("foo = 1".to_string(), Some("foo = 2".to_string())),
+                ("libfoo.so.1()(64bit)".to_string(), None),
+            ]
+        );
     }
 }

@@ -18,4 +18,6 @@ sandogasa-rpmvercmp = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]
+sandogasa-fedrq = { workspace = true, features = ["test-support"] }
 serde_json = { workspace = true }
+tempfile = { workspace = true }

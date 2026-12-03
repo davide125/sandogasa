@@ -636,4 +636,163 @@ mod tests {
             "{tty}"
         );
     }
+
+    const SUMMARY: Options = Options {
+        detailed: false,
+        more: "use --detailed",
+    };
+    const DETAILED: Options = Options {
+        detailed: true,
+        more: "",
+    };
+
+    #[test]
+    fn without_version_changes_the_packages_are_counted_and_listed_if_few() {
+        let few = ["a".to_string(), "b".to_string()];
+        assert_eq!(
+            package_summary(&few, &[], &SUMMARY),
+            "## Packages\n\n**2** package(s).\n\na, b\n\n"
+        );
+        let many: Vec<String> = (0..=LIST_CAP).map(|i| format!("p{i}")).collect();
+        let out = package_summary(&many, &[], &SUMMARY);
+        assert!(out.ends_with("**16** package(s).\n\n"), "{out}");
+        assert!(package_summary(&many, &[], &DETAILED).contains("p0, p1"));
+        assert!(package_summary(&[], &[], &DETAILED).ends_with("**0** package(s).\n\n"));
+    }
+
+    #[test]
+    fn version_changes_are_grouped_biggest_first_and_capped() {
+        // One transition shared by four packages, then sixteen of one
+        // package each, and sixteen new packages.
+        let mut changes: Vec<PackageChange> = (0..4)
+            .map(|i| change(&format!("big{i}"), Some("1-1"), "2-1"))
+            .collect();
+        changes.extend(
+            (0..=LIST_CAP).map(|i| change(&format!("s{i:02}"), Some(&format!("0.{i}")), "3")),
+        );
+        changes.extend((0..=LIST_CAP).map(|i| change(&format!("new{i:02}"), None, "1")));
+        let names: Vec<String> = changes.iter().map(|c| c.package.clone()).collect();
+
+        let out = package_summary(&names, &changes, &SUMMARY);
+        assert!(
+            out.contains("**36** package(s): 20 updated, 16 new\n"),
+            "{out}"
+        );
+        let first = out.lines().find(|l| l.starts_with("- ")).unwrap();
+        assert_eq!(first, "- `1-1` → `2-1` (4 packages)");
+        assert!(out.contains("- `0.0` → `3` (s00)\n"), "{out}");
+        assert!(
+            out.contains("- … and 2 more version transition(s) (use --detailed)\n"),
+            "{out}"
+        );
+        assert!(out.contains("**New (16):** new00, "), "{out}");
+        assert!(out.contains("new14, … (use --detailed)\n"), "{out}");
+        assert!(!out.contains("new15"), "{out}");
+
+        let out = package_summary(&names, &changes, &DETAILED);
+        assert!(out.contains("(big0, big1, big2, big3)"), "{out}");
+        assert!(out.contains("(s15)"), "{out}");
+        assert!(!out.contains("more version transition"), "{out}");
+        assert!(out.contains("new14, new15\n"), "{out}");
+    }
+
+    #[test]
+    fn a_detailed_report_also_shows_what_is_fine() {
+        let updated = ["foo".to_string()];
+        let changes = [change("foo", Some("1-1"), "2-1")];
+        let changed = [ChangedProvide {
+            old: "foo = 1-1".into(),
+            new: Some("foo = 2-1".into()),
+        }];
+        let ok = BTreeMap::from([(
+            "bar".to_string(),
+            RevDepResult {
+                status: "ok".into(),
+                issues: vec![],
+                arrival: None,
+            },
+        )]);
+        let f = Findings {
+            updated_packages: &updated,
+            changes: &changes,
+            changed_provides: &changed,
+            installability_issues: &[],
+            reverse_deps: &ok,
+        };
+        let out = findings(&f, &SUMMARY, "");
+        assert!(out.contains("1 checked, 0 would break\n"), "{out}");
+        assert!(out.ends_with("\n\nNo breakage expected.\n"), "{out}");
+        assert!(!out.contains("## Updated"), "{out}");
+
+        let out = findings(&f, &DETAILED, "");
+        assert!(
+            out.contains("## Updated Provides (1)\n\n- `foo` (1-1 → 2-1)\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("## Reverse dependencies OK (1)\n\n- bar\n"),
+            "{out}"
+        );
+        assert!(out.ends_with("No breakage expected.\n"), "{out}");
+    }
+
+    #[test]
+    fn a_broken_reverse_dep_says_when_it_arrived() {
+        use crate::arrival::ArrivalNote;
+        let mut revdeps = BTreeMap::new();
+        for (pkg, arrival) in [
+            ("a", Some(Arrival::NewPackage)),
+            ("b", Some(Arrival::Rebuilt)),
+            ("c", Some(Arrival::PreExisting)),
+        ] {
+            let mut r = broken().remove("kpat").unwrap();
+            if pkg == "b" {
+                r.issues[0].kind = BreakKind::Ftbfs;
+            }
+            r.arrival = arrival.map(|arrival| ArrivalNote {
+                arrival,
+                on: None,
+                nvr: None,
+            });
+            revdeps.insert(pkg.to_string(), r);
+        }
+        let issues = [UnsatisfiedDep {
+            package: "foo".into(),
+            dep: "(a or b)".into(),
+            unresolved: vec!["a".into(), "b".into()],
+        }];
+        let f = Findings {
+            updated_packages: &["foo".to_string()],
+            changes: &[],
+            changed_provides: &[],
+            installability_issues: &issues,
+            reverse_deps: &revdeps,
+        };
+        let out = findings(&f, &SUMMARY, "");
+        assert!(out.contains("(2 FTI, 1 FTBFS)"), "{out}");
+        assert!(out.contains("  - [FTBFS] `libfoo.so.1()(64bit)`"), "{out}");
+        assert!(
+            out.contains("- **foo**: `(a or b)` (unresolved: a, b)\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("- **a** (new since the side tag opened)\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("- **b** (rebuilt since the side tag opened)\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("- **c** (already there when the side tag opened)\n"),
+            "{out}"
+        );
+        assert!(!out.contains("No breakage expected."), "{out}");
+    }
+
+    #[test]
+    fn a_plain_quote_is_printed_without_color() {
+        let tty = to_terminal("> **Note:** just so you know\n", true);
+        assert_eq!(tty, "Note: just so you know\n");
+    }
 }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! [`RepoQuery`] answered by fedrq, which a real run reads. It runs the
-//! fedrq binary, so it is exercised by the tools' runs, not by tests.
+//! [`RepoQuery`] answered by fedrq, which a real run reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -165,5 +164,152 @@ impl RepoQuery for sandogasa_fedrq::Fedrq {
             .into_iter()
             .map(|(s, (bin, src))| (s.to_string(), bin, src))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PACKAGE: &str = r#"[{"name": "foo-libs", "source_name": "foo", "repoid": "r",
+        "requires": ["glibc"], "provides": ["foo = 2", "libfoo.so.1()(64bit)"],
+        "version": "2", "release": "1", "files": ["/usr/bin/foo"]}]"#;
+
+    /// A rawhide `Fedrq` whose stand-in answers every `json:` query
+    /// with [`PACKAGE`], or fails it when `json` is false, and every
+    /// other query with one capability and fedrq's `(none)`.
+    fn fedrq(json: bool) -> (tempfile::TempDir, sandogasa_fedrq::Fedrq) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("package.json"), PACKAGE).unwrap();
+        let script = dir.path().join("fedrq.sh");
+        let on_json = if json {
+            format!("cat '{}/package.json'", dir.path().display())
+        } else {
+            "exit 1".to_string()
+        };
+        std::fs::write(
+            &script,
+            format!(
+                "case \"$*\" in\n\
+                 *json:*) {on_json} ;;\n\
+                 *) printf 'libfoo.so.1()(64bit)\\n(none)\\n' ;;\n\
+                 esac\n"
+            ),
+        )
+        .unwrap();
+        let f = sandogasa_fedrq::Fedrq::for_branch("rawhide").with_stand_in(script);
+        (dir, f)
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_single_queries_pass_fedrqs_answer_through() {
+        let (_dir, f) = fedrq(true);
+        let q: &dyn RepoQuery = &f;
+        let line = strings(&["libfoo.so.1()(64bit)", "(none)"]);
+        let x = strings(&["x"]);
+        assert_eq!(q.repolist().unwrap(), line);
+        assert_eq!(q.subpkgs_names("x").unwrap(), line);
+        assert_eq!(q.subpkgs_provides("x").unwrap(), line);
+        assert_eq!(q.pkg_provides("x").unwrap(), line);
+        assert_eq!(q.provides_of_provider("x").unwrap(), line);
+        assert_eq!(q.pkg_requires("x").unwrap(), line);
+        assert_eq!(q.subpkgs_requires("x").unwrap(), line);
+        assert_eq!(q.src_requires("x").unwrap(), line);
+        assert_eq!(q.whatrequires(&x).unwrap(), line);
+        assert_eq!(q.resolve_to_source("x").unwrap(), line);
+        // Lines without fedrq's column separator are no rows.
+        assert!(q.src_nvrs(&x).unwrap().is_empty());
+        assert!(q.subpkgs_nvrs("x").unwrap().is_empty());
+        assert!(q.pkgs_source_vr(&["x"]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failed_query_is_reported_as_fedrqs_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fedrq.sh");
+        std::fs::write(&script, "echo 'unknown branch' >&2; exit 2\n").unwrap();
+        let f = sandogasa_fedrq::Fedrq::for_branch("nope").with_stand_in(script);
+        let q: &dyn RepoQuery = &f;
+        let err = q.repolist().unwrap_err();
+        assert!(err.starts_with("fedrq exited with"), "{err}");
+        assert!(err.ends_with(": unknown branch"), "{err}");
+        for err in [
+            q.src_nvrs(&strings(&["x"])).unwrap_err(),
+            q.subpkgs_names("x").unwrap_err(),
+            q.subpkgs_nvrs("x").unwrap_err(),
+            q.pkgs_source_vr(&["x"]).unwrap_err(),
+            q.subpkgs_provides("x").unwrap_err(),
+            q.pkg_provides("x").unwrap_err(),
+            q.provides_of_provider("x").unwrap_err(),
+            q.pkg_requires("x").unwrap_err(),
+            q.subpkgs_requires("x").unwrap_err(),
+            q.src_requires("x").unwrap_err(),
+            q.whatrequires(&strings(&["x"])).unwrap_err(),
+            q.resolve_to_source("x").unwrap_err(),
+        ] {
+            assert!(err.ends_with(": unknown branch"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_batch_is_read_from_one_json_answer() {
+        let (_dir, f) = fedrq(true);
+        let q: &dyn RepoQuery = &f;
+        // Every name asked gets an entry, the ones fedrq left out an
+        // empty one.
+        assert_eq!(
+            q.pkgs_requires(&strings(&["foo-libs", "bar"])),
+            [
+                ("bar".to_string(), vec![]),
+                ("foo-libs".to_string(), strings(&["glibc"])),
+            ]
+        );
+        let provides = strings(&["foo = 2", "libfoo.so.1()(64bit)"]);
+        assert_eq!(q.pkgs_provides(&strings(&["foo-libs"])), provides);
+        assert_eq!(q.subpkgs_provides_all(&strings(&["foo"])), provides);
+        // By a versioned provide, a shipped file, and for what neither
+        // matches, fedrq's own resolution one at a time.
+        assert_eq!(
+            q.resolvable(&strings(&["foo", "/usr/bin/foo", "other"])),
+            ["/usr/bin/foo", "foo", "other"].map(String::from).into()
+        );
+        // Binaries are credited to their source; a source package's
+        // own entry is matched by name, and foo-libs is not one.
+        assert_eq!(
+            q.sources_requires(&strings(&["foo", "baz"])),
+            [
+                ("baz".to_string(), vec![], vec![]),
+                ("foo".to_string(), strings(&["glibc"]), vec![]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_batch_is_asked_again_one_at_a_time() {
+        let (_dir, f) = fedrq(false);
+        let q: &dyn RepoQuery = &f;
+        let lib = strings(&["libfoo.so.1()(64bit)"]);
+        let names = strings(&["foo-libs", "bar"]);
+        assert_eq!(
+            q.pkgs_requires(&names),
+            [
+                ("foo-libs".to_string(), lib.clone()),
+                ("bar".to_string(), lib.clone()),
+            ]
+        );
+        assert_eq!(q.pkgs_provides(&strings(&["foo-libs"])), lib);
+        assert_eq!(q.subpkgs_provides_all(&strings(&["foo"])), lib);
+        assert_eq!(
+            q.resolvable(&strings(&["foo", "/usr/bin/foo"])),
+            ["/usr/bin/foo", "foo"].map(String::from).into()
+        );
+        assert_eq!(
+            q.sources_requires(&strings(&["foo"])),
+            [("foo".to_string(), lib.clone(), lib)]
+        );
     }
 }
