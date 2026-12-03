@@ -562,6 +562,24 @@ pub fn read_line_from_terminal(prompt: &str, sensitive: bool) -> io::Result<Stri
     )
 }
 
+/// Print `prompt` and read one line of a text that runs over several,
+/// as it was typed: its indentation is kept, where
+/// [`read_line_from_terminal`] trims an answer on both sides, so code
+/// typed or pasted into a description keeps its shape. The line ending
+/// and the space before it are dropped, and passed-through backspaces
+/// applied.
+///
+/// Input that has ended is an error, as there: the text was not
+/// finished.
+pub fn read_text_line_from_terminal(prompt: &str) -> io::Result<String> {
+    #[cfg(feature = "test-support")]
+    if let Some(answer) = test_support::scripted(prompt) {
+        println!("{prompt}");
+        return answer.map(|line| text_line(&line));
+    }
+    read_text_line_with(prompt, &mut io::stdin().lock())
+}
+
 /// [`read_line_from_terminal`], given whether a terminal is attached,
 /// the input visible answers come from, and the reader of hidden ones.
 fn read_line_with(
@@ -593,6 +611,27 @@ fn read_line_with(
         buf
     };
     Ok(apply_erasures(&raw).trim().to_string())
+}
+
+/// [`read_text_line_from_terminal`], given the input the line comes
+/// from.
+fn read_text_line_with(prompt: &str, input: &mut dyn io::BufRead) -> io::Result<String> {
+    print!("{prompt}");
+    io::stdout().flush()?;
+    let mut buf = String::new();
+    if input.read_line(&mut buf)? == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "the text was not finished: input ended",
+        ));
+    }
+    Ok(text_line(&buf))
+}
+
+/// A line of a longer text as it is kept: what was typed before the
+/// line ending, with its indentation.
+fn text_line(raw: &str) -> String {
+    apply_erasures(raw).trim_end().to_string()
 }
 
 /// Whether a terminal is attached that a hidden answer can be read
@@ -1607,6 +1646,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(answer, "");
+    }
+
+    #[test]
+    fn a_line_of_a_text_keeps_its_indentation() {
+        // What a reproducer in Python or YAML depends on.
+        let line = read_text_line_with("| ", &mut io::Cursor::new("    return x  \r\n")).unwrap();
+        assert_eq!(line, "    return x");
+        // A tab too, and a backspace passed through is still applied.
+        let line = read_text_line_with("| ", &mut io::Cursor::new("\tkex\u{7f}y: 1\n")).unwrap();
+        assert_eq!(line, "\tkey: 1");
+        // An empty line is a line of the text.
+        let line = read_text_line_with("| ", &mut io::Cursor::new("\n")).unwrap();
+        assert_eq!(line, "");
+        // Input that ended is an error, not the end of the text.
+        let err = read_text_line_with("| ", &mut io::Cursor::new("")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(err.to_string(), "the text was not finished: input ended");
     }
 
     fn ask_with_ended_input(

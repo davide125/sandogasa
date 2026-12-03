@@ -85,7 +85,12 @@ Filing needs credentials that may create issues in the project.
 type takes, which are required, and what a choice field accepts;
 `create_issue` files a `NewIssue` and answers its key, or Jira's own
 objection (a required field left out, a version the project does not
-have):
+have). `try_create_issue` does the same with a `CreateError`, which
+says whether the issue may have been filed all the same: `NotFiled`
+when Jira refused the request or was never reached, `Unknown` when no
+answer came or a server error did, and `Filed` when the answer carrying
+the key could not be read. An issue cannot be taken back, so a caller
+checks before it files again:
 
 ```rust
 # use sandogasa_jira::{JiraClient, NewIssue};

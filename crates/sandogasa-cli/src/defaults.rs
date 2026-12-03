@@ -55,7 +55,25 @@ const NO_DEFAULTS: &str = "no-defaults";
 /// person at risk is the one who has forgotten the setting exists.
 /// These are passed on the command line, for the run they are meant
 /// for.
-const NEVER_DEFAULTED: &[&str] = &["apply", "claim", "give-karma", "prune", "submit", "yes"];
+const NEVER_DEFAULTED: &[&str] = &[
+    "apply",
+    "claim",
+    "fork",
+    "give-karma",
+    "prune",
+    "submit",
+    "yes",
+];
+
+/// Flags refused like [`NEVER_DEFAULTED`]'s, but only where they are a
+/// switch: a name that authorizes a write in one command and takes a
+/// value in another.
+///
+/// `--file` files the drafted issue in `centos-contribute contribute`
+/// and `cpu-sig-tracker jira`, where `--yes` alone must not. In
+/// `cpu-sig-tracker sync-updates` and `hs-meetings sync` it takes the
+/// path of a file to read, which a config file may well name.
+const NEVER_DEFAULTED_SWITCHES: &[&str] = &["file"];
 
 /// Parse the command line like `T::parse()`, applying `[defaults]`
 /// from the tool's config layers (`/etc/<tool>/config.toml`, then
@@ -361,7 +379,11 @@ fn plan_one(
             "[defaults.{scope}{key}]: --{key} cannot be a default"
         ));
     }
-    if NEVER_DEFAULTED.contains(&key.replace('_', "-").as_str()) {
+    let name = key.replace('_', "-");
+    let authorizes = NEVER_DEFAULTED.contains(&name.as_str())
+        || (NEVER_DEFAULTED_SWITCHES.contains(&name.as_str())
+            && matches!(arg.get_action(), ArgAction::SetTrue | ArgAction::SetFalse));
+    if authorizes {
         return Err(format!(
             "[defaults.{scope}{key}]: --{key} authorizes a write without \
              asking, so it cannot be a default; pass it on the command \
@@ -551,6 +573,73 @@ mod tests {
         assert!(err.contains("--yes"), "{err}");
         assert!(err.contains("authorizes a write"), "{err}");
         assert!(err.contains("command line"), "{err}");
+    }
+
+    /// `centos-contribute contribute --fork` forks a package on GitLab
+    /// without asking.
+    #[test]
+    fn refuses_to_default_a_fork() {
+        #[derive(Parser)]
+        struct ForkCli {
+            #[command(subcommand)]
+            command: ForkCommand,
+        }
+        #[derive(clap::Subcommand)]
+        enum ForkCommand {
+            Contribute {
+                #[arg(long)]
+                fork: bool,
+            },
+        }
+        let cmd = augment_command(ForkCli::command());
+        let matches = cmd
+            .clone()
+            .try_get_matches_from(["demo", "contribute"])
+            .unwrap();
+        let table: toml::Table = "[contribute]\nfork = true".parse().unwrap();
+        let err = plan_injections(&cmd, &matches, &table).unwrap_err();
+        assert!(err.contains("--fork authorizes a write"), "{err}");
+    }
+
+    /// `--file` files an issue where it is a switch: with it defaulted,
+    /// `--yes` alone would file. Where it takes a path it names what to
+    /// read, and stays a default like any other option.
+    #[test]
+    fn refuses_to_default_a_file_switch_and_takes_a_file_option() {
+        #[derive(Parser)]
+        struct FileCli {
+            #[command(subcommand)]
+            command: FileCommand,
+        }
+        #[derive(clap::Subcommand)]
+        enum FileCommand {
+            Contribute {
+                #[arg(long)]
+                file: bool,
+            },
+            Sync {
+                #[arg(long)]
+                file: Option<String>,
+            },
+        }
+        let cmd = augment_command(FileCli::command());
+        let planned = |argv: &[&str], defaults: &str| {
+            let matches = cmd.clone().try_get_matches_from(argv).unwrap();
+            let table: toml::Table = defaults.parse().unwrap();
+            plan_injections(&cmd, &matches, &table)
+                .map(|v| v.into_iter().map(|s| s.into_string().unwrap()).collect())
+        };
+        let refused: Result<Vec<String>, String> =
+            planned(&["demo", "contribute"], "[contribute]\nfile = true");
+        let err = refused.unwrap_err();
+        assert!(err.contains("--file authorizes a write"), "{err}");
+        // Set to false it is refused too: the key has no place there.
+        let refused: Result<Vec<String>, String> =
+            planned(&["demo", "contribute"], "[contribute]\nfile = false");
+        assert!(refused.is_err());
+        let taken: Result<Vec<String>, String> =
+            planned(&["demo", "sync"], "[sync]\nfile = \"meetings.toml\"");
+        assert_eq!(taken.unwrap(), ["--file", "meetings.toml"]);
     }
 
     #[test]

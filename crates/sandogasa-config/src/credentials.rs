@@ -206,6 +206,11 @@ pub const SERVICES: &[Service] = &[
                 why: "promote comments on the RHEL issue a released Proposed Update fixes",
             },
             Use {
+                tool: "centos-contribute",
+                needs: "read:jira-user, read:jira-work; write:jira-work to file issues",
+                why: "searches RHEL issues and files the one a CentOS Stream contribution needs",
+            },
+            Use {
                 tool: "cpu-sig-tracker",
                 needs: "read:jira-user, read:jira-work; write:jira-work to file issues and comment",
                 why: "reads RHEL issues, files them with jira --file, and ping comments on them",
@@ -772,6 +777,9 @@ mod tests {
                  \x20   - read:jira-user, read:jira-work\n\
                  \x20   - write:jira-work to file issues and comment\n\
                  \x20 - cbspkg: read:jira-work, write:jira-work\n\
+                 \x20 - centos-contribute:\n\
+                 \x20   - read:jira-user, read:jira-work\n\
+                 \x20   - write:jira-work to file issues\n\
                  \x20 For all of them:\n\
                  \x20   read:jira-user\n\
                  \x20   read:jira-work\n\

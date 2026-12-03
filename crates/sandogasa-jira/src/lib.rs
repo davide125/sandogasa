@@ -11,7 +11,7 @@
 mod client;
 pub mod models;
 
-pub use client::{JiraClient, cloud_id, gateway_url};
+pub use client::{CreateError, JiraClient, cloud_id, gateway_url};
 pub use models::{
     Comment, CommentAuthor, CreatedIssue, FieldMeta, FiledBetween, Issue, IssueLink, LinkedIssue,
     Myself, NewIssue, Version,

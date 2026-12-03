@@ -487,7 +487,7 @@ pub fn render_search(
 /// after it, as a list, so a reader can check the fix against its
 /// source. `None` when there is neither.
 pub fn with_upstream(text: Option<&str>, upstream: &[String]) -> Option<String> {
-    let text = text.map(str::trim).filter(|t| !t.is_empty());
+    let text = text.map(unpadded).filter(|t| !t.is_empty());
     if upstream.is_empty() {
         return text.map(str::to_string);
     }
@@ -504,7 +504,7 @@ pub fn with_upstream(text: Option<&str>, upstream: &[String]) -> Option<String> 
 /// and NVD link, then the merge request.
 pub fn compose_description(text: Option<&str>, cves: &[CveBlock], mr_url: Option<&str>) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(t) = text.map(str::trim).filter(|t| !t.is_empty()) {
+    if let Some(t) = text.map(unpadded).filter(|t| !t.is_empty()) {
         parts.push(t.to_string());
     }
     let several = cves.len() > 1;
@@ -1070,6 +1070,18 @@ fn facts_from(
     }
 }
 
+/// `text` without the blank lines around it. Its first line keeps its
+/// indentation, as the others do: a description may open with code.
+fn unpadded(text: &str) -> &str {
+    let text = text.trim_end();
+    let blank: usize = text
+        .split_inclusive('\n')
+        .take_while(|line| line.trim().is_empty())
+        .map(str::len)
+        .sum();
+    &text[blank..]
+}
+
 /// An issue's affected versions, comma-separated.
 fn versions_of(issue: &Issue) -> String {
     let names: Vec<&str> = issue
@@ -1391,6 +1403,17 @@ mod tests {
             Some("Upstream:\n- https://github.com/RsyncProject/rsync/issues/1157")
         );
         assert_eq!(with_upstream(Some("  "), &[]), None);
+        // A text that opens with code keeps its first line's
+        // indentation, as it keeps the others'.
+        let code = "\n\n    if x:\n        y()\n\n";
+        assert_eq!(
+            with_upstream(Some(code), &[]).as_deref(),
+            Some("    if x:\n        y()")
+        );
+        assert_eq!(
+            compose_description(Some(code), &[], None),
+            "    if x:\n        y()"
+        );
     }
 
     fn rating(level: Level, source: &str, detail: &str) -> Rating {

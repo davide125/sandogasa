@@ -32,6 +32,43 @@ pub struct JiraClient {
     auth: Option<Auth>,
 }
 
+/// Why [`JiraClient::try_create_issue`] answered no issue, by what the
+/// request may have left behind. An issue cannot be taken back, so
+/// whoever files again after an error has to know whether the first
+/// request went through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CreateError {
+    /// Nothing was filed: no connection could be made, or Jira answered
+    /// that it does not take the request (a 4xx status), with its own
+    /// complaint.
+    NotFiled(String),
+    /// The request was sent and what became of it is not known: no
+    /// answer came, or a server error did (a 5xx status), which a
+    /// gateway also answers with while Jira is still at work.
+    Unknown(String),
+    /// Jira filed the issue, and the answer carrying its key could not
+    /// be read.
+    Filed(String),
+}
+
+impl CreateError {
+    /// Whether the issue may exist all the same: true for every error
+    /// but [`Self::NotFiled`].
+    pub fn may_have_filed(&self) -> bool {
+        !matches!(self, Self::NotFiled(_))
+    }
+}
+
+impl std::fmt::Display for CreateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::NotFiled(why) | Self::Unknown(why) | Self::Filed(why)) = self;
+        f.write_str(why)
+    }
+}
+
+impl std::error::Error for CreateError {}
+
 /// How requests are authenticated.
 enum Auth {
     /// A self-hosted Jira's personal access token.
@@ -306,24 +343,54 @@ impl JiraClient {
     /// File `issue`, answering its key. Jira's own complaint is kept
     /// in the error (a required field left out, a version the project
     /// does not have), since it is what says how to fix the request.
+    ///
+    /// The error is [`Self::try_create_issue`]'s, as text: that one
+    /// also says whether the issue may have been filed all the same.
     pub async fn create_issue(&self, issue: &NewIssue) -> Result<CreatedIssue, String> {
-        let resp = self
+        self.try_create_issue(issue)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// [`Self::create_issue`], with an error that tells a request Jira
+    /// refused, which filed nothing, from one whose outcome is not
+    /// known, and from an issue that was filed with its key unread.
+    /// The request is sent once.
+    pub async fn try_create_issue(&self, issue: &NewIssue) -> Result<CreatedIssue, CreateError> {
+        let sent = self
             .auth(self.client.post(self.url("issue")).json(&issue.to_json()))
             .send()
-            .await
-            .map_err(|e| format!("could not reach Jira: {e}"))?;
+            .await;
+        let resp = match sent {
+            Ok(resp) => resp,
+            // No connection: the request never left.
+            Err(e) if e.is_connect() => {
+                return Err(CreateError::NotFiled(format!("could not reach Jira: {e}")));
+            }
+            Err(e) => {
+                return Err(CreateError::Unknown(format!(
+                    "no answer came from Jira: {e}"
+                )));
+            }
+        };
         let status = resp.status();
         if status.is_success() {
-            return resp
-                .json()
-                .await
-                .map_err(|e| format!("Jira filed the issue but its answer did not parse: {e}"));
+            return resp.json().await.map_err(|e| {
+                CreateError::Filed(format!(
+                    "Jira filed the issue but its answer did not parse: {e}"
+                ))
+            });
         }
         let body = resp.text().await.unwrap_or_default();
-        Err(format!(
-            "Jira refused the issue ({status}): {}",
-            jira_errors(&body)
-        ))
+        let complaint = jira_errors(&body);
+        Err(match status.is_client_error() {
+            true => {
+                CreateError::NotFiled(format!("Jira refused the issue ({status}): {complaint}"))
+            }
+            false => CreateError::Unknown(format!(
+                "Jira failed while filing the issue ({status}): {complaint}"
+            )),
+        })
     }
 
     /// Every comment on the issue `key`, oldest first. Needs
@@ -1185,5 +1252,87 @@ mod tests {
             err.contains("versions: Version name 'rhel-9.99' is not valid"),
             "{err}"
         );
+        // Refused is certain: nothing was filed.
+        let err = client
+            .try_create_issue(&NewIssue::new("RHEL", "Bug", "x"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CreateError::NotFiled(_)), "{err:?}");
+        assert!(!err.may_have_filed());
+    }
+
+    /// An issue cannot be taken back, so an error says whether the
+    /// request may have gone through.
+    #[tokio::test]
+    async fn a_failed_filing_says_whether_the_issue_may_exist() {
+        let issue = NewIssue::new("RHEL", "Bug", "x");
+        let token = |site: &str| {
+            JiraClient::new(site)
+                .with_api_token("me@example.com".into(), "tok".into())
+                .unwrap()
+        };
+        // Nothing listens there: no connection, so nothing was sent.
+        let err = token("http://127.0.0.1:1")
+            .try_create_issue(&issue)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, CreateError::NotFiled(why) if why.starts_with("could not reach Jira"))
+        );
+        assert!(!err.may_have_filed());
+
+        // A gateway's error can come while Jira is still at work.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/rest/api/2/issue"))
+            .respond_with(ResponseTemplate::new(502).set_body_string("Bad Gateway"))
+            .mount(&server)
+            .await;
+        let err = token(&server.uri())
+            .try_create_issue(&issue)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, CreateError::Unknown(why) if why.contains("502")),
+            "{err:?}"
+        );
+        assert!(err.may_have_filed());
+        // The text is what `create_issue` gives.
+        let text = token(&server.uri()).create_issue(&issue).await.unwrap_err();
+        assert_eq!(text, err.to_string());
+
+        // Filed, with an answer that is no JSON.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/rest/api/2/issue"))
+            .respond_with(ResponseTemplate::new(201).set_body_string("created"))
+            .mount(&server)
+            .await;
+        let err = token(&server.uri())
+            .try_create_issue(&issue)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, CreateError::Filed(why) if why.contains("did not parse")),
+            "{err:?}"
+        );
+        assert!(err.may_have_filed());
+
+        // A connection that closes with no answer: the request was
+        // sent, and nobody knows what became of it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        let closing = std::thread::spawn(move || {
+            use std::io::Read;
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 4096]);
+        });
+        let err = token(&site).try_create_issue(&issue).await.unwrap_err();
+        closing.join().unwrap();
+        assert!(
+            matches!(&err, CreateError::Unknown(why) if why.starts_with("no answer came")),
+            "{err:?}"
+        );
+        assert!(err.may_have_filed());
     }
 }

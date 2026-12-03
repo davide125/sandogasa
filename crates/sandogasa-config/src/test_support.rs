@@ -68,8 +68,9 @@ impl EnvGuard {
     }
 }
 
-/// Answers for the prompts [`crate::ask`] and
-/// [`crate::read_line_from_terminal`] put, given in order, for this
+/// Answers for the prompts [`crate::ask`],
+/// [`crate::read_line_from_terminal`] and
+/// [`crate::read_text_line_from_terminal`] put, given in order, for this
 /// thread while the guard lives: a test drives a tool's `config` with
 /// them instead of a terminal. A prompt past the last answer is an
 /// error, so a run asking more than the test expects fails rather than
@@ -242,6 +243,17 @@ mod tests {
         assert_eq!(answers.asked(), ["first: ", "second: ", "third: "]);
         drop(answers);
         assert!(scripted("after").is_none());
+    }
+
+    #[test]
+    fn a_scripted_line_of_a_text_is_kept_as_the_terminals_would_be() {
+        let _answers = Answers::new(&["  indented  ", ""]);
+        assert_eq!(
+            crate::read_text_line_from_terminal("| ").unwrap(),
+            "  indented"
+        );
+        assert_eq!(crate::read_text_line_from_terminal("| ").unwrap(), "");
+        assert!(crate::read_text_line_from_terminal("| ").is_err());
     }
 
     fn etc(vars: &[(&str, &str)]) -> Option<String> {

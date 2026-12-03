@@ -336,8 +336,8 @@ once it is filed, only take comments. Once filed, the `Resolves:`
 lines list the issues found and the new one. With Jira credentials it is also
 checked against the fields RHEL requires and the versions it offers.
 `--file` files it after asking (default no); `--file --yes` files
-without asking, for scripts. A public MR is read without a GitLab
-token.
+without asking, for scripts. `file` is refused as a `[defaults]` entry
+of the config file. A public MR is read without a GitLab token.
 
 ### `list-issues`
 

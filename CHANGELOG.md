@@ -2,6 +2,146 @@
 
 ## Unreleased
 
+### New tool: centos-contribute
+
+Contributing a change to a CentOS Stream package meant piecing three
+things together from the contributor guide: an issue in the RHEL project
+of Red Hat's Jira with the right component and the one affected version
+Red Hat accepts, a fork of the package under
+`redhat/centos-stream/rpms`, and a merge request whose commits name the
+issue. A security issue that is not public needs none of those, and
+must not get any: it goes to Red Hat Product Security by mail.
+`centos-contribute contribute` asks which package and what kind of
+change, and does the first part: it finds an open issue or drafts one, shows the draft
+exactly as it would be filed (an issue there cannot be edited
+afterwards), files it once confirmed, offers to fork the package and
+check it out with `centpkg`, and prints the steps left for the merge
+request.
+
+Every question has a flag that answers it (`--package`, `--type`,
+`--branch`, `--embargoed`, `--cve`, `--summary`, `--description`, …);
+without a terminal, or with `--json`, nothing is asked and a missing
+answer is an error naming its flag. `--yes` alone neither files nor forks: those take
+`--file` and `--fork`, and neither can be set in a config file's
+`[defaults.contribute]`. Enter alone does not write either: at a
+terminal it answers no to filing and to forking.
+
+The tool takes a subcommand for each part of a contribution, so that
+the parts after the merge request can be added beside this one;
+`contribute` and `config` are the first two.
+
+The package is named by whatever is at hand: its source package's
+name, a binary package's (`zlib-devel`), a build as `rpm -q` prints it
+(`zlib-1.2.11-40.el9.x86_64`), an RPM file, or a file it ships
+(`/usr/lib64/libz.so.1`). The change goes to the source package, which
+`fedrq` finds in the release's repositories, and the tool says which
+when it is not what was typed. Releases build the same name from
+different source packages (`zlib-devel` from `zlib` in CentOS Stream 9,
+from `zlib-ng` in 10): the release is `--branch`'s, or the one a build
+was made for, and otherwise every released branch is asked, and the
+person is asked which release only when they differ. A source package's
+own name is checked the same way, because a dist-git branch outlives
+the package: `rpms/zlib` and `rpms/python3` keep a `c10s` branch that
+CentOS Stream 10 builds nothing from. An RPM's header names its source
+package for the release it was built for: given with another branch
+(`zlib-devel-1.2.11-40.el9.x86_64.rpm` and `--branch c10s`), the package
+is looked up in that release. Without `fedrq` a name is taken as
+the source package's, and so is one whose lookup fails once the branch
+is known. The packages looked among are those built for
+this machine's architecture, or for `--arch`'s, for a package only
+another one has (`grub2-efi-aa64`).
+
+A package that is not CentOS Stream's ends the run before anything is
+searched, drafted or forked, with whose it is and where that project is
+documented: a CentOS SIG's build, told by the Vendor `CentOS <name>
+SIG` in its header or by its release (`.hs.el10`, `~proposed.el10`,
+`.el10s`), goes to <https://sigs.centos.org/>, and an EPEL package,
+told by the Vendor `Fedora Project` or by being in EPEL's repositories
+only, to EPEL's documentation. The header is read with `rpm`, from an
+RPM file or from the installed package a build or a file's path names.
+
+The kinds are `security`, `bugfix` and `enhancement` (`RFE: ` in front
+of the summary). A security fix is asked first whether its issue is
+embargoed, that is, not public yet (`--embargoed`), and otherwise for
+the CVE or CVEs it fixes (`--cve`, once for each).
+
+A public security fix is searched and drafted as `cpu-sig-tracker jira`
+does it: each CVE on its own, the issue a CVE already has on the
+release used as it is, and one draft for the rest, with the summary,
+priority and description from Red Hat, NVD, cve.org and GitHub. The
+merge request steps name every issue. A CVE that turns out not to be
+public is neither searched nor drafted for, nor are the others given
+with it. One that no source has a record of is said to be that, and to
+check: a mistyped id reads the same as one still reserved, so the
+report by mail is offered for it only on the person's word that the
+issue is not public. A report taken up this way names the CVEs given,
+and lists the flags it has no use for (`--upstream`, `--summary`, …) as
+left out.
+
+An issue filed in Red Hat's Jira cannot be taken back, so a filing that
+fails says "not filed" only when that is certain: Jira refused the
+issue, or was never reached. After a timeout, a gateway's error or an
+answer that cannot be read, the tool says the issue may exist and gives
+a search for what the person reported in the last day, to look at
+before filing again.
+
+An embargoed report is put together for `secalert@redhat.com`,
+encrypted with `gpg` to Product Security's key when it is installed
+(the key is pinned by fingerprint and checked before each use), and
+opened in a mail client with `xdg-email` or printed; the tool sends no
+mail, and on that path looks nothing up and keeps nothing of the report
+on disk. The package goes into the report as it was typed: a path as
+the file it names, and an RPM file as the build its name spells,
+without the directory it is in. The key is fetched and checked before
+the report is asked for, so one that cannot be used costs nothing
+typed. The description, the steps to reproduce and the exploit take
+several lines, and keep each line's indentation.
+
+A branch maintained in source-git (the kernel's, `qemu-kvm`'s) is
+refused with a pointer to its project, before anything is searched or
+filed. A project under `redhat/centos-stream/src` does not make every
+branch source-git's: one with no branch for the release, or with one
+that dist-git is more than a year ahead of (`openssl`'s `c9s`), is
+passed over with a note giving both dates, and the change goes to
+dist-git.
+
+There is no kind for a version update or a backport yet: a contributor
+cannot upload sources, which is for Red Hat's maintainers, and no step
+the tool prints says to.
+
+The Jira login is the one `cpu-sig-tracker config` sets up:
+`centos-contribute config` asks for the same email and token, and keeps
+them in the same places. A token is sent only with its account's email:
+the keyring is asked for a known account's token alone, and `JIRA_TOKEN`
+set without `JIRA_EMAIL` is left unused with a warning, whether or not
+an email is saved: it may be another Jira's.
+
+For other tools, this adds to the shared crates:
+
+- `sandogasa-jira`: `JiraClient::try_create_issue`, whose `CreateError`
+  says whether the issue was not filed, may have been, or was;
+  `create_issue` is unchanged.
+- `sandogasa-config`: `read_text_line_from_terminal`, which reads a
+  line of a longer text and keeps its indentation.
+- `sandogasa-rhel-jira`: a description keeps its first line's
+  indentation, as it kept the others'.
+
+### cpu-sig-tracker jira: --file cannot be a config default (breaking config)
+
+`file = true` under `[defaults]` or `[defaults.jira]` made every
+`cpu-sig-tracker jira --yes` file its draft in Red Hat's Jira, where an
+issue cannot be edited or taken back, though `--yes` alone is meant
+not to file. A config file is where such a setting gets forgotten.
+
+`--file` is now refused as a default wherever it is a switch, as
+`--yes`, `--fork` and `--apply` are: the run stops with
+`[defaults.jira.file]: --file authorizes a write without asking`. Remove
+the key, and pass `--file` on the command line for the run it is meant
+for. `centos-contribute contribute --file` is covered the same way.
+`--file` stays a valid default where it names a file to read, in
+`cpu-sig-tracker sync-updates` and `hs-meetings sync`
+(`NEVER_DEFAULTED_SWITCHES` in `sandogasa-cli`'s `defaults.rs`).
+
 ### fedora-review-digest downloads a review service build to inspect
 
 When nobody has run `fedora-review` for a bug,
