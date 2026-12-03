@@ -433,6 +433,104 @@ pub fn stream_project(package: &str) -> String {
     format!("redhat/centos-stream/rpms/{package}")
 }
 
+/// The GitLab group CentOS Stream's source-git repos are in: the
+/// packages maintained as a git tree of the upstream source with the
+/// packaging beside it (the kernel, `qemu-kvm`), not as a spec and
+/// patches in `redhat/centos-stream/rpms`.
+pub const STREAM_SOURCE_GROUP: &str = "redhat/centos-stream/src";
+
+/// A package's place in source-git, by how it keeps its releases.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceGitProject {
+    /// A project named after the package (`src/qemu-kvm`), with a
+    /// branch per release named as dist-git's. Having one does not
+    /// make every release source-git's: a release's changes go there
+    /// only while the project has its branch and keeps it up, which
+    /// [`source_git_left_behind`] tells.
+    Branches(String),
+    /// A project for the one release (`src/kernel/centos-stream-10`),
+    /// or the subgroup these are in when the release is not known yet
+    /// or has none of its own: the kernel's, which is source-git's for
+    /// every release.
+    Release(String),
+}
+
+impl SourceGitProject {
+    /// The project's full path on GitLab (for
+    /// [`SourceGitProject::Release`], maybe a subgroup's).
+    pub fn path(&self) -> &str {
+        match self {
+            SourceGitProject::Branches(path) | SourceGitProject::Release(path) => path,
+        }
+    }
+}
+
+/// The source-git project `package` has: `None` for a package with
+/// none, which is maintained in dist-git, where [`stream_project`] is
+/// the place.
+///
+/// `live` is the full path of each project under
+/// [`STREAM_SOURCE_GROUP`] that is not archived, subgroups included:
+/// the group also keeps archived mirrors of packages long since moved
+/// back to dist-git, which do not count. `major` picks the kernel's
+/// project for a release.
+pub fn source_git_project(
+    package: &str,
+    major: Option<u32>,
+    live: &[String],
+) -> Option<SourceGitProject> {
+    let own = format!("{STREAM_SOURCE_GROUP}/{package}");
+    if let Some(found) = live.iter().find(|p| p.eq_ignore_ascii_case(&own)) {
+        return Some(SourceGitProject::Branches(found.clone()));
+    }
+    if package != "kernel" {
+        return None;
+    }
+    let kernel = format!("{STREAM_SOURCE_GROUP}/kernel");
+    let per_release = format!("{kernel}/centos-stream-");
+    if !live.iter().any(|p| p.starts_with(&per_release)) {
+        return None;
+    }
+    let wanted = major.map(|n| format!("{per_release}{n}"));
+    Some(SourceGitProject::Release(
+        live.iter()
+            .find(|p| Some(*p) == wanted.as_ref())
+            .cloned()
+            .unwrap_or(kernel),
+    ))
+}
+
+/// How many days dist-git's newest commit on a branch may be ahead of
+/// the source-git branch's before the release is taken to have left
+/// source-git.
+///
+/// A package kept up in source-git still gets commits made straight to
+/// dist-git, such as a mass rebuild or a change to its gating, and
+/// these can sit months ahead of a quiet source tree. One that left
+/// has years of dist-git work its source-git branch never saw.
+pub const SOURCE_GIT_LAG_DAYS: i64 = 365;
+
+/// Whether dist-git has left a source-git branch behind: the newest
+/// commit on dist-git's branch, made at `dist_head`, is more than
+/// [`SOURCE_GIT_LAG_DAYS`] after the newest on the source-git branch,
+/// made at `source_head`. Both are RFC 3339, as GitLab gives a
+/// branch's `committed_date`.
+///
+/// This is what tells a release maintained in source-git from one
+/// whose source-git branch was abandoned with the project left
+/// unarchived, as `openssl`'s `c9s` is. A date that cannot be read
+/// answers `false`: a branch that is there counts as kept up until
+/// dist-git is known to have moved on without it.
+pub fn source_git_left_behind(source_head: &str, dist_head: &str) -> bool {
+    let at = |date: &str| chrono::DateTime::parse_from_rfc3339(date).ok();
+    match (at(source_head), at(dist_head)) {
+        (Some(source), Some(dist)) => {
+            dist.signed_duration_since(source) > chrono::Duration::days(SOURCE_GIT_LAG_DAYS)
+        }
+        _ => false,
+    }
+}
+
 /// One of Hyperscale's variants, as its docs name them
 /// (`policies/branches.md`): the repository it builds into, and the
 /// suffix of the branches built for it (`c10s-hs+fb`).
@@ -908,6 +1006,82 @@ mod tests {
             "proposed_updates10s-packages-main-el10s"
         );
         assert_eq!(stream_project("rsync"), "redhat/centos-stream/rpms/rsync");
+    }
+
+    #[test]
+    fn a_source_git_package_is_found_by_its_live_project() {
+        let live: Vec<String> = [
+            "redhat/centos-stream/src/qemu-kvm",
+            "redhat/centos-stream/src/kernel/centos-stream-9",
+            "redhat/centos-stream/src/kernel/centos-stream-10",
+            "redhat/centos-stream/src/kernel/documentation",
+        ]
+        .map(String::from)
+        .to_vec();
+        let branches = |path: &str| Some(SourceGitProject::Branches(path.to_string()));
+        let release = |path: &str| Some(SourceGitProject::Release(path.to_string()));
+        assert_eq!(
+            source_git_project("qemu-kvm", Some(10), &live),
+            branches("redhat/centos-stream/src/qemu-kvm")
+        );
+        // GitLab's paths keep the case they were made with.
+        let found = source_git_project("QEMU-KVM", None, &live).unwrap();
+        assert_eq!(found.path(), "redhat/centos-stream/src/qemu-kvm");
+        // The kernel has a project per release, and its subgroup when
+        // the release is not known or has none.
+        assert_eq!(
+            source_git_project("kernel", Some(10), &live),
+            release("redhat/centos-stream/src/kernel/centos-stream-10")
+        );
+        for major in [None, Some(11)] {
+            let found = source_git_project("kernel", major, &live);
+            assert_eq!(found, release("redhat/centos-stream/src/kernel"));
+            assert_eq!(found.unwrap().path(), "redhat/centos-stream/src/kernel");
+        }
+        // A package with no live project there is dist-git's: an
+        // archived mirror is not listed, and a subgroup's project does
+        // not make its name a package.
+        assert_eq!(source_git_project("zlib", Some(10), &live), None);
+        assert_eq!(source_git_project("documentation", None, &live), None);
+        assert_eq!(source_git_project("kernel", Some(10), &[]), None);
+    }
+
+    #[test]
+    fn a_source_git_branch_is_left_behind_once_dist_git_is_a_year_past_it() {
+        // GitLab's dates, in the committer's offset and with a fraction.
+        let source = "2022-09-12T15:37:07.000+02:00";
+        // openssl's c9s: dist-git carried on for years.
+        assert!(source_git_left_behind(
+            source,
+            "2026-11-27T09:00:00.000+00:00"
+        ));
+        // A generated commit a few days after its source, or a mass
+        // rebuild months after a quiet tree's last change, is not that.
+        assert!(!source_git_left_behind(
+            source,
+            "2022-09-16T10:00:00.000+00:00"
+        ));
+        assert!(!source_git_left_behind(
+            source,
+            "2023-01-20T10:00:00.000+00:00"
+        ));
+        // Nor is a source tree ahead of what was built from it.
+        assert!(!source_git_left_behind(
+            source,
+            "2021-08-09T10:00:00.000+00:00"
+        ));
+        // The line is a year, to the second and whatever the offsets.
+        assert!(!source_git_left_behind(
+            source,
+            "2023-09-12T13:37:07.000+00:00"
+        ));
+        assert!(source_git_left_behind(
+            source,
+            "2023-09-12T13:37:08.000+00:00"
+        ));
+        // A date that cannot be read leaves the branch counted.
+        assert!(!source_git_left_behind("", "2026-11-27T09:00:00.000+00:00"));
+        assert!(!source_git_left_behind(source, "last week"));
     }
 
     #[test]

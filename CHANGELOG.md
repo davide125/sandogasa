@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### sandogasa-cbs finds a package's source-git project
+
+Some CentOS Stream packages are maintained in source-git: a project
+under `redhat/centos-stream/src` takes the merge requests, and the
+dist-git repository is generated from it. Nothing told a tool which
+packages those are, so one that works on dist-git could not know it was
+the wrong place for a change.
+
+`source_git_project` finds a package's project among the group's live
+ones (`STREAM_SOURCE_GROUP`), as a `SourceGitProject`: one named after
+the package, with a branch per release, or the kernel's, which has a
+project per release.
+
+A project of the first kind does not make every release source-git's:
+`openssl`'s has one branch, `c9s`, which dist-git left behind in 2022.
+`source_git_left_behind` tells, from the date of the newest commit on
+each side: dist-git more than `SOURCE_GIT_LAG_DAYS`, a year, ahead. The
+margin is that wide because commits made straight to dist-git, such as
+a mass rebuild, sit months ahead of a quiet source tree that is still
+where changes go.
+
 ### sandogasa-gitlab lists a group's live projects
 
 A group on GitLab keeps archived projects beside the ones still worked
