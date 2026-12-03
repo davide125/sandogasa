@@ -36,6 +36,15 @@ a field is non-exhaustive (`Reference`, `Repos`, `Nevra`, `Header`,
 `resolve::Options`), each part has an error type of its own, and
 `across` takes its options as a struct.
 
+### hs-relmon review takes a build as rpm prints it
+
+`hs-relmon review ethtool-6.18-1.hs.el10.x86_64`, with the architecture
+`rpm -q` prints, found nothing to review: a tag lists a build by its
+NVR, and the text was compared as typed. It now reads a build with its
+architecture, its epoch, or as an RPM file's name
+(`ethtool-6.18-1.hs.el10.src.rpm`), and reduces it to the NVR. A package
+name and a plain NVR are read as before.
+
 ### sandogasa-fedrq asks one query for a name's source package
 
 Telling whether a name is a source package in a release, and what

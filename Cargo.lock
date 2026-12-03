@@ -915,6 +915,7 @@ dependencies = [
  "sandogasa-gitlab",
  "sandogasa-koji",
  "sandogasa-kojihub",
+ "sandogasa-pkgref",
  "sandogasa-repology",
  "sandogasa-review",
  "sandogasa-rpmvercmp",

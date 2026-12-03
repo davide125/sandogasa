@@ -746,7 +746,10 @@ be promoted even if you name it directly.
 
 When a package name is given, its latest build in each testing
 tag is reviewed. When an NVR is given, only that build is
-reviewed (an NVR is recognized by its `.el` dist marker).
+reviewed. A build is recognized by the `.el<N>` in its release, and
+can be given as `rpm -q` prints it or as an RPM file's name: the
+architecture, the epoch and `.rpm` are dropped
+(`ethtool-6.18-1.hs.el10.x86_64` is `ethtool-6.18-1.hs.el10`).
 
 ## Data sources
 

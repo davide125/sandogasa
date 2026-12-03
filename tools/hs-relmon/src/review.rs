@@ -23,6 +23,7 @@
 use std::cmp::Ordering;
 
 use sandogasa_koji::{parse_nvr, parse_nvr_name};
+use sandogasa_pkgref::Reference;
 
 pub use sandogasa_cbs::review::{ItemContext, Karma, ReviewItem, Tracking};
 use sandogasa_cbs::tags::TagHub;
@@ -56,15 +57,22 @@ pub fn release_tag_for(testing_tag: &str) -> String {
     format!("{}-release", testing_tag.trim_end_matches("-testing"))
 }
 
-/// Classify the positional argument. An NVR is recognized by the
-/// `.el` dist marker every CBS build carries in its release
-/// (e.g. `1.hs.el10`, `1.hs+fb.el9_z`); package names don't
-/// contain `.el`, so it's a reliable discriminator.
+/// Classify the positional argument. A build is told from a package
+/// name with dashes in it by [`Reference::parse`], and counts as one
+/// when its release carries the `.el<N>` every CBS build has
+/// (`1.hs.el10`, `1.hs+fb.el9_z`). Given as `rpm -q` prints it or as
+/// an RPM file's name, it is reduced to the NVR a tag lists it by.
 pub fn classify_target(arg: Option<&str>) -> Target {
-    match arg {
-        None => Target::All,
-        Some(s) if s.contains(".el") && parse_nvr(s).is_some() => Target::Nvr(s.to_string()),
-        Some(s) => Target::Package(s.to_string()),
+    let Some(text) = arg else {
+        return Target::All;
+    };
+    match Reference::parse(text) {
+        Ok(Reference::Build(build) | Reference::Rpm { build, .. })
+            if build.dist_major().is_some() =>
+        {
+            Target::Nvr(build.nvr())
+        }
+        _ => Target::Package(text.to_string()),
     }
 }
 
@@ -520,6 +528,29 @@ mod tests {
             classify_target(Some("systemd-261~devel-20260519010708.hs+fb.el9_z")),
             Target::Nvr("systemd-261~devel-20260519010708.hs+fb.el9_z".to_string())
         );
+        // As `rpm -q` prints a build, and as its files are named: the
+        // build a tag lists, without the architecture and the epoch.
+        for decorated in [
+            "ethtool-6.18-1.hs.el10.x86_64",
+            "ethtool-2:6.18-1.hs.el10.x86_64",
+            "ethtool-6.18-1.hs.el10.src.rpm",
+            "./ethtool-6.18-1.hs.el10.x86_64.rpm",
+        ] {
+            assert_eq!(
+                classify_target(Some(decorated)),
+                Target::Nvr("ethtool-6.18-1.hs.el10".to_string()),
+                "{decorated}"
+            );
+        }
+        // A name with a version in it, and a build of no EL release,
+        // are package names as before.
+        for name in ["java-21-openjdk", "gcc-toolset-13-gcc", "foo-1.0-1.fc45"] {
+            assert_eq!(
+                classify_target(Some(name)),
+                Target::Package(name.to_string()),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -600,6 +631,26 @@ mod tests {
         let kept = filter_skipped(items, &["fish".to_string()]);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].nvr, "fish-utils-1.0-1.hs.el10");
+    }
+
+    #[test]
+    fn filter_skipped_keeps_a_build_whose_name_cannot_be_read() {
+        // Nothing to match a skipped name against: it stays in review.
+        let kept = filter_skipped(vec![item("nodashes")], &["nodashes".to_string()]);
+        assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn testing_not_newer_than_release_is_silent_on_a_build_it_cannot_read() {
+        assert!(!testing_not_newer_than_release(
+            "nodashes",
+            "ethtool-6.18-1.hs.el10"
+        ));
+    }
+
+    #[test]
+    fn changelog_since_says_when_there_is_no_changelog() {
+        assert_eq!(changelog_since("  \n", None, 20), "(no changelog)");
     }
 
     #[test]
