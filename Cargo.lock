@@ -2115,6 +2115,7 @@ dependencies = [
 name = "sandogasa-cve"
 version = "0.29.1"
 dependencies = [
+ "chrono",
  "reqwest",
  "sandogasa-cli",
  "sandogasa-koji",

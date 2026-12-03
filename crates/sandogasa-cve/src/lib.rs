@@ -15,12 +15,15 @@
 //!
 //! It also says what a CVE is and how severe (`severity`), for which
 //! cve.org's own record (`cveorg`) is read beside NVD's: it is there
-//! before NVD's, and when NVD does not answer.
+//! before NVD's, and when NVD does not answer. And it says whether a
+//! CVE is public yet (`disclosure`), which a tool asks before putting
+//! anything about it where anyone can read.
 
 pub mod advisory;
 pub mod bundled;
 pub mod cache;
 pub mod cveorg;
+pub mod disclosure;
 pub mod facts;
 pub mod osv;
 pub mod severity;

@@ -15,12 +15,12 @@
 //! anonymously, so a confidential one is never seen, and its flag is
 //! checked as well. An update is listed only once it is public: every
 //! CVE it fixes disclosed (Red Hat's security data, else cve.org, else
-//! NVD), and its upstream merge request readable anonymously (`crate::disclosure`,
-//! #80). A source that cannot be reached leaves the update out of that
-//! run. Whether its Jira issue can be read only decides whether it is
-//! linked: Product Security's trackers stay private after disclosure,
-//! and an embargoed issue is unreadable to us either way. Left out means
-//! no row at all, not a placeholder.
+//! NVD), and its upstream merge request readable anonymously
+//! (`sandogasa_cve::disclosure`, #80). A source that cannot be reached
+//! leaves the update out of that run. Whether its Jira issue can be read
+//! only decides whether it is linked: Product Security's trackers stay
+//! private after disclosure, and an embargoed issue is unreadable to us
+//! either way. Left out means no row at all, not a placeholder.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -363,7 +363,11 @@ fn gather(verbose: bool) -> Result<Vec<Section>, Box<dyn std::error::Error>> {
                         if verbose {
                             eprintln!("[cpu-sig-tracker] checking {cve} is disclosed");
                         }
-                        let a = runtime.block_on(crate::disclosure::is_public(&http, cve));
+                        let a = runtime.block_on(sandogasa_cve::disclosure::is_public(
+                            &http,
+                            cve,
+                            &crate::jira_issue::cve_endpoints(),
+                        ));
                         disclosed.insert(cve.clone(), a.clone());
                         a
                     }

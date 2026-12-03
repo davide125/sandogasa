@@ -1110,7 +1110,7 @@ pub(crate) async fn cves_ratings(cves: &[&str], nvd: &mut Nvd, verbose: bool) ->
 /// Where the CVE sources are asked: the `CPU_SIG_TRACKER_*_BASE`
 /// variables that point the disclosure check at a test's local server
 /// point these lookups there too, so no test reaches the network.
-fn cve_endpoints() -> sandogasa_cve::sources::Endpoints {
+pub(crate) fn cve_endpoints() -> sandogasa_cve::sources::Endpoints {
     let var = |name: &str| std::env::var(name).ok();
     let mut e = sandogasa_cve::sources::Endpoints::default();
     if let Some(b) = var("CPU_SIG_TRACKER_REDHAT_BASE") {
@@ -1121,6 +1121,9 @@ fn cve_endpoints() -> sandogasa_cve::sources::Endpoints {
     }
     if let Some(b) = var("CPU_SIG_TRACKER_GITHUB_BASE") {
         e = e.with_github(b);
+    }
+    if let Some(b) = var("CPU_SIG_TRACKER_NVD_BASE") {
+        e = e.with_nvd(b);
     }
     e
 }
