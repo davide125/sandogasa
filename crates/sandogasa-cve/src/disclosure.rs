@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Whether an update is public yet, for the SIG's site (#80).
+//! Whether a CVE is public yet.
 //!
 //! An embargo ends with public disclosure, so that is what is asked,
 //! from sources anyone can read, rather than whether a Jira issue can be
@@ -12,12 +12,22 @@
 //! cve.org has published one. cve.org is where a CVE is published, and
 //! NVD copies its records from there, so NVD is asked only when cve.org
 //! does not answer. A source that cannot be reached is not an answer:
-//! the caller leaves the update out of that run.
+//! the caller decides what an unanswered question means for it.
+//!
+//! The sources are asked directly, not through [`crate::sources::Sources`],
+//! which gives a 404 as `None`, the same as no answer: here an id that is
+//! only reserved has to be told apart from a source that is down.
 
 use chrono::{DateTime, Utc};
 
+use crate::sources::Endpoints;
+
+/// NVD's API, the one [`Endpoints::nvd`] stands in for.
+const NVD: &str = "https://services.nvd.nist.gov";
+
 /// What one source says of a CVE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Record {
     /// Disclosed.
     Public,
@@ -25,26 +35,6 @@ pub enum Record {
     Pending,
     /// No record at all.
     Missing,
-}
-
-/// Red Hat's security data: `CPU_SIG_TRACKER_REDHAT_BASE`, for tests,
-/// else access.redhat.com.
-pub fn redhat_base() -> String {
-    std::env::var("CPU_SIG_TRACKER_REDHAT_BASE")
-        .unwrap_or_else(|_| "https://access.redhat.com".to_string())
-}
-
-/// cve.org's API: `CPU_SIG_TRACKER_CVEORG_BASE`, for tests, else
-/// cve.org's.
-pub fn cveorg_base() -> String {
-    std::env::var("CPU_SIG_TRACKER_CVEORG_BASE")
-        .unwrap_or_else(|_| "https://cveawg.mitre.org".to_string())
-}
-
-/// NVD's API: `CPU_SIG_TRACKER_NVD_BASE`, for tests, else NVD's.
-pub fn nvd_base() -> String {
-    std::env::var("CPU_SIG_TRACKER_NVD_BASE")
-        .unwrap_or_else(|_| "https://services.nvd.nist.gov".to_string())
 }
 
 /// What Red Hat's record for a CVE says, at `now`: public once its
@@ -75,7 +65,7 @@ pub fn redhat_record(json: &str, now: DateTime<Utc>) -> Record {
 /// whatever its state. A record its CNA has since rejected was
 /// published all the same, and NVD's count includes it too.
 pub fn cveorg_record(json: &str) -> Record {
-    match sandogasa_cve::cveorg::parse(json) {
+    match crate::cveorg::parse(json) {
         Some(_) => Record::Public,
         None => Record::Missing,
     }
@@ -98,22 +88,24 @@ pub fn nvd_record(json: &str) -> Record {
 /// Whether `cve` is public: Red Hat's record decides when there is one,
 /// cve.org's otherwise, and NVD's when cve.org does not answer. An error
 /// when no source can be reached, after the workspace's usual retries:
-/// NVD in particular answers 503 under load, and an error leaves the
-/// update out of the run.
-pub async fn is_public(http: &reqwest::Client, cve: &str) -> Result<bool, String> {
-    is_public_with(http, cve, &sandogasa_cli::retry::Policy::DEFAULT).await
+/// NVD in particular answers 503 under load. The sources are asked at
+/// `endpoints`, which a test points at a local server.
+pub async fn is_public(
+    http: &reqwest::Client,
+    cve: &str,
+    endpoints: &Endpoints,
+) -> Result<bool, String> {
+    is_public_with(http, cve, endpoints, &sandogasa_cli::retry::Policy::DEFAULT).await
 }
 
 /// [`is_public`] under `policy`.
 pub async fn is_public_with(
     http: &reqwest::Client,
     cve: &str,
+    endpoints: &Endpoints,
     policy: &sandogasa_cli::retry::Policy,
 ) -> Result<bool, String> {
-    let redhat = format!(
-        "{}/hydra/rest/securitydata/cve/{cve}.json",
-        redhat_base().trim_end_matches('/')
-    );
+    let redhat = endpoints.rebase(&crate::severity::redhat_url(cve));
     let resp = sandogasa_cli::retry::send("Red Hat security data", policy, || http.get(&redhat))
         .await
         .map_err(|e| format!("cannot reach Red Hat's security data for {cve}: {e}"))?;
@@ -134,14 +126,11 @@ pub async fn is_public_with(
     }
     // cve.org next: a CVE is published there before NVD copies it, and
     // an id it has published nothing under is one NVD cannot have.
-    let cveorg_failed = match cveorg_answer(http, cve, policy).await {
+    let cveorg_failed = match cveorg_answer(http, cve, endpoints, policy).await {
         Ok(public) => return Ok(public),
         Err(why) => why,
     };
-    let nvd = format!(
-        "{}/rest/json/cves/2.0?cveId={cve}",
-        nvd_base().trim_end_matches('/')
-    );
+    let nvd = endpoints.rebase(&format!("{NVD}/rest/json/cves/2.0?cveId={cve}"));
     let resp = sandogasa_cli::retry::send("NVD", policy, || http.get(&nvd))
         .await
         .map_err(|e| format!("{cveorg_failed}, and cannot reach NVD for {cve}: {e}"))?;
@@ -166,9 +155,10 @@ pub async fn is_public_with(
 async fn cveorg_answer(
     http: &reqwest::Client,
     cve: &str,
+    endpoints: &Endpoints,
     policy: &sandogasa_cli::retry::Policy,
 ) -> Result<bool, String> {
-    let url = format!("{}/api/cve/{cve}", cveorg_base().trim_end_matches('/'));
+    let url = endpoints.rebase(&crate::cveorg::record_url(cve));
     let resp = sandogasa_cli::retry::send("cve.org", policy, || http.get(&url))
         .await
         .map_err(|e| format!("cannot reach cve.org for {cve}: {e}"))?;
@@ -253,7 +243,6 @@ mod tests {
     /// only when cve.org does not answer; and a source that cannot
     /// answer is an error, not a "no".
     #[test]
-    #[serial_test::serial]
     fn a_cve_is_public_by_red_hat_then_cve_org_then_nvd() {
         use wiremock::matchers::{method, path, query_param};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -331,15 +320,14 @@ mod tests {
                     .await;
             }
         });
-        let _env = crate::test_support::EnvGuard::new(&[
-            ("CPU_SIG_TRACKER_REDHAT_BASE", &server.uri()),
-            ("CPU_SIG_TRACKER_CVEORG_BASE", &server.uri()),
-            ("CPU_SIG_TRACKER_NVD_BASE", &server.uri()),
-        ]);
-        sandogasa_cli::init();
+        let endpoints = Endpoints::default()
+            .with_redhat(server.uri())
+            .with_cveorg(server.uri())
+            .with_nvd(server.uri());
+        sandogasa_cli::install_crypto_provider();
         let http = reqwest::Client::new();
         let policy = sandogasa_cli::retry::Policy::immediate(2);
-        let public = |cve: &str| rt.block_on(is_public_with(&http, cve, &policy));
+        let public = |cve: &str| rt.block_on(is_public_with(&http, cve, &endpoints, &policy));
         assert_eq!(public("CVE-2026-1"), Ok(true));
         assert_eq!(public("CVE-2026-2"), Ok(false), "disclosure still to come");
         assert_eq!(

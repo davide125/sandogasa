@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### sandogasa-cve tells whether a CVE is public yet
+
+`cpu-sig-tracker sync-updates` lists an update only once every CVE it
+fixes is public, and the check behind that lived inside the tool: Red
+Hat's security data, then cve.org, then NVD. No other tool could ask
+the same before putting a CVE's details where anyone can read them. The
+check is now `sandogasa-cve`'s `disclosure` module (`is_public`), and
+answers what it answered.
+
+It asks at the `sources::Endpoints` it is given, where it read
+`cpu-sig-tracker`'s `CPU_SIG_TRACKER_*_BASE` variables itself, so
+`Endpoints` gains `nvd` and `with_nvd`. `cpu-sig-tracker` still reads
+those variables, and passes them on.
+
 ### New crate: sandogasa-pkgref
 
 Asked "which package?", a person answers with what they have: a binary

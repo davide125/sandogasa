@@ -65,9 +65,9 @@ a window on 2026-11-23, in its `ratelimit-*` headers), so there is no
 client of its own and no pacing: `Sources::cveorg` fetches the record
 like Red Hat's and OSV's, into the caller's disk cache, and
 `cveorg::parse` reads it. An id that is only reserved answers 404, which
-`Sources` gives as `None`, the same as no answer; a caller that must
-tell the two apart (`cpu-sig-tracker`'s disclosure check) makes the
-request itself.
+`Sources` gives as `None`, the same as no answer; the one caller that
+must tell the two apart, the `disclosure` module, makes the request
+itself.
 
 `Record::as_nvd` exists so that code written against `CveResponse` can
 read a CVE NVD has no record of without a second code path. It is built

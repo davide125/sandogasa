@@ -9,7 +9,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-sandogasa-cli = { workspace = true }
+chrono = { workspace = true }
+sandogasa-cli = { workspace = true, features = ["http"] }
 sandogasa-koji = { workspace = true }
 sandogasa-kojihub = { workspace = true }
 sandogasa-nvd = { workspace = true }
