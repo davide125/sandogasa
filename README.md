@@ -87,6 +87,8 @@ library crates:
 - **`sandogasa-repology`** — Repology package version tracking API client
 - **`sandogasa-review`** — shared keep/explain/remove resolution for
   reviewer-curated findings
+- **`sandogasa-rhel-jira`** — Red Hat's Jira conventions: finding or
+  drafting the RHEL issue a CentOS Stream change needs
 - **`sandogasa-rpmvercmp`** — RPM version comparison algorithm
 - **`sandogasa-sourcehut`** — Sourcehut (sr.ht) GraphQL API client for user
   activity reporting

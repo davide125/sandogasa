@@ -336,6 +336,7 @@ dependencies = [
  "sandogasa-kojihub",
  "sandogasa-nvd",
  "sandogasa-pkgref",
+ "sandogasa-rhel-jira",
  "sandogasa-rpmvercmp",
  "serde",
  "serde_json",
@@ -2458,6 +2459,23 @@ dependencies = [
 [[package]]
 name = "sandogasa-review"
 version = "0.29.1"
+
+[[package]]
+name = "sandogasa-rhel-jira"
+version = "0.29.1"
+dependencies = [
+ "reqwest",
+ "sandogasa-cli",
+ "sandogasa-config",
+ "sandogasa-cve",
+ "sandogasa-jira",
+ "sandogasa-nvd",
+ "serde_json",
+ "serial_test",
+ "tempfile",
+ "tokio",
+ "wiremock",
+]
 
 [[package]]
 name = "sandogasa-rpmvercmp"
