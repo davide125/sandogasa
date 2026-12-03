@@ -52,6 +52,8 @@ pub struct GitVerdict {
 pub struct Copies {
     http: reqwest::Client,
     github_token: Option<String>,
+    /// GitHub's REST API; a mock server's in tests.
+    github_api: String,
     verbose: bool,
     /// The Koji hub what a build provides is read from, in batches;
     /// `None` reads it through the `koji` CLI, one RPM at a time.
@@ -64,6 +66,9 @@ pub struct Copies {
 /// How long a repository's tag list is kept: new releases are tagged,
 /// so it goes stale, unlike whether a tag contains a commit.
 const TAGS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// GitHub's REST API, which tags and commits are asked of.
+const GITHUB_API: &str = "https://api.github.com";
 
 /// The cache directory the shared answers live under.
 const CACHE_TOOL: &str = "sandogasa-cve";
@@ -152,6 +157,7 @@ impl Copies {
         Copies {
             http,
             github_token,
+            github_api: GITHUB_API.to_string(),
             verbose,
             hub: sandogasa_kojihub::config::hub_url("koji"),
             provides: DiskCache::new(CACHE_TOOL, "build-provides", None, refresh),
@@ -167,6 +173,7 @@ impl Copies {
         Copies {
             http,
             github_token,
+            github_api: GITHUB_API.to_string(),
             verbose: false,
             hub: None,
             provides: cache("build-provides", None),
@@ -272,7 +279,8 @@ impl Copies {
 
     /// A GitHub repository's tag names, kept a day.
     pub async fn github_tags(&self, owner: &str, repo: &str) -> Option<Vec<String>> {
-        let key = url_key(&format!("https://api.github.com/repos/{owner}/{repo}/tags"));
+        // Keyed by the real API, wherever the requests go.
+        let key = url_key(&format!("{GITHUB_API}/repos/{owner}/{repo}/tags"));
         if let Some(text) = self.tags.load(&key) {
             return Some(text.lines().map(str::to_string).collect());
         }
@@ -284,7 +292,8 @@ impl Copies {
         // worth paging through for this.
         for page in 1..=20 {
             let url = format!(
-                "https://api.github.com/repos/{owner}/{repo}/tags?per_page=100&page={page}"
+                "{}/repos/{owner}/{repo}/tags?per_page=100&page={page}",
+                self.github_api
             );
             let json =
                 advisory::fetch_github(&self.http, &url, self.github_token.as_deref()).await?;
@@ -317,7 +326,10 @@ impl Copies {
         if let Some(answer) = self.contains.load(&key) {
             return Some(answer == "true");
         }
-        let url = format!("https://api.github.com/repos/{owner}/{repo}/compare/{tag}...{sha}");
+        let url = format!(
+            "{}/repos/{owner}/{repo}/compare/{tag}...{sha}",
+            self.github_api
+        );
         let json = advisory::fetch_github(&self.http, &url, self.github_token.as_deref()).await?;
         let status = serde_json::from_str::<serde_json::Value>(&json).ok()?["status"]
             .as_str()?
@@ -963,5 +975,262 @@ mod tests {
             .expect("a verdict");
         assert!(verdict.fixed);
         assert_eq!(verdict.what, "commit 0478bd83d82b (in v3.13.17)");
+    }
+
+    /// The CPython fix of `a_tag_holding_a_fix_commit…`, as OSV lists it,
+    /// with two candidate commits.
+    fn cpython_fix(commits: &[&str]) -> OsvFix {
+        OsvFix {
+            id: "CVE-2026-7774".into(),
+            vulns: Vec::new(),
+            fixes: vec![osv::FixCommits {
+                repo: "https://github.com/python/cpython".into(),
+                commits: commits.iter().map(|c| c.to_string()).collect(),
+            }],
+        }
+    }
+
+    /// A mock GitHub answering `status` when asked whether `tag` has
+    /// commit `sha`, once.
+    async fn compare(server: &wiremock::MockServer, tag: &str, sha: &str, status: &str) {
+        use wiremock::matchers::{method, path};
+        wiremock::Mock::given(method("GET"))
+            .and(path(format!("/repos/python/cpython/compare/{tag}...{sha}")))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "status": status })),
+            )
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    /// A copy whose tag lacks the fix is told the first release on its
+    /// line with it, found by asking GitHub about the line's later tags
+    /// by halves; the tags are listed page by page, and every answer is
+    /// kept, so asking again sends nothing.
+    #[tokio::test]
+    async fn a_copy_without_the_fix_is_told_the_first_release_with_it() {
+        use wiremock::matchers::{header, method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        sandogasa_cli::install_crypto_provider();
+        let server = MockServer::start().await;
+        let tags = |names: &[&str]| {
+            let list: Vec<_> = names
+                .iter()
+                .map(|n| serde_json::json!({ "name": n }))
+                .collect();
+            ResponseTemplate::new(200).set_body_json(list)
+        };
+        let page = |n: &str, names: &[&str]| {
+            Mock::given(method("GET"))
+                .and(path("/repos/python/cpython/tags"))
+                .and(query_param("page", n))
+                .and(header("authorization", "Bearer gh-token"))
+                .respond_with(tags(names))
+                .expect(1)
+        };
+        page("1", &["v3.13.12", "v3.13.11", "v3.14.0"])
+            .mount(&server)
+            .await;
+        page("2", &["v3.13.10", "v3.13.9"]).mount(&server).await;
+        page("3", &[]).mount(&server).await;
+        let (a, b) = ("aaaa", "bbbb");
+        // Neither commit is in the copy's own tag.
+        compare(&server, "v3.13.9", a, "ahead").await;
+        compare(&server, "v3.13.9", b, "diverged").await;
+        // The line's newest tag has the second; halving finds 3.13.11.
+        compare(&server, "v3.13.12", a, "ahead").await;
+        compare(&server, "v3.13.12", b, "behind").await;
+        compare(&server, "v3.13.11", b, "identical").await;
+        compare(&server, "v3.13.10", b, "ahead").await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut copies = Copies::at(dir.path(), reqwest::Client::new(), Some("gh-token".into()));
+        copies.github_api = server.uri();
+        copies.verbose = true;
+        let fix = cpython_fix(&[a, b]);
+        let expected = GitVerdict {
+            fixed: false,
+            first_fixed: Some(("3.13.11".into(), "v3.13.11".into())),
+            what: "3.13.11".into(),
+        };
+        let verdict = copies.git_verdict(&fix, "CVE-2026-7774", "3.13.9").await;
+        assert_eq!(verdict.as_ref(), Some(&expected));
+        // From the caches: each mock expects one request.
+        let again = copies.git_verdict(&fix, "CVE-2026-7774", "3.13.9").await;
+        assert_eq!(again, Some(expected));
+    }
+
+    /// When even the line's newest release lacks every fix commit, the
+    /// fix is said to be in a later series only.
+    #[tokio::test]
+    async fn a_line_with_no_release_holding_the_fix_says_so() {
+        sandogasa_cli::install_crypto_provider();
+        let dir = tempfile::tempdir().unwrap();
+        let copies = Copies::at(dir.path(), reqwest::Client::new(), None);
+        copies.tags.store(
+            &url_key("https://api.github.com/repos/python/cpython/tags"),
+            "v3.13.9\nv3.13.10\nv3.14.0",
+        );
+        for tag in ["v3.13.9", "v3.13.10"] {
+            let key = url_key(&format!("python/cpython/{tag}/cccc"));
+            copies.contains.store(&key, "false");
+        }
+        let verdict = copies
+            .git_verdict(&cpython_fix(&["cccc"]), "CVE-2026-7774", "3.13.9")
+            .await
+            .unwrap();
+        assert!(!verdict.fixed);
+        assert_eq!(verdict.first_fixed, None);
+        assert_eq!(
+            verdict.what,
+            "a later series, not yet in any 3.13 release (newest v3.13.10)"
+        );
+        // No GitHub repository, or no tag for the version: no verdict.
+        let mut elsewhere = cpython_fix(&["cccc"]);
+        elsewhere.fixes[0].repo = "https://gitlab.com/python/cpython".into();
+        let none = copies.git_verdict(&elsewhere, "CVE-2026-7774", "3.13.9");
+        assert_eq!(none.await, None);
+        let fix = cpython_fix(&["cccc"]);
+        let untagged = copies.git_verdict(&fix, "CVE-2026-7774", "3.12.1");
+        assert_eq!(untagged.await, None);
+    }
+
+    /// GitHub not answering, or answering a comparison it has no word
+    /// for, gives no answer, and nothing is kept.
+    #[tokio::test]
+    async fn an_unanswered_question_to_github_is_not_kept() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        sandogasa_cli::install_crypto_provider();
+        let server = MockServer::start().await;
+        compare(&server, "v1.0.0", "dddd", "unrelated").await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut copies = Copies::at(dir.path(), reqwest::Client::new(), None);
+        copies.github_api = server.uri();
+        assert_eq!(
+            copies
+                .tag_contains("python", "cpython", "v1.0.0", "dddd")
+                .await,
+            None
+        );
+        assert_eq!(copies.github_tags("python", "cpython").await, None);
+        let key = url_key("python/cpython/v1.0.0/dddd");
+        assert_eq!(copies.contains.load(&key), None);
+    }
+
+    /// The hub's answer for builds is checked: one for another number
+    /// of builds than asked fails the read, a build the hub has no RPMs
+    /// for gets its error, and a read that fails is not kept.
+    #[tokio::test]
+    async fn what_the_hub_cannot_answer_is_not_kept() {
+        use wiremock::matchers::{body_string_contains, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        sandogasa_cli::install_crypto_provider();
+        let rpms = format!(
+            "<value><array><data>{}</data></array></value>",
+            rpm_xml("asterisk", "x86_64")
+        );
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("listBuildRPMs"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(multicall_xml(&[rpms.clone(), rpms.clone()])),
+            )
+            .mount(&server)
+            .await;
+        let err = build_provides_from_hub(&server.uri(), "asterisk-24.0.0-3.fc46").unwrap_err();
+        assert!(err.contains("2 results for 1 calls"), "{err}");
+
+        let server = MockServer::start().await;
+        let fault = "<value><struct>\
+             <member><name>faultCode</name><value><int>1000</int></value></member>\
+             <member><name>faultString</name><value><string>No such build</string></value></member>\
+             </struct></value>";
+        Mock::given(method("POST"))
+            .and(body_string_contains("listBuildRPMs"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                "<?xml version=\"1.0\"?><methodResponse><params><param><value><array><data>\
+                 <value><array><data>{rpms}</data></array></value>{fault}\
+                 </data></array></value></param></params></methodResponse>"
+            )))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let provides = format!(
+            "<value><array><data>{}</data></array></value>",
+            provide_xml("bundled(pjproject)", "2.15.1")
+        );
+        Mock::given(method("POST"))
+            .and(body_string_contains("getRPMDeps"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(multicall_xml(&[provides])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut copies =
+            Copies::at(dir.path(), reqwest::Client::new(), None).with_hub(&server.uri());
+        copies.verbose = true;
+        let nvrs = [
+            "gone-1-1.fc46".to_string(),
+            "asterisk-24.0.0-3.fc46".to_string(),
+        ];
+        copies.prefetch_provides(&nvrs);
+        assert!(copies.provides.load("gone-1-1.fc46.provides").is_none());
+        assert_eq!(
+            copies
+                .provides
+                .load("asterisk-24.0.0-3.fc46.provides")
+                .as_deref(),
+            Some("bundled(pjproject) = 2.15.1\n")
+        );
+
+        // A hub answering nonsense: nothing kept, and no request for
+        // a build the cache already has.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not xml-rpc"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let copies = copies.with_hub(&server.uri());
+        copies.prefetch_provides(&[nvrs[1].clone()]);
+        copies.prefetch_provides(&nvrs);
+        assert!(copies.provides.load("gone-1-1.fc46.provides").is_none());
+    }
+
+    #[test]
+    fn the_fix_named_is_the_nearest_one_on_either_side() {
+        let fixes = [
+            fixed("python", "3.12.9"),
+            fixed("python", "3.13.4"),
+            fixed("python", "3.12.9"),
+            fixed("python", "3.11.12"),
+        ];
+        assert_eq!(
+            against_fixes("3.13.5", "python", &fixes, &[]),
+            Some((true, "3.13.4".into()))
+        );
+        assert_eq!(
+            against_fixes("3.11.2", "python", &fixes, &[]),
+            Some((false, "3.11.12".into()))
+        );
+    }
+
+    #[test]
+    fn copies_ask_githubs_own_api_unless_told_otherwise() {
+        sandogasa_cli::install_crypto_provider();
+        let copies = Copies::new(reqwest::Client::new(), None, true, false);
+        assert_eq!(copies.github_api, GITHUB_API);
+        assert!(copies.github_token.is_none());
     }
 }

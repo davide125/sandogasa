@@ -263,6 +263,11 @@ pub async fn check_api_key(key: &str) -> KeyCheck {
     let client = NvdClient::new()
         .with_api_key(key)
         .expect("NVD's own base URL is https");
+    check_api_key_with(&client).await
+}
+
+/// [`check_api_key`]'s request, asked of `client`, which carries the key.
+async fn check_api_key_with(client: &NvdClient) -> KeyCheck {
     match client.cve_json("CVE-2021-44228").await {
         Ok(_) => KeyCheck::Accepted,
         Err(e) if nvd_refused_key(&e) => KeyCheck::Refused,
@@ -459,5 +464,106 @@ mod tests {
         backdate(dir.path(), cve, hour * 2);
         assert_eq!(run().get(cve, records).await, Some(&1));
         assert_eq!(asked().await, 3, "a record serves for the day");
+    }
+
+    #[test]
+    fn a_keyed_cache_paces_ten_times_faster() {
+        let keyed = NvdCache::<usize>::new("sandogasa-cve-test", "key".into(), false, true);
+        assert_eq!(keyed.interval, Duration::from_millis(600));
+        assert!(keyed.client.has_api_key());
+        let bare = NvdCache::<usize>::new("sandogasa-cve-test", String::new(), false, true);
+        assert_eq!(bare.interval, Duration::from_secs(6));
+        let paced = bare.with_interval(Duration::from_millis(5));
+        assert_eq!(paced.interval, Duration::from_millis(5));
+    }
+
+    #[tokio::test]
+    async fn a_key_is_judged_by_nvds_answer_to_it() {
+        use wiremock::matchers::{header, method, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        for (status, expected) in [
+            (200, KeyCheck::Accepted),
+            (404, KeyCheck::Refused),
+            (429, KeyCheck::Throttled(429)),
+            (403, KeyCheck::Throttled(403)),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(query_param("cveId", "CVE-2021-44228"))
+                .and(header("apiKey", "k"))
+                .respond_with(ResponseTemplate::new(status).set_body_string("{}"))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let client = NvdClient::with_base_url(&server.uri())
+                .with_api_key("k")
+                .unwrap();
+            assert_eq!(check_api_key_with(&client).await, expected, "{status}");
+        }
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let client = NvdClient::with_base_url(&server.uri());
+        match check_api_key_with(&client).await {
+            KeyCheck::Unreachable(e) => assert!(e.contains("500"), "{e}"),
+            other => panic!("a server error says nothing about the key: {other:?}"),
+        }
+    }
+
+    /// An answer that fails for another reason than a refusal, or does
+    /// not parse, gives nothing, is not kept on disk, and is not asked
+    /// again in place of a later CVE.
+    #[tokio::test]
+    async fn a_failed_or_garbled_answer_is_not_kept() {
+        use wiremock::matchers::{method, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(query_param("cveId", "CVE-2026-1"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(query_param("cveId", "CVE-2026-2"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(query_param("cveId", "CVE-2026-3"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "vulnerabilities": []
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let disk = || DiskCache::at(Some(dir.path().to_path_buf()), false, Some(NVD_TTL));
+        let mut nvd = NvdCache::with(
+            NvdClient::with_base_url(&server.uri()),
+            disk(),
+            Duration::ZERO,
+            true,
+        )
+        .with_interval(Duration::ZERO);
+        let records = |r: sandogasa_nvd::models::CveResponse| r.vulnerabilities.len();
+        assert_eq!(nvd.get("CVE-2026-1", records).await, None);
+        assert_eq!(nvd.get("CVE-2026-2", records).await, None);
+        assert_eq!(nvd.get("CVE-2026-3", records).await, Some(&0));
+        assert!(nvd.refused.is_empty());
+        assert_eq!(nvd.cached("CVE-2026-1"), None);
+        assert_eq!(nvd.cached("CVE-2026-3"), Some(&0));
+        assert!(!dir.path().join("CVE-2026-2.json").exists());
+        // A verbose run reading the kept answer says so, and asks nothing.
+        let mut again = NvdCache::with(
+            NvdClient::with_base_url(&server.uri()),
+            disk(),
+            Duration::ZERO,
+            true,
+        );
+        assert_eq!(again.get("CVE-2026-3", records).await, Some(&0));
     }
 }
