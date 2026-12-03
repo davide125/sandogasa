@@ -82,6 +82,8 @@ library crates:
 - **`sandogasa-meetbot`** — meetbot.fedoraproject.org meeting search client
 - **`sandogasa-cve`** — where a CVE is fixed: NVD and GitHub advisory data, an NVD cache paced to its rate limit, and the judgment of a build against a CVE's fixed versions and vulnerable ranges; and what a CVE is and how severe, with cve.org's record read beside NVD's
 - **`sandogasa-nvd`** — NVD (National Vulnerability Database) API client
+- **`sandogasa-pkgref`** — reads a package given as a name, a build, an RPM
+  file or a file's path, and finds its source package in a release
 - **`sandogasa-repology`** — Repology package version tracking API client
 - **`sandogasa-review`** — shared keep/explain/remove resolution for
   reviewer-curated findings

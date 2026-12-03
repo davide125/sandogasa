@@ -28,6 +28,7 @@ members = [
     "crates/sandogasa-mailman",
     "crates/sandogasa-meetbot",
     "crates/sandogasa-nvd",
+    "crates/sandogasa-pkgref",
     "crates/sandogasa-repology",
     "crates/sandogasa-review",
     "crates/sandogasa-rpmvercmp",
@@ -180,6 +181,7 @@ sandogasa-kojihub = { version = "0.29", path = "crates/sandogasa-kojihub" }
 sandogasa-mailman = { version = "0.29", path = "crates/sandogasa-mailman" }
 sandogasa-meetbot = { version = "0.29", path = "crates/sandogasa-meetbot" }
 sandogasa-nvd = { version = "0.29", path = "crates/sandogasa-nvd" }
+sandogasa-pkgref = { version = "0.29", path = "crates/sandogasa-pkgref" }
 sandogasa-repology = { version = "0.29", path = "crates/sandogasa-repology" }
 sandogasa-review = { version = "0.29", path = "crates/sandogasa-review" }
 sandogasa-rpmvercmp = { version = "0.29", path = "crates/sandogasa-rpmvercmp" }
