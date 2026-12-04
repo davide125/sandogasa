@@ -51,7 +51,8 @@ them, so a crate's cargo tests keep running too.")]
         )]
         deb: Vec<PathBuf>,
 
-        /// Print the commands without running anything (a tutorial).
+        /// Narrate each command, running only what changes nothing you own,
+        /// and show the debian/tests it would write.
         #[arg(long)]
         dry_run: bool,
 
@@ -82,7 +83,8 @@ Writes nothing. Exits non-zero when something would block a sponsor.")]
         #[arg(long, num_args = 1.., value_delimiter = ',', value_name = "DEB")]
         deb: Vec<PathBuf>,
 
-        /// Print the commands without running anything (a tutorial).
+        /// Narrate each command; check changes nothing, so it still runs
+        /// them.
         #[arg(long)]
         dry_run: bool,
 

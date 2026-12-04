@@ -17,6 +17,20 @@ process, so the test process never holds it open; `sandogasa-config`'s
 run `scripts/check-stand-ins.sh`, which fails on any other executable
 mode written as a literal (Fixes #316).
 
+### dbranch autopkgtest and check go through every step in a dry run
+
+`dbranch autopkgtest --deb hello_1.0-1_amd64.deb --dry-run` always
+failed with "no programs in /usr/bin or /usr/sbin to test", whatever
+the package installed, and `dbranch check --dry-run` took every patch
+as applying and every program's smoke test as passed. A dry run ran
+none of the commands that read the package, so it found nothing to
+test. Both now run the steps that change nothing the user owns, still
+narrating each one: `dpkg-deb -c`, `-f` and `-x` into a temporary
+directory, `dpkg-query`, `md5sum -c`, the git queries,
+`patch --dry-run`, and asking the unpacked programs for their help. A
+dry run of `autopkgtest` stops short only of writing `debian/tests`,
+and shows what it would write (Fixes #363).
+
 ### `fedora-review-digest` suggests, rather than requires, the gcc and cmake a Rust crate's dependencies bring
 
 A digest of review 2350145 (`rust-aws-lc-sys`) held approval on

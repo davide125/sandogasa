@@ -270,7 +270,7 @@ fn probe(root: &Path, program: &str, ui: &crate::ui::Ui) -> Option<String> {
                 .iter()
                 .map(|s| s.to_string())
                 .collect();
-            matches!(ui.run_capture(&argv, root), Ok((0, _)))
+            matches!(crate::check::run_harmless(ui, &argv, root), Ok((0, _)))
         })
         .map(|verb| verb.to_string())
 }

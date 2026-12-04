@@ -1269,9 +1269,8 @@ pub fn run(opts: &CheckOptions, ui: &crate::ui::Ui) -> Result<Vec<Finding>, Stri
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let (code, fields) = ui
-            .run_capture(&argv, &opts.repo)
-            .map_err(|e| format!("dpkg-deb -f {shown}: {e}"))?;
+        let (code, fields) =
+            run_harmless(ui, &argv, &opts.repo).map_err(|e| format!("dpkg-deb -f {shown}: {e}"))?;
         if code != 0 {
             return Err(format!("dpkg-deb -f {shown} failed: {fields}"));
         }
@@ -1432,13 +1431,39 @@ pub fn run(opts: &CheckOptions, ui: &crate::ui::Ui) -> Result<Vec<Finding>, Stri
     Ok(findings)
 }
 
+/// Run a command that changes nothing the user owns, narrating it as
+/// a run would, even under `--dry-run`, and return its exit code with
+/// stdout and stderr combined.
+///
+/// Reading a package's contents and control fields, dpkg's record of
+/// what is installed, git's state, or whether a patch applies, and
+/// unpacking a package into a temporary directory and asking the
+/// programs there for their help, change nothing the user owns. A dry
+/// run that skipped them would see a package installing nothing, and
+/// stop before showing the steps it is meant to show (#363), or
+/// report a smoke test as passed that never ran.
+pub(crate) fn run_harmless(
+    ui: &crate::ui::Ui,
+    argv: &[String],
+    cwd: &std::path::Path,
+) -> std::io::Result<(i32, String)> {
+    ui.show_command(argv);
+    // Only a real run steps through: a dry run never waits, even
+    // with `explain` on from the config file.
+    if !ui.dry_run {
+        ui.pause_if_explain();
+    }
+    let (code, out, err) = ui.run_query(argv, cwd)?;
+    Ok((code, out + &err))
+}
+
 /// The branch checked out, or an empty string when git cannot say.
 fn git_branch(repo: &std::path::Path, ui: &crate::ui::Ui) -> String {
     let argv: Vec<String> = ["git", "branch", "--show-current"]
         .iter()
         .map(|s| s.to_string())
         .collect();
-    match ui.run_capture(&argv, repo) {
+    match run_harmless(ui, &argv, repo) {
         Ok((0, out)) => out.trim().to_string(),
         _ => String::new(),
     }
@@ -1461,7 +1486,7 @@ fn git_branches(repo: &std::path::Path, ui: &crate::ui::Ui) -> BTreeSet<String> 
     .map(|s| s.to_string())
     .collect();
     let mut names = BTreeSet::new();
-    let Ok((0, out)) = ui.run_capture(&argv, repo) else {
+    let Ok((0, out)) = run_harmless(ui, &argv, repo) else {
         return names;
     };
     for line in out.lines() {
@@ -1484,7 +1509,7 @@ fn git_changed(repo: &std::path::Path, ui: &crate::ui::Ui) -> Vec<String> {
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let Ok((0, out)) = ui.run_capture(&argv, repo) else {
+    let Ok((0, out)) = run_harmless(ui, &argv, repo) else {
         return Vec::new();
     };
     out.lines()
@@ -1648,7 +1673,7 @@ fn patch_states(
             }
             argv.push("-i".to_string());
             argv.push(format!("debian/patches/{patch}"));
-            ui.run_capture(&argv, repo)
+            run_harmless(ui, &argv, repo)
         };
         let state = match try_patch(false) {
             Ok((0, out)) if out.trim().is_empty() => PatchState::Applies,
@@ -1749,9 +1774,8 @@ pub(crate) fn deb_contents(
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let (code, out) = ui
-        .run_capture(&argv, cwd)
-        .map_err(|e| format!("dpkg-deb -c {}: {e}", deb.display()))?;
+    let (code, out) =
+        run_harmless(ui, &argv, cwd).map_err(|e| format!("dpkg-deb -c {}: {e}", deb.display()))?;
     if code != 0 {
         return Err(format!("dpkg-deb -c {} failed: {out}", deb.display()));
     }
@@ -1777,7 +1801,7 @@ fn deb_field(deb: &std::path::Path, field: &str, ui: &crate::ui::Ui) -> Option<S
         .iter()
         .map(|s| s.to_string())
         .collect();
-    match ui.run_capture(&argv, std::path::Path::new(".")) {
+    match run_harmless(ui, &argv, std::path::Path::new(".")) {
         Ok((0, out)) => Some(out),
         _ => None,
     }
@@ -1796,7 +1820,7 @@ fn not_installed(names: &[String], ui: &crate::ui::Ui) -> Vec<String> {
             .map(|s| s.to_string())
             .collect();
         let installed = matches!(
-            ui.run_capture(&argv, std::path::Path::new(".")),
+            run_harmless(ui, &argv, std::path::Path::new(".")),
             Ok((0, status)) if dpkg_reports_installed(&status)
         );
         if !installed && !missing.contains(name) {
@@ -1868,7 +1892,7 @@ fn checksums_match(package: &str, root: &std::path::Path, ui: &crate::ui::Ui) ->
         .iter()
         .map(|s| s.to_string())
         .collect();
-    match ui.run_capture(&argv, root) {
+    match run_harmless(ui, &argv, root) {
         Ok((0, _)) => Some(true),
         Ok(_) => Some(false),
         Err(_) => None,
@@ -1889,7 +1913,7 @@ pub(crate) fn installed_states(
                 .iter()
                 .map(|s| s.to_string())
                 .collect();
-            let installed = match ui.run_capture(&argv, std::path::Path::new(".")) {
+            let installed = match run_harmless(ui, &argv, std::path::Path::new(".")) {
                 Ok((0, out)) => out
                     .split_once('|')
                     .filter(|(status, _)| dpkg_reports_installed(status))
@@ -1940,8 +1964,7 @@ pub(crate) fn extract_all(
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let (code, out) = ui
-            .run_capture(&argv, root.path())
+        let (code, out) = run_harmless(ui, &argv, root.path())
             .map_err(|e| format!("dpkg-deb -x {}: {e}", deb.display()))?;
         if code != 0 {
             return Err(format!("dpkg-deb -x {} failed: {out}", deb.display()));
@@ -1988,7 +2011,7 @@ fn smoke_test(
                 .iter()
                 .map(|s| s.to_string())
                 .collect();
-            let attempt = match ui.run_capture(&argv, root.path()) {
+            let attempt = match run_harmless(ui, &argv, root.path()) {
                 Ok((code, output)) => attempt_verdict(code, output.trim(), conclusive, missing),
                 Err(e) => Attempt::Refused(Smoke::NotRun(e.to_string())),
             };

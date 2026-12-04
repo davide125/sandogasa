@@ -119,6 +119,22 @@ fn a_patch_that_no_longer_applies_is_a_blocker_with_its_sources() {
 }
 
 #[test]
+fn a_dry_run_still_finds_a_patch_that_no_longer_applies() {
+    // `patch --dry-run` changes nothing, so a dry run asks it too,
+    // rather than taking every patch as applying.
+    let repo = repo();
+    let p = &repo.path().join("damo");
+    let bin = stubs(1);
+    let (ok, out, err) = check(p, bin.path(), &["--dry-run"]);
+    assert!(!ok, "a blocker fails the run: {out}{err}");
+    assert!(out.contains("$ patch -p1 --dry-run"), "{out}");
+    assert!(
+        out.contains("blocker: debian/patches/fix.patch no longer applies"),
+        "{out}"
+    );
+}
+
+#[test]
 fn the_json_report_carries_each_findings_sources() {
     let repo = repo();
     let p = &repo.path().join("damo");

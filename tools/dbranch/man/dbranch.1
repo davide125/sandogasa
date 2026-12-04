@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH dbranch 1 2026-12-01 "sandogasa 0.29.1" "Sandogasa Manual"
+.TH dbranch 1 2026-12-04 "sandogasa 0.29.1" "Sandogasa Manual"
 .SH NAME
 dbranch \- Propagate a Debian package across its Ubuntu PPA and Debian branches
 .SH SYNOPSIS
@@ -36,7 +36,7 @@ them, so a crate\*(Aqs cargo tests keep running too.
 Built package(s) whose programs to probe (repeatable/CSV)
 .TP
 \fB\-\-dry\-run\fR
-Print the commands without running anything (a tutorial)
+Narrate each command, running only what changes nothing you own, and show the debian/tests it would write
 .TP
 \fB\-\-explain\fR
 Run, but narrate each step + command first (follow along)
@@ -65,7 +65,7 @@ Writes nothing. Exits non\-zero when something would block a sponsor.
 Built package(s) to check against (repeatable or CSV)
 .TP
 \fB\-\-dry\-run\fR
-Print the commands without running anything (a tutorial)
+Narrate each command; check changes nothing, so it still runs them
 .TP
 \fB\-\-explain\fR
 Run, but narrate each step + command first (follow along)

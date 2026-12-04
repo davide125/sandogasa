@@ -830,7 +830,11 @@ a PPA branch (a `~<codename>+<N>` suffix is stripped first).
 `--explain` and `--dry-run` are separate and composable:
 
 - `--dry-run` prints every command **without running anything** — a
-  tutorial.
+  tutorial. `check` and `autopkgtest` are reports, so a dry run still
+  runs the steps that change nothing you own (reading the packages and
+  git's state, `patch --dry-run`, unpacking into a temporary directory
+  and running the programs there), and skips only writing
+  `debian/tests`.
 - `--explain` **runs** the workflow but narrates each command and
   pauses for Enter before running it (Ctrl-C aborts), so you can step
   through, learn it, or sanity-check a real run. After a step `dbranch`

@@ -113,3 +113,17 @@ fn a_directory_with_no_debian_dir_is_refused() {
     assert!(!ok);
     assert!(err.contains("has no debian/ directory"), "{err}");
 }
+
+#[test]
+fn a_dry_run_reads_and_probes_the_package_but_writes_nothing() {
+    // `help` is not the first verb tried, so the answer shows the
+    // probe really ran rather than a dry run's assumed success.
+    let bin = stubs("help");
+    let repo = package();
+    let (ok, out, err) = autopkgtest(repo.path(), bin.path(), &["--dry-run"]);
+    assert!(ok, "{out}\n{err}");
+    assert!(out.contains("$ dpkg-deb -c hello_1.0-1_amd64.deb"), "{out}");
+    assert!(out.contains("/usr/bin/hello answers to help"), "{out}");
+    assert!(out.contains("would write"), "{out}");
+    assert!(!repo.path().join("debian/tests").exists());
+}
