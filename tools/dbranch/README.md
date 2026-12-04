@@ -499,10 +499,12 @@ Like `rpmbuild`'s build stages, `--stage` selects what to run
   `salsa-ci.yml` tweak sets `RELEASE: "<codename>-backports"` — an
   officially supported salsa-ci release whose image also enables the
   backports apt repo — with **no** relaxations (without the pin
-  salsa-ci builds against sid). The `build` stage
-  scratch-builds in the **base release's** chroot (`pbuilder-dist
-  trixie`, not `trixie-backports` — the suffix is a changelog
-  distribution, not a pbuilder dist). Like a proposed-update, it
+  salsa-ci builds against sid). The `build` stage builds in a
+  chroot of the **base release with the backports suite enabled**,
+  `env PBUILDFOLDER=~/pbuilder/backports pbuilder-dist trixie <op>
+  --backports`, whose base tarball and results are under
+  `~/pbuilder/backports/`, apart from the plain release's. Like a
+  proposed-update, it
   uploads to `dput`'s default target — or with `--debusine <name>` to
   a Debusine personal repository, publishing to the **base** release's
   suite (`publish-to-trixie-<srcpkg>`, the official backports pattern) —
@@ -639,7 +641,8 @@ Like `rpmbuild`'s build stages, `--stage` selects what to run
   all of these, a non-interactive run takes the default (so a missing
   source package fails), and `--dry-run` skips the check.
 - **`lint`** — `lintian -I` on the source package (`../<pkg>_<ver>.dsc`)
-  and on the built **`.deb`s** in `~/pbuilder/<codename>_result/` (`-I`
+  and on the built **`.deb`s** in `~/pbuilder/<codename>_result/`
+  (`~/pbuilder/backports/<base>_result/` for a backport; `-I`
   surfaces info-level tags too). The `.dsc` rather than the `.changes`
   so both can be linted in one invocation. lintian is quiet when clean,
   so its output is echoed with a tag-count summary. It uses lintian's
@@ -880,7 +883,9 @@ pbuilder chroot automatically the first time (when
 <codename> create` before building. When the chroot already exists but
 is older than a day it is refreshed (`pbuilder-dist <codename> update`)
 so the build isn't against stale packages; `--refresh-chroot` forces a
-refresh regardless of age and `--no-refresh-chroot` skips it.
+refresh regardless of age and `--no-refresh-chroot` skips it. A
+backport's chroot is `~/pbuilder/backports/<base>-base.tgz`, created and
+refreshed the same way with `PBUILDFOLDER` and `--backports` (above).
 
 Commands are color-coded on a terminal; color is dropped automatically
 when output is piped or `NO_COLOR` is set.

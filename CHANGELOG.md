@@ -32,7 +32,17 @@ proposed-updates for a stable update, since dak checks each against
 that suite's overrides, and `unstable,experimental` for `update` as
 before. `rebuild` gains `--with-binaries`, as `update` has, and
 refuses it for an Ubuntu PPA target, since Launchpad accepts source
-uploads only (Fixes #321).
+uploads only.
+
+Since those binaries are uploaded, a backport now builds where the
+backports buildds would: in a chroot of its base release with
+`<codename>-backports` enabled, so a build dependency only backports
+carries is found, rather than the plain release's chroot. pbuilder-dist
+names chroots after releases only, so it is
+`env PBUILDFOLDER=~/pbuilder/backports pbuilder-dist trixie <op>
+--backports`, with its base tarball and results under
+`~/pbuilder/backports/`; the first backport build creates it
+(Resolves #321).
 
 ### dbranch autopkgtest and check find a relative --deb when given -C
 

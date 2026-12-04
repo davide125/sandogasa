@@ -66,14 +66,75 @@ pub fn ppa_owner_name(target: &str) -> Option<(&str, &str)> {
     target.strip_prefix("ppa:")?.split_once('/')
 }
 
-/// pbuilder-dist's result directory for a codename
-/// (`~/pbuilder/<codename>_result`); `None` if `$HOME` is unset.
-pub fn pbuilder_result_dir(codename: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME").map(|home| {
-        std::path::Path::new(&home)
-            .join("pbuilder")
-            .join(format!("{codename}_result"))
-    })
+/// The folder a backports chroot lives in, as `PBUILDFOLDER` names it
+/// to `pbuilder-dist` (which expands the `~` itself).
+pub const BACKPORTS_PBUILDFOLDER: &str = "~/pbuilder/backports";
+
+/// The base release of a `<base>-backports` codename or build suite
+/// (`trixie-backports` → `trixie`), which builds in a chroot of its own
+/// with the backports suite enabled; `None` for any other suite.
+///
+/// `pbuilder-dist` only knows release names, so a backport builds in
+/// the `<base>` chroot with `--backports`, which adds
+/// `<base>-backports` to its sources. It does so when the chroot is
+/// created or updated (`update` always passes `--override-config`); a
+/// build installs no new sources and runs no `apt-get update` (pbuilder
+/// 0.231.3, `pbuilder-modules`), so the base tarball itself has to
+/// carry the line. It keeps that base tarball apart from the plain
+/// release's by giving it another `PBUILDFOLDER`. Only Debian releases
+/// get the backports line from `--backports`: a Debian backport is the
+/// one target whose codename ends in `-backports`.
+pub fn backports_chroot_base(suite: &str) -> Option<&str> {
+    suite.strip_suffix("-backports").filter(|b| !b.is_empty())
+}
+
+/// The directory pbuilder-dist keeps a suite's chroot and results in:
+/// `~/pbuilder`, or `~/pbuilder/backports` for a backports suite;
+/// `None` if `$HOME` is unset.
+fn pbuilder_folder(suite: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(|home| pbuilder_folder_in(std::path::Path::new(&home), suite))
+}
+
+/// [`pbuilder_folder`] under a given home directory.
+fn pbuilder_folder_in(home: &std::path::Path, suite: &str) -> std::path::PathBuf {
+    let dir = home.join("pbuilder");
+    match backports_chroot_base(suite) {
+        Some(_) => dir.join("backports"),
+        None => dir,
+    }
+}
+
+/// pbuilder-dist's result directory for a build suite
+/// (`~/pbuilder/<codename>_result`, or
+/// `~/pbuilder/backports/<base>_result` for `<base>-backports`); `None`
+/// if `$HOME` is unset.
+pub fn pbuilder_result_dir(suite: &str) -> Option<std::path::PathBuf> {
+    let name = backports_chroot_base(suite).unwrap_or(suite);
+    pbuilder_folder(suite).map(|dir| dir.join(format!("{name}_result")))
+}
+
+/// `pbuilder-dist <suite> <rest…>`, or for `<base>-backports`
+/// `env PBUILDFOLDER=~/pbuilder/backports pbuilder-dist <base> <rest…>
+/// --backports` ([`backports_chroot_base`]).
+fn pbuilder_dist_argv(suite: &str, rest: &[&str]) -> Vec<String> {
+    match backports_chroot_base(suite) {
+        Some(base) => {
+            let mut v = vec![
+                "env".to_string(),
+                format!("PBUILDFOLDER={BACKPORTS_PBUILDFOLDER}"),
+                "pbuilder-dist".to_string(),
+                base.to_string(),
+            ];
+            v.extend(argv(rest));
+            v.push("--backports".to_string());
+            v
+        }
+        None => {
+            let mut v = argv(&["pbuilder-dist", suite]);
+            v.extend(argv(rest));
+            v
+        }
+    }
 }
 
 fn argv(parts: &[&str]) -> Vec<String> {
@@ -344,11 +405,10 @@ pub fn gbp_export_orig_argv() -> Vec<String> {
 /// which an upload of those binaries needs when the source package is
 /// new to the archive.
 pub fn pbuilder_argv(codename: &str, dsc_relpath: &str, include_orig: bool) -> Vec<String> {
-    let mut v = argv(&["pbuilder-dist", codename, dsc_relpath]);
-    if include_orig {
-        v.extend(argv(&["--debbuildopts", "-sa"]));
+    match include_orig {
+        true => pbuilder_dist_argv(codename, &[dsc_relpath, "--debbuildopts", "-sa"]),
+        false => pbuilder_dist_argv(codename, &[dsc_relpath]),
     }
-    v
 }
 
 /// `debsign <changes>` — sign a `.changes` pbuilder left unsigned, so
@@ -360,23 +420,22 @@ pub fn debsign_argv(changes: &str) -> Vec<String> {
 /// `pbuilder-dist <codename> create` — build the codename's base
 /// chroot the first time (no `~/pbuilder/<codename>-base.tgz` yet).
 pub fn pbuilder_create_argv(codename: &str) -> Vec<String> {
-    argv(&["pbuilder-dist", codename, "create"])
+    pbuilder_dist_argv(codename, &["create"])
 }
 
 /// `pbuilder-dist <codename> update` — refresh an existing base chroot
 /// so the build isn't against stale packages.
 pub fn pbuilder_update_argv(codename: &str) -> Vec<String> {
-    argv(&["pbuilder-dist", codename, "update"])
+    pbuilder_dist_argv(codename, &["update"])
 }
 
-/// Path to a codename's pbuilder base tarball
-/// (`~/pbuilder/<codename>-base.tgz`); `None` if `$HOME` is unset.
+/// Path to a build suite's pbuilder base tarball
+/// (`~/pbuilder/<codename>-base.tgz`, or
+/// `~/pbuilder/backports/<base>-base.tgz` for `<base>-backports`);
+/// `None` if `$HOME` is unset.
 pub fn pbuilder_base_tgz(codename: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME").map(|home| {
-        std::path::Path::new(&home)
-            .join("pbuilder")
-            .join(format!("{codename}-base.tgz"))
-    })
+    let name = backports_chroot_base(codename).unwrap_or(codename);
+    pbuilder_folder(codename).map(|dir| dir.join(format!("{name}-base.tgz")))
 }
 
 /// `lintian -I <target>...` — lint built artifacts. `-I` surfaces the
@@ -1548,6 +1607,53 @@ mod tests {
         // Not the expected JSON (e.g. a 404 page / curl failure) → None.
         assert_eq!(published_source_count("<html>404</html>"), None);
         assert_eq!(published_source_count(""), None);
+    }
+
+    #[test]
+    fn a_backports_suite_builds_in_its_own_chroot_with_backports_enabled() {
+        assert_eq!(backports_chroot_base("trixie-backports"), Some("trixie"));
+        assert_eq!(backports_chroot_base("trixie"), None);
+        assert_eq!(backports_chroot_base("-backports"), None);
+        let env = [
+            "env",
+            "PBUILDFOLDER=~/pbuilder/backports",
+            "pbuilder-dist",
+            "trixie",
+        ];
+        let with = |rest: &[&str]| -> Vec<String> {
+            env.iter()
+                .chain(rest)
+                .chain(&["--backports"])
+                .map(|s| s.to_string())
+                .collect()
+        };
+        assert_eq!(pbuilder_create_argv("trixie-backports"), with(&["create"]));
+        assert_eq!(pbuilder_update_argv("trixie-backports"), with(&["update"]));
+        assert_eq!(
+            pbuilder_argv("trixie-backports", "../f_1.dsc", true),
+            with(&["../f_1.dsc", "--debbuildopts", "-sa"])
+        );
+    }
+
+    #[test]
+    fn a_backports_suite_keeps_its_chroot_and_results_apart() {
+        let home = std::path::Path::new("/h");
+        assert_eq!(
+            pbuilder_folder_in(home, "trixie-backports"),
+            home.join("pbuilder/backports")
+        );
+        assert_eq!(pbuilder_folder_in(home, "trixie"), home.join("pbuilder"));
+        // The file names inside drop the suffix, as pbuilder-dist names
+        // them after the release.
+        if let Some(dir) = pbuilder_result_dir("trixie-backports") {
+            assert!(dir.ends_with("pbuilder/backports/trixie_result"), "{dir:?}");
+        }
+        if let Some(tgz) = pbuilder_base_tgz("trixie-backports") {
+            assert!(
+                tgz.ends_with("pbuilder/backports/trixie-base.tgz"),
+                "{tgz:?}"
+            );
+        }
     }
 
     #[test]

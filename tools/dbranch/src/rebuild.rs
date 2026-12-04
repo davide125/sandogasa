@@ -1171,11 +1171,11 @@ fn rebuild_one(
         checkout_existing(ui, repo, target, remote, location)?;
     }
 
-    // Ubuntu PPA and proposed-update builds run in the codename's own
-    // chroot; a backport scratch-builds in the base release's chroot
-    // (`trixie`, not `trixie-backports` — the suffix is a changelog
-    // distribution, not a pbuilder dist).
-    let build_suite = build_suite_for(target_type, &codename);
+    // Each target builds in its codename's chroot. pbuilder-dist knows
+    // no `trixie-backports`, so the plan's helpers build a backport in
+    // a `trixie` chroot of its own with the backports suite enabled
+    // (`plan::backports_chroot_base`), whose binaries can be uploaded.
+    let build_suite = codename.clone();
     let upload = upload_dest_for(
         target_type,
         &codename,
@@ -1194,7 +1194,7 @@ fn rebuild_one(
                 .clone()
                 .map(Ok)
                 .unwrap_or_else(|| top_package_version(repo).map(|(_, v)| v))?;
-            let suites = match (target_type, backports_base(&codename)) {
+            let suites = match (target_type, plan::backports_chroot_base(&codename)) {
                 (TargetType::Backports { .. }, Some(base)) => {
                     crate::newqueue::backports_suites(base)
                 }
@@ -1270,20 +1270,21 @@ fn orig_required(target: Option<TargetType>, to_archive: bool) -> bool {
     }
 }
 
-/// The `pbuilder-dist` distribution for a target: the codename itself,
-/// except a backport drops the `-backports` suffix and builds against
-/// the base release.
-fn build_suite_for(target_type: TargetType, codename: &str) -> String {
+/// The Debusine suite for a target: its base release, which a backport
+/// shares with the release (`trixie` for `trixie-backports`).
+fn debusine_suite_for(target_type: TargetType, codename: &str) -> String {
     match target_type {
-        TargetType::Backports { .. } => backports_base(codename).unwrap_or(codename).to_string(),
+        TargetType::Backports { .. } => plan::backports_chroot_base(codename)
+            .unwrap_or(codename)
+            .to_string(),
         _ => codename.to_string(),
     }
 }
 
 /// The upload destination for a rebuild target: a Debusine personal
 /// repository when `--debusine` is given, else the dput target (or
-/// dput's default). The Debusine suite is the target's *base* release —
-/// the same value as the pbuilder build suite: a proposed-update
+/// dput's default). The Debusine suite is the target's *base* release
+/// ([`debusine_suite_for`]): a proposed-update
 /// publishes to its codename, a trixie backport to `trixie` (the wiki's
 /// `~bpo13+1` example). PPA targets can't combine with `--debusine`;
 /// `run`'s preconditions reject that before any work.
@@ -1297,7 +1298,7 @@ fn upload_dest_for(
     match debusine {
         Some(name) => UploadDest::Debusine {
             name: name.to_string(),
-            suite: build_suite_for(target_type, codename),
+            suite: debusine_suite_for(target_type, codename),
             project: debusine_project.map(String::from),
         },
         None => UploadDest::Dput(upload_target.map(String::from)),
@@ -3743,9 +3744,15 @@ fn build_stage(
     // refresh it (per the policy) so the build isn't against stale
     // packages. A missing/locatable check first ($HOME may be unset).
     let base = plan::pbuilder_base_tgz(codename);
+    // The name narration uses, matching the command: pbuilder-dist has
+    // no `trixie-backports` chroot, only `trixie` with it enabled.
+    let chroot = match plan::backports_chroot_base(codename) {
+        Some(release) => format!("{release} (with {codename} enabled)"),
+        None => codename.to_string(),
+    };
     if base.as_ref().is_none_or(|p| !p.exists()) {
         ui.step(&format!(
-            "Create the {codename} pbuilder chroot (no base tarball yet)"
+            "Create the {chroot} pbuilder chroot (no base tarball yet)"
         ));
         ui.run_required(&plan::pbuilder_create_argv(codename), repo)?;
     } else {
@@ -3758,7 +3765,7 @@ fn build_stage(
             ChrootRefresh::Auto => stale,
         };
         if refresh {
-            ui.step(&format!("Refresh the {codename} pbuilder chroot"));
+            ui.step(&format!("Refresh the {chroot} pbuilder chroot"));
             ui.run_required(&plan::pbuilder_update_argv(codename), repo)?;
         }
     }
@@ -3766,10 +3773,10 @@ fn build_stage(
     let dsc = format!("../{}", plan::dsc_filename(package, version));
     match include_orig {
         true => ui.step(&format!(
-            "Build in the {codename} chroot, with the orig tarball in its \
+            "Build in the {chroot} chroot, with the orig tarball in its \
              .changes (-sa) for the binary-including upload"
         )),
-        false => ui.step(&format!("Scratch-build in the {codename} chroot")),
+        false => ui.step(&format!("Scratch-build in the {chroot} chroot")),
     }
     ui.run_required(&plan::pbuilder_argv(codename, &dsc, include_orig), repo)?;
     Ok(())
@@ -3957,14 +3964,6 @@ impl TargetType {
     }
 }
 
-/// The base release of a backports codename (`trixie-backports` →
-/// `trixie`); `None` when the codename has no `-backports` suffix.
-fn backports_base(codename: &str) -> Option<&str> {
-    codename
-        .strip_suffix("-backports")
-        .filter(|b| !b.is_empty())
-}
-
 /// Classify a target branch. A `debian/<codename>-backports` branch is a
 /// backport; a `debian/<codename>` branch whose codename is a numbered
 /// Debian release (via `debian-distro-info`) is a proposed-update;
@@ -3976,7 +3975,7 @@ fn classify_target_type(
     codename: &str,
 ) -> Result<TargetType, Box<dyn std::error::Error>> {
     if target.starts_with("debian/")
-        && let Some(base) = backports_base(codename)
+        && let Some(base) = plan::backports_chroot_base(codename)
     {
         return match distroinfo::debian_major(base)? {
             Some(major) => Ok(TargetType::Backports { major }),
@@ -4659,27 +4658,18 @@ mod tests {
     }
 
     #[test]
-    fn build_suite_drops_backports_suffix() {
-        // A backport scratch-builds against the base release chroot.
+    fn debusine_suite_drops_the_backports_suffix() {
+        // A backport publishes to Debusine under its base release; the
+        // others under their codename.
         assert_eq!(
-            build_suite_for(TargetType::Backports { major: 13 }, "trixie-backports"),
+            debusine_suite_for(TargetType::Backports { major: 13 }, "trixie-backports"),
             "trixie"
         );
-        // PPA and proposed-update build in the codename's own chroot.
-        assert_eq!(build_suite_for(TargetType::Ppa, "resolute"), "resolute");
+        assert_eq!(debusine_suite_for(TargetType::Ppa, "resolute"), "resolute");
         assert_eq!(
-            build_suite_for(TargetType::Proposed { major: 13 }, "trixie"),
+            debusine_suite_for(TargetType::Proposed { major: 13 }, "trixie"),
             "trixie"
         );
-    }
-
-    #[test]
-    fn backports_base_strips_suffix() {
-        assert_eq!(backports_base("trixie-backports"), Some("trixie"));
-        assert_eq!(backports_base("bookworm-backports"), Some("bookworm"));
-        assert_eq!(backports_base("trixie"), None);
-        assert_eq!(backports_base("-backports"), None);
-        assert_eq!(backports_base("noble"), None);
     }
 
     #[test]

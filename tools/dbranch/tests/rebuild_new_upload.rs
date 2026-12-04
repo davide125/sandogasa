@@ -146,10 +146,11 @@ fn with_binaries_a_backport_uploads_the_build_stages_changes() {
     let dir = fixture(branch, "0.3.2-1~bpo13+1", "trixie-backports");
     let (ok, out) = upload(&dir, branch, &["--with-binaries"]);
     assert!(ok, "{out}");
-    // A backport builds in its base release's chroot.
+    // A backport builds in a chroot of its own, with the backports
+    // suite enabled.
     let changes = dir
         .path()
-        .join("pbuilder/trixie_result/fnlfmt_0.3.2-1~bpo13+1_amd64.changes");
+        .join("pbuilder/backports/trixie_result/fnlfmt_0.3.2-1~bpo13+1_amd64.changes");
     let changes = changes.display();
     assert!(out.contains(&format!("$ debsign {changes}")), "{out}");
     assert!(
@@ -174,6 +175,31 @@ fn a_backports_message_names_the_suite_rather_than_the_archive() {
     assert!(ok, "{out}");
     assert!(
         out.contains("Check whether fnlfmt brings anything new to trixie-backports"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_backport_builds_in_the_release_chroot_with_backports_enabled() {
+    let branch = "debian/trixie-backports";
+    let dir = fixture(branch, "0.3.2-1~bpo13+1", "trixie-backports");
+    let (ok, out) = upload(&dir, branch, &["--stage", "build"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("Create the trixie (with trixie-backports enabled) pbuilder chroot"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "$ env PBUILDFOLDER=~/pbuilder/backports pbuilder-dist trixie create --backports"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "$ env PBUILDFOLDER=~/pbuilder/backports pbuilder-dist trixie \
+             ../fnlfmt_0.3.2-1~bpo13+1.dsc --backports"
+        ),
         "{out}"
     );
 }

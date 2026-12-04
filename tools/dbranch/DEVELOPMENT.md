@@ -448,7 +448,9 @@ is safe whether or not the check could tell:
   names the `.changes` after the architecture `dbranch` was built for
   rather than asking dpkg.
 - **The binaries should be built against the target suite**: a
-  `rebuild` builds in its target release's chroot, and `update`'s
+  `rebuild` builds in its target release's chroot (for a backport, the
+  base release with the backports suite enabled; see "A backport
+  builds with its backports suite enabled"), and `update`'s
   `--build-suite` defaults to testing, which suits a scratch build, so a
   binary-including upload built elsewhere gets a warning naming
   `--build-suite unstable`. It matters most for experimental, whose
@@ -470,6 +472,49 @@ is safe whether or not the check could tell:
   suite or proposed-updates stay as built, and the first upload to
   unstable after experimental is source-only, since the names are no
   longer new.
+
+### A backport builds with its backports suite enabled
+
+A backport's build stage used to run in the plain base release's
+chroot (`pbuilder-dist trixie`), which was enough for a scratch build.
+Once a backport new to its suite uploads its binaries (#321), they have
+to come from where the backports buildds would build them: the release
+with `<codename>-backports` enabled, so a build dependency only
+backports carries is found.
+
+- **`pbuilder-dist` takes release names only**: `trixie-backports`
+  isn't one, but `--backports` adds `<codename>-backports` to the
+  chroot's sources (ubuntu-dev-tools' `pbuilder-dist`, through
+  `--othermirror`).
+- **The line has to be in the base tarball.** pbuilder writes extra
+  sources into the chroot at `create`, and at `update` with
+  `--override-config` (which `pbuilder-dist update` always passes); a
+  native `build` writes none and runs no `apt-get update` (pbuilder
+  0.231.3, `pbuilder-modules`, `extractbuildplace`). So the build suite
+  stays `<base>-backports`, and `plan`'s helpers turn it into
+  `pbuilder-dist <base> <op> --backports` for create, update and build
+  alike (`plan::backports_chroot_base`).
+- **Its own `PBUILDFOLDER`**: the base tarball's name comes from the
+  release, so `env PBUILDFOLDER=~/pbuilder/backports` keeps it, and the
+  results, apart from the plain release's, which a proposed-update
+  builds in. `pbuilder-dist` expands the `~` itself, so the narrated
+  command works as typed in fish as in bash. The result directory, the
+  base tarball's age and the `.deb`s lint and the upload read all go
+  through `plan::pbuilder_result_dir` and `pbuilder_base_tgz`, which
+  know the folder.
+- **A versioned build dependency from backports resolves through
+  aptitude**: backports is NotAutomatic, so apt's own resolver would
+  keep the release's version, but pbuilder's default resolver,
+  `pbuilder-satisfydepends`, is the aptitude one (a link to
+  `pbuilder-satisfydepends-aptitude` in pbuilder 0.231.3), whose
+  problem resolver also tries versions other than the candidate. A
+  `~/.pbuilderrc` that sets `PBUILDERSATISFYDEPENDSCMD` to the apt
+  resolver loses this.
+- **Only Debian backports reach it**: a Debian backport is the only
+  target whose codename ends in `-backports`, and `pbuilder-dist` adds
+  the backports line only for Debian releases.
+- **Debusine still gets the base release** (`debusine_suite_for`):
+  backports publish under the release's suite there.
 
 ### Non-maintainer uploads
 
