@@ -728,4 +728,36 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
+
+    #[test]
+    fn tool_citations_name_the_manual_its_part_and_its_page() {
+        // The constants are built at compile time; built at run time
+        // the constructors give the same thing.
+        let devref =
+            serde_json::to_value(devref_tool("tools, cme", "https://d.example/#cme")).unwrap();
+        assert_eq!(devref["url"], "https://d.example/#cme");
+        let text = devref["cite"].as_str().unwrap();
+        assert!(
+            text.contains("Developer's Reference") && text.contains("tools, cme"),
+            "{text}"
+        );
+        assert!(devref.get("diverges").is_none());
+        let wiki = serde_json::to_value(wiki_tool("decopy", "https://w.example/#decopy")).unwrap();
+        assert!(
+            wiki["cite"]
+                .as_str()
+                .unwrap()
+                .contains("CopyrightReviewTools")
+        );
+        assert_eq!(wiki["url"], "https://w.example/#decopy");
+    }
+
+    #[test]
+    fn a_documentation_clone_not_named_is_reported_as_unchecked() {
+        let wrong = verify_against("DBRANCH_TEST_CLONE_NEVER_SET", policy_claim);
+        assert_eq!(
+            wrong,
+            ["DBRANCH_TEST_CLONE_NEVER_SET is not set, so these were not checked"]
+        );
+    }
 }

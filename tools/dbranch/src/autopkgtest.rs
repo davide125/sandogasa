@@ -548,4 +548,35 @@ mod tests {
         // -h last on purpose: on some programs it is not help at all.
         assert_eq!(HELP_VERBS, ["--help", "help", "-h"]);
     }
+
+    #[test]
+    fn a_dry_run_shows_the_test_without_writing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let debian = dir.path().join("debian");
+        std::fs::create_dir_all(&debian).unwrap();
+        let ui = crate::ui::Ui {
+            explain: false,
+            dry_run: true,
+            quiet: true,
+        };
+        let wrote = write_tests(&debian, &[probed("/usr/bin/foo", Some("--help"))], &ui).unwrap();
+        assert!(wrote, "a dry run reports what it would write");
+        assert!(!debian.join("tests").exists());
+    }
+
+    #[test]
+    fn a_tests_directory_that_cannot_be_written_is_an_error_naming_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let debian = dir.path().join("debian");
+        std::fs::create_dir_all(&debian).unwrap();
+        // A file where the tests directory would go.
+        std::fs::write(debian.join("tests"), "").unwrap();
+        let err = write_tests(
+            &debian,
+            &[probed("/usr/bin/foo", Some("--help"))],
+            &silent(),
+        )
+        .unwrap_err();
+        assert!(err.contains("tests"), "{err}");
+    }
 }

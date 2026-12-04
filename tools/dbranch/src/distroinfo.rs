@@ -18,7 +18,7 @@ use std::process::Command;
 /// `debian-distro-info` is missing. The lookup is a static table, so it
 /// works on any host (no Debian environment required).
 pub fn debian_major(codename: &str) -> Result<Option<u32>, Box<dyn std::error::Error>> {
-    let out = Command::new("debian-distro-info")
+    let out = command("debian-distro-info")
         .args([&format!("--series={codename}"), "-r"])
         .output()
         .map_err(|e| format!("debian-distro-info not available (install: distro-info): {e}"))?;
@@ -44,8 +44,32 @@ pub fn supported_codenames() -> Result<HashSet<String>, Box<dyn std::error::Erro
     Ok(query(&["--supported"])?.into_iter().collect())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// In a test, the directory the distro-info programs are run from,
+    /// in place of `PATH`, which every test thread shares.
+    static STAND_INS: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `program`, or in a test the stand-in script of that name, run with
+/// `sh`; with none of that name, a program that is not there.
+fn command(program: &str) -> Command {
+    #[cfg(test)]
+    if let Some(dir) = STAND_INS.with(|d| d.borrow().clone()) {
+        let script = dir.join(program);
+        if !script.exists() {
+            return Command::new(script);
+        }
+        let mut cmd = Command::new("sh");
+        cmd.arg(script);
+        return cmd;
+    }
+    Command::new(program)
+}
+
 fn query(args: &[&str]) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let out = Command::new("ubuntu-distro-info")
+    let out = command("ubuntu-distro-info")
         .args(args)
         .output()
         .map_err(|e| format!("ubuntu-distro-info not available (install: distro-info): {e}"))?;
@@ -101,5 +125,69 @@ mod tests {
         // No leading number (e.g. an unnumbered series).
         assert_eq!(parse_major(""), None);
         assert_eq!(parse_major("sid\n"), None);
+    }
+
+    /// Runs the distro-info programs from a directory holding `scripts`
+    /// (name, body); one not given is missing.
+    fn stand_ins(scripts: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, body) in scripts {
+            std::fs::write(dir.path().join(name), format!("{body}\n")).unwrap();
+        }
+        STAND_INS.with(|d| *d.borrow_mut() = Some(dir.path().to_path_buf()));
+        dir
+    }
+
+    fn no_stand_ins() {
+        STAND_INS.with(|d| *d.borrow_mut() = None);
+    }
+
+    #[test]
+    fn debian_major_reads_the_release_or_none_for_an_unnumbered_series() {
+        let _dir = stand_ins(&[(
+            "debian-distro-info",
+            r#"case "$1" in --series=trixie) echo 13 ;; *) exit 1 ;; esac"#,
+        )]);
+        let trixie = debian_major("trixie").unwrap();
+        let sid = debian_major("sid").unwrap();
+        no_stand_ins();
+        assert_eq!(trixie, Some(13));
+        assert_eq!(sid, None);
+    }
+
+    #[test]
+    fn ubuntu_codenames_come_in_release_order_with_the_supported_ones() {
+        let _dir = stand_ins(&[(
+            "ubuntu-distro-info",
+            r#"case "$1" in --all) printf 'jammy\nnoble\nquesting\n' ;; --supported) printf 'noble\nquesting\n' ;; esac"#,
+        )]);
+        let all = all_codenames().unwrap();
+        let supported = supported_codenames().unwrap();
+        no_stand_ins();
+        assert_eq!(all, ["jammy", "noble", "questing"]);
+        assert_eq!(supported, ["noble", "questing"].map(String::from).into());
+    }
+
+    #[test]
+    fn a_missing_or_failing_distro_info_is_an_error_naming_it() {
+        let _dir = stand_ins(&[("ubuntu-distro-info", "echo 'no data' >&2; exit 1")]);
+        let failed = all_codenames().unwrap_err().to_string();
+        let missing = debian_major("trixie").unwrap_err().to_string();
+        no_stand_ins();
+        assert!(
+            failed.contains("ubuntu-distro-info --all failed: no data"),
+            "{failed}"
+        );
+        assert!(
+            missing.contains("debian-distro-info not available (install: distro-info)"),
+            "{missing}"
+        );
+        let _dir = stand_ins(&[]);
+        let missing = supported_codenames().unwrap_err().to_string();
+        no_stand_ins();
+        assert!(
+            missing.contains("ubuntu-distro-info not available"),
+            "{missing}"
+        );
     }
 }

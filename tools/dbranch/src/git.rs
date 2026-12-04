@@ -603,4 +603,92 @@ mod tests {
         git(&["config", "branch.main.pushRemote", "fork"]);
         assert_eq!(branch_remote(p, "main").as_deref(), Some("fork"));
     }
+
+    /// A repository in a temporary directory with one commit of
+    /// `file`, and a `git` that runs in it and checks it succeeded.
+    fn repo_with(file: &str) -> (tempfile::TempDir, impl Fn(&[&str])) {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().to_path_buf();
+        let git = move |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(&p)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "git {args:?}"
+            );
+        };
+        git(&["init", "-q", "-b", "debian/latest"]);
+        git(&["config", "user.email", "t@example.org"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.path().join(file), "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "init"]);
+        (dir, git)
+    }
+
+    #[test]
+    fn a_conflicted_merge_leaves_its_paths_unmerged() {
+        let (dir, git) = repo_with("changelog");
+        let p = dir.path();
+        assert!(unmerged_paths(p).unwrap().is_empty());
+        git(&["checkout", "-q", "-b", "ubuntu/noble"]);
+        std::fs::write(p.join("changelog"), "noble\n").unwrap();
+        git(&["commit", "-qam", "noble"]);
+        git(&["checkout", "-q", "debian/latest"]);
+        std::fs::write(p.join("changelog"), "sid\n").unwrap();
+        git(&["commit", "-qam", "sid"]);
+        let merged = Command::new("git")
+            .args(["merge", "-q", "ubuntu/noble"])
+            .current_dir(p)
+            .output()
+            .unwrap();
+        assert!(!merged.status.success(), "the merge conflicts");
+        assert_eq!(unmerged_paths(p).unwrap(), ["changelog"]);
+        // Not a repository: git's error, not an empty list.
+        let empty = tempfile::tempdir().unwrap();
+        let err = unmerged_paths(empty.path()).unwrap_err().to_string();
+        assert!(err.starts_with("git diff failed"), "{err}");
+    }
+
+    #[test]
+    fn a_tree_with_a_changed_file_is_dirty() {
+        let (dir, _git) = repo_with("control");
+        assert!(!is_dirty(dir.path()));
+        std::fs::write(dir.path().join("control"), "two\n").unwrap();
+        assert!(is_dirty(dir.path()));
+    }
+
+    #[test]
+    fn a_detached_head_is_not_a_branch_to_merge_from() {
+        let (dir, git) = repo_with("control");
+        assert_eq!(current_branch(dir.path()).unwrap(), "debian/latest");
+        git(&["checkout", "-q", "--detach"]);
+        let err = current_branch(dir.path()).unwrap_err().to_string();
+        assert!(err.contains("detached HEAD"), "{err}");
+    }
+
+    #[test]
+    fn ensure_tools_names_the_package_of_a_missing_tool() {
+        // Whichever stage tools this host lacks, the error says which
+        // package provides the first one missing.
+        if let Err(e) = ensure_tools(true, true, true, true, true, true, true) {
+            let e = e.to_string();
+            let packages = [
+                "git-buildpackage",
+                "devscripts",
+                "ubuntu-dev-tools",
+                "lintian",
+                "glab",
+                "dput",
+                "debhelper",
+                "pristine-tar",
+            ];
+            assert!(packages.iter().any(|p| e.contains(p)), "{e}");
+        }
+    }
 }

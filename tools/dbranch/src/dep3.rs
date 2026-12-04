@@ -214,4 +214,55 @@ mod tests {
         assert_eq!(with[3].trim(), "git commit --amend --no-edit -s");
         assert!(!with[2].contains(" -s"));
     }
+
+    fn silent(dry_run: bool) -> crate::ui::Ui {
+        crate::ui::Ui {
+            explain: false,
+            dry_run,
+            quiet: true,
+        }
+    }
+
+    #[test]
+    fn dep3_template_writes_the_template_except_in_a_dry_run() {
+        let dir = quilt_tree();
+        let template = dir.path().join(TEMPLATE_PATH);
+        run(dir.path(), false, &silent(true)).unwrap();
+        assert!(!template.exists(), "a dry run writes nothing");
+        run(dir.path(), false, &silent(false)).unwrap();
+        assert!(template.exists());
+    }
+
+    #[test]
+    fn dep3_template_print_needs_no_package() {
+        let bare = tempfile::tempdir().unwrap();
+        run(bare.path(), true, &silent(false)).unwrap();
+        assert!(!bare.path().join(TEMPLATE_PATH).exists());
+    }
+
+    #[test]
+    fn dep3_template_refuses_a_native_package() {
+        let dir = quilt_tree();
+        std::fs::write(dir.path().join("debian/source/format"), "3.0 (native)\n").unwrap();
+        let err = run(dir.path(), false, &silent(false)).unwrap_err();
+        assert!(err.contains("not a 3.0 (quilt) package"), "{err}");
+    }
+
+    #[test]
+    fn the_route_note_writes_the_template_for_a_quilt_package_only() {
+        let dir = quilt_tree();
+        note_route(dir.path());
+        assert!(dir.path().join(TEMPLATE_PATH).exists());
+        // Without a .git it still gives the route, with no template.
+        let no_git = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(no_git.path().join("debian/source")).unwrap();
+        std::fs::write(no_git.path().join("debian/source/format"), "3.0 (quilt)\n").unwrap();
+        note_route(no_git.path());
+        assert!(!no_git.path().join(TEMPLATE_PATH).exists());
+        // A native package gets no note and no template.
+        let native = quilt_tree();
+        std::fs::write(native.path().join("debian/source/format"), "3.0 (native)\n").unwrap();
+        note_route(native.path());
+        assert!(!native.path().join(TEMPLATE_PATH).exists());
+    }
 }

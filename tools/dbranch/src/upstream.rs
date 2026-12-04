@@ -337,7 +337,12 @@ pub fn clone(ui: &Ui, opts: &CloneOptions) -> Result<(), Box<dyn std::error::Err
         None => None,
     };
     if from_upstream {
-        claim_packaging(ui, &dir, origin.as_deref())?;
+        claim_packaging(
+            ui,
+            &dir,
+            crate::control::maintainer_from_env(),
+            origin.as_deref(),
+        )?;
         if opts.wrap_and_sort {
             normalize_packaging(ui, &dir)?;
         }
@@ -386,16 +391,16 @@ pub fn clone(ui: &Ui, opts: &CloneOptions) -> Result<(), Box<dyn std::error::Err
 /// packaging is not.
 ///
 /// Deliberately mechanical, and it changes only what it can know: the
-/// maintainer from `DEBFULLNAME`/`DEBEMAIL`, as `dch` reads them, and
-/// the URLs from the packaging remote. Each is skipped with a note
+/// `maintainer` from `DEBFULLNAME`/`DEBEMAIL`, as `dch` reads them
+/// (the caller reads them), and the URLs from the packaging remote. Each is skipped with a note
 /// when its source is missing, rather than guessed at. Everything else
 /// in `debian/` is left for a person to read.
 fn claim_packaging(
     ui: &Ui,
     dir: &Path,
+    maintainer: Option<String>,
     origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let maintainer = crate::control::maintainer_from_env();
     let web = origin.and_then(crate::control::web_url_from_remote);
     if maintainer.is_none() {
         eprintln!(
@@ -1298,5 +1303,124 @@ mod tests {
             tag_format: "v%(version)s".to_string(),
         };
         merge_release(&ui, work.path(), &up, None, "medium").unwrap();
+    }
+
+    fn quiet_ui(dry_run: bool) -> Ui {
+        Ui {
+            explain: false,
+            dry_run,
+            quiet: true,
+        }
+    }
+
+    /// A packaging repository whose debian/control names upstream.
+    fn packaging_repo() -> tempfile::TempDir {
+        git_identity();
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        git(p, &["init", "-q", "-b", "debian/latest"]);
+        std::fs::create_dir_all(p.join("debian")).unwrap();
+        std::fs::write(
+            p.join("debian/control"),
+            "Source: hello\nMaintainer: Upstream <up@x>\n\nPackage: hello\nArchitecture: any\n",
+        )
+        .unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-qm", "upstream packaging"]);
+        dir
+    }
+
+    fn control(dir: &tempfile::TempDir) -> String {
+        std::fs::read_to_string(dir.path().join("debian/control")).unwrap()
+    }
+
+    fn last_subject(dir: &tempfile::TempDir) -> String {
+        let out = Command::new("git")
+            .args(["log", "-1", "--format=%s"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn claiming_packaging_names_the_maintainer_and_the_repository() {
+        let dir = packaging_repo();
+        let remote = "git@salsa.debian.org:me/hello.git";
+        claim_packaging(
+            &quiet_ui(false),
+            dir.path(),
+            Some("Me <me@x>".into()),
+            Some(remote),
+        )
+        .unwrap();
+        let text = control(&dir);
+        assert!(text.contains("Maintainer: Me <me@x>"), "{text}");
+        assert!(
+            text.contains("Vcs-Git: https://salsa.debian.org/me/hello.git"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Vcs-Browser: https://salsa.debian.org/me/hello"),
+            "{text}"
+        );
+        assert_eq!(
+            last_subject(&dir),
+            "Set Maintainer and Vcs-* for this packaging repository"
+        );
+        // Run again, nothing changes and nothing is committed.
+        claim_packaging(
+            &quiet_ui(false),
+            dir.path(),
+            Some("Me <me@x>".into()),
+            Some(remote),
+        )
+        .unwrap();
+        let out = Command::new("git")
+            .args(["rev-list", "--count", "HEAD"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2");
+    }
+
+    #[test]
+    fn claiming_packaging_sets_only_what_it_knows() {
+        let dir = packaging_repo();
+        claim_packaging(&quiet_ui(false), dir.path(), Some("Me <me@x>".into()), None).unwrap();
+        assert!(!control(&dir).contains("Vcs-Git"));
+        assert_eq!(
+            last_subject(&dir),
+            "Set Maintainer for this packaging repository"
+        );
+
+        let dir = packaging_repo();
+        let remote = "https://salsa.debian.org/me/hello.git";
+        claim_packaging(&quiet_ui(false), dir.path(), None, Some(remote)).unwrap();
+        assert!(control(&dir).contains("Maintainer: Upstream <up@x>"));
+        assert_eq!(
+            last_subject(&dir),
+            "Point Vcs-* at this packaging repository"
+        );
+
+        // Neither known: debian/control is left alone.
+        let dir = packaging_repo();
+        claim_packaging(&quiet_ui(false), dir.path(), None, None).unwrap();
+        assert_eq!(last_subject(&dir), "upstream packaging");
+    }
+
+    #[test]
+    fn claiming_packaging_without_a_control_file_does_not_fail() {
+        let dir = packaging_repo();
+        std::fs::remove_file(dir.path().join("debian/control")).unwrap();
+        claim_packaging(&quiet_ui(false), dir.path(), Some("Me <me@x>".into()), None).unwrap();
+        assert!(!dir.path().join("debian/control").exists());
+    }
+
+    #[test]
+    fn a_dry_run_narrates_the_wrap_and_sort_commit_without_the_tool() {
+        let dir = packaging_repo();
+        normalize_packaging(&quiet_ui(true), dir.path()).unwrap();
+        assert_eq!(last_subject(&dir), "upstream packaging");
     }
 }

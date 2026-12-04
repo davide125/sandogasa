@@ -57,4 +57,16 @@ mod tests {
         // No ID at all.
         assert_eq!(parse_os_release_id("NAME=Whatever\n"), None);
     }
+
+    #[test]
+    fn the_host_is_debian_exactly_when_os_release_says_so() {
+        // Whatever the host, the two agree, and the ID is what the
+        // file holds.
+        let id = os_release_id();
+        assert_eq!(is_debian(), id.as_deref() == Some("debian"));
+        let expected = fs::read_to_string("/etc/os-release")
+            .ok()
+            .and_then(|t| parse_os_release_id(&t));
+        assert_eq!(id, expected);
+    }
 }
