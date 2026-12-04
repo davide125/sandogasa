@@ -146,6 +146,7 @@ Before opening a pull request, please also run:
 make check      # fmt, clippy, tests, spelling, packaging test, and more
 make cov-diff   # line coverage of the files you changed
 make man        # if you changed any CLI
+cargo semver-checks --package <crate>   # each changed crate under crates/
 ```
 
 `make help` lists every target — `make` on its own does the same. The
@@ -192,6 +193,11 @@ with the rules in `.markdownlint-cli2.jsonc`.
   fixed. GitHub cannot offer the option for a fork owned by an
   organization, so the check below lets such a pull request through;
   forking to your own account instead makes the review quicker.
+- **Expect review to decide what your change means for the next
+  release.** [`REVIEWING.md`](REVIEWING.md) says what a review checks,
+  how a break in a library crate's API is handled, and when a release
+  is cut to unblock something: read it before sending a new crate or
+  tool, or a change to a crate's public API.
 - **Expect a wait on your first pull request.** GitHub runs CI for a
   first-time contributor only once a maintainer approves it; later pull
   requests run at once.
@@ -296,7 +302,9 @@ data — since accountability for license compliance sits with you.
 
 ## Maintainer notes
 
-Release mechanics (version bumps, `cargo semver-checks`, publishing
-order, tagging) live in [`RELEASING.md`](RELEASING.md), and the
+How pull requests are reviewed and landed lives in
+[`REVIEWING.md`](REVIEWING.md), release mechanics (version bumps,
+`cargo semver-checks`, publishing order, tagging) in
+[`RELEASING.md`](RELEASING.md), and the
 conventions this file summarizes in [`AGENTS.md`](AGENTS.md). Per-tool design decisions live in each tool's
 `DEVELOPMENT.md`; scheduled removals are tracked in `DEPRECATIONS.md`.

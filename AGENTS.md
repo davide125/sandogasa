@@ -115,6 +115,12 @@ releases and the tracker to the maintainers.
     (`Refs #N` for a step; with no issue, mark it `no-issue`).
 - **Each step of an issue gets a pull request of its own**, landed
   before the next step is built, so the human can try it in between.
+- **Review a pull request, an outside contributor's or our own, by
+  `REVIEWING.md`**, which contributors read too: what a review checks,
+  the semver check on changed library crates, the milestone that
+  follows, and what to do with a break. When the human accepts a
+  break, look at what `main` holds unreleased first: enough fixes
+  there mean a patch release before the break lands.
 - **Assign a pull request to the maintainer reviewing it when the
   review starts**, so others can see it is taken and whose turn it is.
   An agent asked to review one assigns it to the human it works for

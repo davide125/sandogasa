@@ -22,6 +22,10 @@ Fixes #
 - [ ] `make cov-diff` shows every changed file at 89% or above, or the
       description says why one can't be
 - [ ] Tests do not reach the external network
+- [ ] `cargo semver-checks --package <crate>` run on each changed crate
+      under `crates/`, and the description says what it reported (no
+      break, or which break and why it is needed), or that no crate
+      under `crates/` changed
 - [ ] A `CHANGELOG.md` entry under `## Unreleased`, for anything a user
       would notice
 - [ ] `make man` run and the pages committed, if a command line changed
