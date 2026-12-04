@@ -851,6 +851,30 @@ pub fn update(
     Ok(())
 }
 
+/// [`suggest_upstreaming`]'s note, when the branch has packaging
+/// commits upstream's branch of the same name lacks.
+fn upstreaming_note(
+    repo: &Path,
+    branch: &str,
+    upstream_git: Option<&UpstreamGit>,
+) -> Option<String> {
+    let up = upstream_git?;
+    if !git::remote_branch_exists(repo, &up.remote, branch) {
+        return None;
+    }
+    let base = format!("{}/{branch}", up.remote);
+    match git::commits_ahead(repo, &base, branch, Some("debian")) {
+        Some(0) | None => None,
+        Some(n) => Some(format!(
+            "note: {n} packaging commit{} here that upstream's {branch} has not — \
+             `git log {base}..{branch} -- debian` shows them. A fix under \
+             debian/patches belongs upstream (record it in DEP-3's Forwarded:); \
+             Maintainer, Vcs-*, the changelog and the CI config belong here.",
+            if n == 1 { "" } else { "s" }
+        )),
+    }
+}
+
 /// Say what the packaging has gained since upstream's, once it is
 /// published, and name the command that shows it.
 ///
@@ -868,20 +892,8 @@ pub fn update(
 /// config are what make the packaging ours and would undo themselves
 /// if sent.
 fn suggest_upstreaming(repo: &Path, branch: &str, upstream_git: Option<&UpstreamGit>) {
-    let Some(up) = upstream_git else { return };
-    if !git::remote_branch_exists(repo, &up.remote, branch) {
-        return;
-    }
-    let base = format!("{}/{branch}", up.remote);
-    match git::commits_ahead(repo, &base, branch, Some("debian")) {
-        Some(0) | None => {}
-        Some(n) => eprintln!(
-            "note: {n} packaging commit{} here that upstream's {branch} has not — \
-             `git log {base}..{branch} -- debian` shows them. A fix under \
-             debian/patches belongs upstream (record it in DEP-3's Forwarded:); \
-             Maintainer, Vcs-*, the changelog and the CI config belong here.",
-            if n == 1 { "" } else { "s" }
-        ),
+    if let Some(note) = upstreaming_note(repo, branch, upstream_git) {
+        eprintln!("{note}");
     }
 }
 
@@ -1237,17 +1249,24 @@ fn upload_dest_for(
     }
 }
 
-/// Cheap pre-flight for a Debusine upload, run before any expensive
-/// work: the debusine.debian.net dput profile ships in debusine-client
-/// (dput-ng's `debusine` method), and the upload triggers workflows
-/// through the Debusine API using the client token `debusine setup`
-/// writes. Both are file checks; failing at dput time after a full
-/// build would waste the run.
-fn ensure_debusine_ready() -> Result<(), Box<dyn std::error::Error>> {
+/// The upstream version debian/changelog's `version` is for, and the
+/// newer release the branch carries, when they differ; `None` when
+/// they agree or the branch has no release tag to compare with.
+fn changelog_behind(repo: &Path, up: &UpstreamGit, version: &str) -> Option<(String, String)> {
+    let claimed = crate::changelog::debian_base(version);
+    let claimed = claimed.rsplit_once('-').map_or(claimed, |(up, _)| up);
+    let (_, newest, _) = upstream::release_tag(repo, Some(&up.tag_format), None).ok()?;
+    (claimed != newest).then(|| (claimed.to_string(), newest))
+}
+
+/// [`ensure_debusine_ready`], looking for the dput profile under
+/// `dput_dirs` and for the client config under `home`.
+fn debusine_ready_in(
+    dput_dirs: &[&Path],
+    home: Option<&Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let profile = "profiles/debusine.debian.net.json";
-    let have_profile = [Path::new("/etc/dput.d"), Path::new("/usr/share/dput-ng")]
-        .iter()
-        .any(|d| d.join(profile).exists());
+    let have_profile = dput_dirs.iter().any(|d| d.join(profile).exists());
     if !have_profile {
         return Err(
             "uploading to Debusine needs its dput profile: install debusine-client \
@@ -1255,8 +1274,7 @@ fn ensure_debusine_ready() -> Result<(), Box<dyn std::error::Error>> {
                 .into(),
         );
     }
-    let config =
-        std::env::var_os("HOME").map(|h| Path::new(&h).join(".config/debusine/client/config.ini"));
+    let config = home.map(|h| h.join(".config/debusine/client/config.ini"));
     if !config.is_some_and(|c| c.exists()) {
         return Err(
             "uploading to Debusine needs an API token: run debusine setup (from \
@@ -1265,6 +1283,19 @@ fn ensure_debusine_ready() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     Ok(())
+}
+
+/// Cheap pre-flight for a Debusine upload, run before any expensive
+/// work: the debusine.debian.net dput profile ships in debusine-client
+/// (dput-ng's `debusine` method), and the upload triggers workflows
+/// through the Debusine API using the client token `debusine setup`
+/// writes. Both are file checks; failing at dput time after a full
+/// build would waste the run.
+fn ensure_debusine_ready() -> Result<(), Box<dyn std::error::Error>> {
+    debusine_ready_in(
+        &[Path::new("/etc/dput.d"), Path::new("/usr/share/dput-ng")],
+        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+    )
 }
 
 /// Say so when debian/changelog is older than the release the branch
@@ -1284,14 +1315,9 @@ fn warn_if_changelog_behind(ui: &Ui, repo: &Path, up: &UpstreamGit, version: &st
     if ui.dry_run {
         return;
     }
-    let claimed = crate::changelog::debian_base(version);
-    let claimed = claimed.rsplit_once('-').map_or(claimed, |(up, _)| up);
-    let Ok((_, newest, _)) = upstream::release_tag(repo, Some(&up.tag_format), None) else {
+    let Some((claimed, newest)) = changelog_behind(repo, up, version) else {
         return;
     };
-    if claimed == newest {
-        return;
-    }
     eprintln!();
     eprintln!("note: debian/changelog is at {claimed}, the branch carries {newest}.");
     eprintln!("  The orig tarball and the source package follow the changelog, so");
@@ -2946,6 +2972,32 @@ fn ppa_preflight(
     }
 }
 
+/// What to say about a project's CI config path that is set: nothing
+/// when it is [`plan::SALSA_CI_PATH`], else a warning for a PPA branch,
+/// whose CI needs the branch's preset, or a note for any other.
+/// `set` is the command that points it there.
+fn ci_config_path_note(
+    current: Option<&str>,
+    target_type: Option<TargetType>,
+    set: &[String],
+) -> Option<String> {
+    let want = plan::SALSA_CI_PATH;
+    match current? {
+        p if p == want => None,
+        other if target_type == Some(TargetType::Ppa) => Some(format!(
+            "warning: the project's CI config path is {other}, not {want}: CI runs \
+             the stock pipeline without the PPA preset (RELEASE pin, backports-style \
+             relaxations) and will likely fail its version and lintian checks. \
+             Switch it with: {}",
+            set.join(" ")
+        )),
+        other => Some(format!(
+            "note: the project's CI config path is {other}, not {want}; \
+             the branch's salsa-ci.yml (its RELEASE pin) is not used by CI"
+        )),
+    }
+}
+
 /// Make sure the branch's `debian/salsa-ci.yml` is what CI will run:
 /// Salsa starts a pipeline only when the project's CI config path
 /// points at it, and a project that never had the file (the branch's
@@ -2996,26 +3048,11 @@ fn ensure_ci_config_path(
             return;
         }
     };
-    match current {
-        Some(p) if p == want => return,
-        Some(other) if target_type == Some(TargetType::Ppa) => {
-            eprintln!(
-                "warning: the project's CI config path is {other}, not {want}: CI runs \
-                 the stock pipeline without the PPA preset (RELEASE pin, backports-style \
-                 relaxations) and will likely fail its version and lintian checks. \
-                 Switch it with: {}",
-                set.join(" ")
-            );
-            return;
+    if current.is_some() {
+        if let Some(said) = ci_config_path_note(current.as_deref(), target_type, &set) {
+            eprintln!("{said}");
         }
-        Some(other) => {
-            eprintln!(
-                "note: the project's CI config path is {other}, not {want}; \
-                 the branch's salsa-ci.yml (its RELEASE pin) is not used by CI"
-            );
-            return;
-        }
-        None => {}
+        return;
     }
     let reason = "the project's CI config path is unset, so the push will start no pipeline";
     if !assume_yes {
@@ -3198,6 +3235,26 @@ fn first_nonempty<'a>(a: &'a str, b: &'a str) -> &'a str {
     if a.is_empty() { b.trim() } else { a }
 }
 
+/// One-line progress marker for a finished job: `✓` for success, `✗`
+/// for failed/canceled (with the status), `•` for skipped/manual etc.
+fn format_job_line(job: &plan::JobInfo) -> String {
+    match job.status.as_str() {
+        "success" => format!("  ✓ {} ({})", job.name, job.stage),
+        "failed" | "canceled" => format!("  ✗ {} ({}) — {}", job.name, job.stage, job.status),
+        other => format!("  • {} ({}) — {}", job.name, job.stage, other),
+    }
+}
+
+/// The progress lines for the jobs in glab's jobs JSON that have
+/// finished since `reported` was last updated, which records them.
+fn newly_finished_jobs(jobs: &str, reported: &mut HashSet<String>) -> Vec<String> {
+    plan::parse_jobs(jobs)
+        .iter()
+        .filter(|job| plan::is_terminal_status(&job.status) && reported.insert(job.name.clone()))
+        .map(format_job_line)
+        .collect()
+}
+
 /// Poll a pipeline's jobs and print each one as it first reaches a
 /// terminal state, tracking which have already been reported.
 /// Best-effort: a failed jobs query is ignored (the pipeline-level
@@ -3216,20 +3273,8 @@ fn report_finished_jobs(
     if code != 0 {
         return;
     }
-    for job in plan::parse_jobs(&out) {
-        if plan::is_terminal_status(&job.status) && reported.insert(job.name.clone()) {
-            eprintln!("{}", format_job_line(&job));
-        }
-    }
-}
-
-/// One-line progress marker for a finished job: `✓` for success, `✗`
-/// for failed/canceled (with the status), `•` for skipped/manual etc.
-fn format_job_line(job: &plan::JobInfo) -> String {
-    match job.status.as_str() {
-        "success" => format!("  ✓ {} ({})", job.name, job.stage),
-        "failed" | "canceled" => format!("  ✗ {} ({}) — {}", job.name, job.stage, job.status),
-        other => format!("  • {} ({}) — {}", job.name, job.stage, other),
+    for line in newly_finished_jobs(&out, reported) {
+        eprintln!("{line}");
     }
 }
 
@@ -5907,5 +5952,260 @@ E: damo: an-error\n";
         };
         let err = update(&ui_dry(), p, &push).unwrap_err().to_string();
         assert!(err.contains("packaging remote"), "{err}");
+    }
+
+    fn ui_real() -> Ui {
+        Ui {
+            explain: false,
+            dry_run: false,
+            quiet: true,
+        }
+    }
+
+    fn head_subject(repo: &Path) -> String {
+        let out = Command::new("git")
+            .args(["log", "-1", "--format=%s"])
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn a_merge_that_conflicts_only_in_the_changelog_is_resolved() {
+        let d = setup();
+        let p = d.path();
+        let entry = |version: &str, dist: &str| {
+            format!(
+                "damo ({version}) {dist}; urgency=medium\n\n  * {version}\n\n \
+                 -- M <m@x>  Thu, 18 Jun 2026 10:00:00 +0100\n\n"
+            )
+        };
+        let base = std::fs::read_to_string(p.join("debian/changelog")).unwrap();
+        git(p, &["checkout", "-q", "noble"]);
+        std::fs::write(
+            p.join("debian/changelog"),
+            entry("3.2.8-1~noble1", "noble") + &base,
+        )
+        .unwrap();
+        git(p, &["commit", "-qam", "rebuild for noble"]);
+        git(p, &["checkout", "-q", "debian/unstable"]);
+        std::fs::write(
+            p.join("debian/changelog"),
+            entry("3.2.9-1", "unstable") + &base,
+        )
+        .unwrap();
+        git(p, &["commit", "-qam", "3.2.9"]);
+        git(p, &["checkout", "-q", "noble"]);
+        let merged = Command::new("git")
+            .args(["merge", "-q", "--no-edit", "debian/unstable"])
+            .current_dir(p)
+            .output()
+            .unwrap();
+        assert!(!merged.status.success(), "the changelogs conflict");
+        resolve_changelog(p).unwrap();
+        let text = std::fs::read_to_string(p.join("debian/changelog")).unwrap();
+        assert!(!text.contains("<<<<<<<"), "{text}");
+        assert!(
+            text.contains("3.2.9-1") && text.contains("3.2.8-1~noble1"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_merge_conflicting_elsewhere_is_not_resolved_for_you() {
+        let d = setup();
+        let p = d.path();
+        for (branch, text) in [("noble", "noble\n"), ("debian/unstable", "sid\n")] {
+            git(p, &["checkout", "-q", branch]);
+            std::fs::write(p.join("debian/control"), text).unwrap();
+            git(p, &["add", "-A"]);
+            git(p, &["commit", "-qm", branch]);
+        }
+        git(p, &["checkout", "-q", "noble"]);
+        let _ = Command::new("git")
+            .args(["merge", "-q", "--no-edit", "debian/unstable"])
+            .current_dir(p)
+            .output()
+            .unwrap();
+        let err = resolve_changelog(p).unwrap_err().to_string();
+        assert!(err.contains("debian/control"), "{err}");
+        // With nothing unmerged there is nothing to resolve either.
+        let clean = setup();
+        let err = resolve_changelog(clean.path()).unwrap_err().to_string();
+        assert!(err.contains("no paths are unmerged"), "{err}");
+    }
+
+    #[test]
+    fn a_changed_copyright_file_is_committed_once() {
+        let d = setup();
+        let p = d.path();
+        let file = p.join("debian/copyright");
+        // The stage runs on a file the branch already has.
+        std::fs::write(&file, "Files: *\nCopyright: Upstream\nLicense: MIT\n").unwrap();
+        git(p, &["add", "debian/copyright"]);
+        git(p, &["commit", "-qm", "upstream's copyright"]);
+        std::fs::write(&file, "Files: *\nCopyright: TODO\nLicense: MIT\n").unwrap();
+        commit_copyright(
+            &ui_real(),
+            p,
+            &file,
+            "Regenerate debian/copyright with decopy",
+        )
+        .unwrap();
+        assert_eq!(head_subject(p), "Regenerate debian/copyright with decopy");
+        // Nothing changed since: no second commit.
+        commit_copyright(&ui_real(), p, &file, "Reconcile debian/copyright").unwrap();
+        assert_eq!(head_subject(p), "Regenerate debian/copyright with decopy");
+    }
+
+    #[test]
+    fn a_debusine_upload_needs_the_dput_profile_and_a_token() {
+        let root = tempfile::tempdir().unwrap();
+        let dput = root.path().join("dput.d");
+        let home = root.path().join("home");
+        let err = debusine_ready_in(&[&dput], Some(&home))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("needs its dput profile"), "{err}");
+        std::fs::create_dir_all(dput.join("profiles")).unwrap();
+        std::fs::write(dput.join("profiles/debusine.debian.net.json"), "{}").unwrap();
+        let err = debusine_ready_in(&[&dput], Some(&home))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("needs an API token"), "{err}");
+        let err = debusine_ready_in(&[&dput], None).unwrap_err().to_string();
+        assert!(err.contains("needs an API token"), "{err}");
+        let config = home.join(".config/debusine/client");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("config.ini"), "").unwrap();
+        debusine_ready_in(&[&dput], Some(&home)).unwrap();
+    }
+
+    #[test]
+    fn a_changelog_behind_the_branch_s_release_is_noticed() {
+        let d = setup();
+        let p = d.path();
+        let up = UpstreamGit {
+            remote: "upstream".to_string(),
+            tag_format: "v%(version)s".to_string(),
+        };
+        // No release tag yet: nothing to compare with.
+        assert_eq!(changelog_behind(p, &up, "3.2.8-1"), None);
+        git(p, &["tag", "v3.2.8"]);
+        assert_eq!(changelog_behind(p, &up, "3.2.8-1"), None);
+        git(p, &["tag", "v3.3.0"]);
+        assert_eq!(
+            changelog_behind(p, &up, "3.2.8-1"),
+            Some(("3.2.8".to_string(), "3.3.0".to_string()))
+        );
+        // The note itself, and a dry run, which says nothing.
+        warn_if_changelog_behind(&ui_real(), p, &up, "3.2.8-1");
+        warn_if_changelog_behind(&ui_dry(), p, &up, "3.2.8-1");
+    }
+
+    #[test]
+    fn a_dry_run_narrates_the_archive_orig_comparison() {
+        let d = setup();
+        assert!(archive_origs(&ui_dry(), d.path()).unwrap().is_empty());
+        // A native package has no orig to compare.
+        std::fs::write(
+            d.path().join("debian/changelog"),
+            "damo (3.2.8) unstable; urgency=medium\n\n  * x\n\n \
+             -- M <m@x>  Wed, 17 Jun 2026 17:28:43 +0100\n",
+        )
+        .unwrap();
+        assert!(archive_origs(&ui_real(), d.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn packaging_commits_upstream_lacks_are_pointed_out() {
+        let d = setup();
+        let p = d.path();
+        let up = UpstreamGit {
+            remote: "upstream".to_string(),
+            tag_format: "v%(version)s".to_string(),
+        };
+        // Upstream has no such branch: nothing to compare with.
+        assert_eq!(upstreaming_note(p, "debian/unstable", Some(&up)), None);
+        git(
+            p,
+            &[
+                "update-ref",
+                "refs/remotes/upstream/debian/unstable",
+                "HEAD",
+            ],
+        );
+        // Level with upstream.
+        assert_eq!(upstreaming_note(p, "debian/unstable", Some(&up)), None);
+        for n in 1..=2 {
+            std::fs::write(p.join("debian/control"), format!("Source: damo{n}\n")).unwrap();
+            git(p, &["add", "-A"]);
+            git(p, &["commit", "-qm", "packaging"]);
+        }
+        let note = upstreaming_note(p, "debian/unstable", Some(&up)).unwrap();
+        assert!(
+            note.starts_with("note: 2 packaging commits here that upstream's debian/unstable"),
+            "{note}"
+        );
+        assert!(
+            note.contains("`git log upstream/debian/unstable..debian/unstable -- debian`"),
+            "{note}"
+        );
+        assert_eq!(upstreaming_note(p, "debian/unstable", None), None);
+        suggest_upstreaming(p, "debian/unstable", Some(&up));
+    }
+
+    #[test]
+    fn a_repository_with_no_remote_cannot_be_pushed() {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q", "-b", "debian/unstable"]);
+        let err = resolve_remote(&ui_dry(), dir.path(), "debian/unstable", None, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.starts_with("no git remote configured in"), "{err}");
+    }
+
+    #[test]
+    fn a_ci_config_path_set_elsewhere_is_warned_about_on_a_ppa_branch() {
+        let set = vec!["glab".to_string(), "api".to_string()];
+        assert_eq!(ci_config_path_note(None, None, &set), None);
+        assert_eq!(
+            ci_config_path_note(Some(plan::SALSA_CI_PATH), Some(TargetType::Ppa), &set),
+            None
+        );
+        let ppa = ci_config_path_note(Some("ci.yml"), Some(TargetType::Ppa), &set).unwrap();
+        assert!(
+            ppa.starts_with("warning: the project's CI config path is ci.yml"),
+            "{ppa}"
+        );
+        assert!(ppa.ends_with("Switch it with: glab api"), "{ppa}");
+        let other = ci_config_path_note(Some("ci.yml"), None, &set).unwrap();
+        assert!(
+            other.starts_with("note: the project's CI config path is ci.yml"),
+            "{other}"
+        );
+    }
+
+    #[test]
+    fn each_finished_job_is_reported_once() {
+        let jobs = r#"[
+            {"id": 2, "name": "lintian", "stage": "test", "status": "running"},
+            {"id": 1, "name": "build", "stage": "build", "status": "success"}
+        ]"#;
+        let mut reported = HashSet::new();
+        assert_eq!(
+            newly_finished_jobs(jobs, &mut reported),
+            ["  ✓ build (build)"]
+        );
+        let later = r#"[
+            {"id": 1, "name": "build", "stage": "build", "status": "success"},
+            {"id": 2, "name": "lintian", "stage": "test", "status": "failed"}
+        ]"#;
+        assert_eq!(
+            newly_finished_jobs(later, &mut reported),
+            ["  ✗ lintian (test) — failed"]
+        );
+        assert!(newly_finished_jobs("not json", &mut reported).is_empty());
     }
 }
