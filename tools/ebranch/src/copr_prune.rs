@@ -232,8 +232,44 @@ fn standings_line(p: &PackagePlan) -> String {
 /// up on.
 pub fn run(opts: &Options) -> Result<(), String> {
     sandogasa_cli::require_tools(&[("fedrq", "sudo dnf install fedrq", Some("--version"))])?;
+    run_with(
+        opts,
+        &sandogasa_copr::Copr::new(),
+        sandogasa_fedrq::Fedrq::for_branch,
+        Deleter {
+            ready: || {
+                sandogasa_cli::require_tools(&[(
+                    "copr-cli",
+                    "sudo dnf install copr-cli",
+                    Some("--version"),
+                )])
+            },
+            delete: delete_package,
+        },
+    )
+}
+
+/// How [`run_with`] deletes: `ready` checks it can before the first
+/// deletion, `delete` removes one package from a COPR.
+struct Deleter<R, D> {
+    ready: R,
+    delete: D,
+}
+
+/// [`run`], asking `copr` for the project and the `fedrq` that
+/// `fedrq_for` gives for each branch, and deleting with `deleter`.
+fn run_with<R, D>(
+    opts: &Options,
+    copr: &sandogasa_copr::Copr,
+    fedrq_for: impl Fn(String) -> sandogasa_fedrq::Fedrq,
+    deleter: Deleter<R, D>,
+) -> Result<(), String>
+where
+    R: Fn() -> Result<(), String>,
+    D: Fn(&str, &str) -> Result<(), String>,
+{
     let copr_label = format!("{}/{}", opts.owner, opts.project);
-    let packages = sandogasa_copr::Copr::new()
+    let packages = copr
         .monitor(&opts.owner, &opts.project)
         .map_err(|e| e.to_string())?;
 
@@ -261,7 +297,7 @@ pub fn run(opts: &Options) -> Result<(), String> {
                 names.len()
             );
         }
-        let fedrq = sandogasa_fedrq::Fedrq::for_branch(branch.clone());
+        let fedrq = fedrq_for(branch.clone());
         for nvr in fedrq.src_nvrs(&names).map_err(|e| e.to_string())? {
             // `name-version-release`: the name is one of ours.
             if let Some(name) = names
@@ -299,7 +335,7 @@ pub fn run(opts: &Options) -> Result<(), String> {
         println!("Nothing deleted: pass --yes to prune, or run from a terminal to be asked.");
         return Ok(());
     }
-    sandogasa_cli::require_tools(&[("copr-cli", "sudo dnf install copr-cli", Some("--version"))])?;
+    (deleter.ready)()?;
     let mut failures = 0;
     for p in prunable {
         if !opts.yes {
@@ -310,7 +346,7 @@ pub fn run(opts: &Options) -> Result<(), String> {
                 continue;
             }
         }
-        match delete_package(&copr_label, &p.name) {
+        match (deleter.delete)(&copr_label, &p.name) {
             Ok(()) => println!("deleted {}", p.name),
             Err(e) => {
                 failures += 1;
@@ -326,7 +362,12 @@ pub fn run(opts: &Options) -> Result<(), String> {
 
 /// `copr-cli delete-package --name NAME owner/project`.
 fn delete_package(copr: &str, name: &str) -> Result<(), String> {
-    let out = std::process::Command::new("copr-cli")
+    delete_with(std::process::Command::new("copr-cli"), copr, name)
+}
+
+/// [`delete_package`] through `copr_cli`.
+fn delete_with(mut copr_cli: std::process::Command, copr: &str, name: &str) -> Result<(), String> {
+    let out = copr_cli
         .args(["delete-package", "--name", name, copr])
         .output()
         .map_err(|e| format!("failed to run copr-cli: {e}"))?;
@@ -441,5 +482,118 @@ mod tests {
         assert!(text.contains("Still in flight (3):"));
         assert!(text.contains("rust-phf: rawhide has 0.13.1-2.fc46, COPR 0.14.0-1 (ahead)"));
         assert!(text.contains("rust-broken: rawhide not built (failed)"));
+    }
+
+    /// A COPR building rust-ctor and rust-dtor for rawhide, and a
+    /// stand-in fedrq on whose rawhide rust-ctor has caught up.
+    fn project() -> (mockito::ServerGuard, tempfile::TempDir) {
+        let mut server = mockito::Server::new();
+        server
+            .mock("GET", "/api_3/monitor")
+            .match_query(mockito::Matcher::Any)
+            .with_status(200)
+            .with_body(
+                r#"{"output": "ok", "packages": [
+                    {"name": "rust-ctor", "chroots": {"fedora-rawhide-x86_64":
+                        {"state": "succeeded", "status": 1, "build_id": 1, "pkg_version": "1.0.8-1"}}},
+                    {"name": "rust-dtor", "chroots": {"fedora-rawhide-x86_64":
+                        {"state": "succeeded", "status": 1, "build_id": 2, "pkg_version": "2.0-1"},
+                     "opensuse-tumbleweed-x86_64":
+                        {"state": "succeeded", "status": 1, "build_id": 3, "pkg_version": "2.0-1"}}}
+                ]}"#,
+            )
+            .create();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("fedrq.sh"),
+            "echo 'rust-ctor : 1.0.8 : 2.fc45'\n",
+        )
+        .unwrap();
+        (server, dir)
+    }
+
+    fn opts(yes: bool, json: bool) -> Options {
+        Options {
+            owner: "@rust".to_string(),
+            project: "ctors".to_string(),
+            yes,
+            json,
+            verbose: true,
+            interactive: false,
+        }
+    }
+
+    #[test]
+    fn a_caught_up_package_is_pruned_with_yes() {
+        let (server, dir) = project();
+        let copr = sandogasa_copr::Copr::with_base_url(&server.url());
+        let fedrq = |branch: String| {
+            sandogasa_fedrq::Fedrq::for_branch(branch).with_stand_in(dir.path().join("fedrq.sh"))
+        };
+        let deleted = std::cell::RefCell::new(Vec::new());
+        let deleter = || Deleter {
+            ready: || Ok(()),
+            delete: |copr: &str, name: &str| {
+                deleted.borrow_mut().push(format!("{copr} {name}"));
+                Ok(())
+            },
+        };
+        // Planned only: as JSON, or without --yes off a terminal.
+        run_with(&opts(false, true), &copr, fedrq, deleter()).unwrap();
+        run_with(&opts(false, false), &copr, fedrq, deleter()).unwrap();
+        assert!(deleted.borrow().is_empty());
+        run_with(&opts(true, false), &copr, fedrq, deleter()).unwrap();
+        assert_eq!(deleted.into_inner(), ["@rust/ctors rust-ctor"]);
+    }
+
+    #[test]
+    fn a_failed_deletion_or_a_missing_copr_cli_fails_the_run() {
+        let (server, dir) = project();
+        let copr = sandogasa_copr::Copr::with_base_url(&server.url());
+        let fedrq = |branch: String| {
+            sandogasa_fedrq::Fedrq::for_branch(branch).with_stand_in(dir.path().join("fedrq.sh"))
+        };
+        let failing = Deleter {
+            ready: || Ok(()),
+            delete: |_: &str, _: &str| Err("copr-cli said no".to_string()),
+        };
+        let err = run_with(&opts(true, false), &copr, fedrq, failing).unwrap_err();
+        assert_eq!(err, "1 deletion(s) failed");
+        let unready = Deleter {
+            ready: || Err("copr-cli not found".to_string()),
+            delete: |_: &str, _: &str| -> Result<(), String> { panic!("not ready, not deleted") },
+        };
+        let err = run_with(&opts(true, false), &copr, fedrq, unready).unwrap_err();
+        assert_eq!(err, "copr-cli not found");
+        // A COPR that does not answer.
+        let gone = sandogasa_copr::Copr::with_base_url("http://127.0.0.1:9");
+        let deleter = Deleter {
+            ready: || Ok(()),
+            delete: |_: &str, _: &str| Ok(()),
+        };
+        assert!(run_with(&opts(true, false), &gone, fedrq, deleter).is_err());
+    }
+
+    #[test]
+    fn copr_cli_is_asked_to_delete_and_its_refusal_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("copr-cli.sh");
+        std::fs::write(
+            &script,
+            "[ \"$3\" = rust-ctor ] && [ \"$4\" = @rust/ctors ] && exit 0\necho 'no such package' >&2\nexit 1\n",
+        )
+        .unwrap();
+        let cli = || {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg(&script);
+            cmd
+        };
+        delete_with(cli(), "@rust/ctors", "rust-ctor").unwrap();
+        let err = delete_with(cli(), "@rust/ctors", "rust-dtor").unwrap_err();
+        assert_eq!(
+            err,
+            "copr-cli delete-package rust-dtor failed: no such package"
+        );
+        assert!(chroot_branch("fedora-next-x86_64").is_none());
     }
 }

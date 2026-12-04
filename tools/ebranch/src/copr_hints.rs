@@ -254,6 +254,12 @@ fn unpack(srpm: &[u8], dir: &Path) -> Result<(String, BTreeMap<String, String>),
     if !cpio.success() {
         return Err("the SRPM could not be unpacked".to_string());
     }
+    unpacked(dir)
+}
+
+/// The spec and patches an SRPM was unpacked into `dir`: regular files
+/// directly in it, the `.spec` and the rest by file name.
+fn unpacked(dir: &Path) -> Result<(String, BTreeMap<String, String>), String> {
     let mut spec = None;
     let mut patches = BTreeMap::new();
     for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
@@ -287,18 +293,34 @@ pub fn hints(
     branch: &str,
     verbose: bool,
 ) -> (Vec<CoprHint>, Vec<(Option<String>, String)>) {
+    let copr = sandogasa_copr::Copr::new();
+    let read_srpm = |owner: &str, project: &str, chroot: &str, id: u64| -> SrpmRead {
+        match srpm_of(&copr, owner, project, chroot, id)? {
+            Some(srpm) => tempfile::tempdir()
+                .map_err(|e| e.to_string())
+                .and_then(|dir| unpack(&srpm, dir.path()))
+                .map(Some),
+            None => Ok(None),
+        }
+    };
     hints_on(
-        &sandogasa_copr::Copr::new(),
+        &copr,
         "https://src.fedoraproject.org",
         copr_ref,
         packages,
         branch,
         verbose,
+        &read_srpm,
     )
 }
 
+/// A COPR build's SRPM, read: its spec and its patches by file name,
+/// `None` when the SRPM is gone.
+type SrpmRead = Result<Option<(String, BTreeMap<String, String>)>, String>;
+
 /// [`hints`] against `copr`, with specs and patches read from the
-/// dist-git at `distgit`.
+/// dist-git at `distgit`, and each COPR build's SRPM read by
+/// `read_srpm` (owner, project, chroot, build).
 fn hints_on(
     copr: &sandogasa_copr::Copr,
     distgit: &str,
@@ -306,6 +328,7 @@ fn hints_on(
     packages: &[String],
     branch: &str,
     verbose: bool,
+    read_srpm: &dyn Fn(&str, &str, &str, u64) -> SrpmRead,
 ) -> (Vec<CoprHint>, Vec<(Option<String>, String)>) {
     let mut gaps = Vec::new();
     let Some((owner, project)) = copr_ref.split_once('/') else {
@@ -378,56 +401,50 @@ fn hints_on(
             carried: Vec::new(),
             unchecked: None,
         };
-        match srpm_of(copr, owner, project, chroot, state.build_id.unwrap_or(0)) {
-            Ok(Some(srpm)) => match tempfile::tempdir()
-                .map_err(|e| e.to_string())
-                .and_then(|dir| unpack(&srpm, dir.path()))
-            {
-                Ok((spec, patches)) => {
-                    let copr_patches = spec_patches(&spec);
-                    let ours = spec_patches(&distgit_spec);
-                    let candidates = carried(&copr_patches, &ours);
-                    // A patch dist-git has under another name is not
-                    // carried: compare what each changes.
-                    let distgit_ids: Vec<String> = if candidates.is_empty() {
-                        Vec::new()
-                    } else {
-                        ours.iter()
-                            .filter_map(|d| {
-                                http.get(format!(
-                                    "{distgit}/rpms/{package}/raw/{branch}/f/{}",
-                                    d.file
-                                ))
-                                .send()
-                                .and_then(|r| r.error_for_status())
-                                .and_then(|r| r.text())
-                                .ok()
-                            })
-                            .map(|t| patch_identity(&t))
-                            .collect()
-                    };
-                    for p in candidates {
-                        if patches
-                            .get(&p.file)
-                            .is_some_and(|t| distgit_ids.contains(&patch_identity(t)))
-                        {
-                            continue;
-                        }
-                        let (from, subject, git_url) = patches
-                            .get(&p.file)
-                            .map(|t| patch_header(t))
-                            .unwrap_or_default();
-                        hint.carried.push(CarriedPatch {
-                            file: p.file.clone(),
-                            comment: p.comment.clone(),
-                            from,
-                            subject,
-                            git_url,
-                        });
+        match read_srpm(owner, project, chroot, state.build_id.unwrap_or(0)) {
+            Ok(Some((spec, patches))) => {
+                let copr_patches = spec_patches(&spec);
+                let ours = spec_patches(&distgit_spec);
+                let candidates = carried(&copr_patches, &ours);
+                // A patch dist-git has under another name is not
+                // carried: compare what each changes.
+                let distgit_ids: Vec<String> = if candidates.is_empty() {
+                    Vec::new()
+                } else {
+                    ours.iter()
+                        .filter_map(|d| {
+                            http.get(format!(
+                                "{distgit}/rpms/{package}/raw/{branch}/f/{}",
+                                d.file
+                            ))
+                            .send()
+                            .and_then(|r| r.error_for_status())
+                            .and_then(|r| r.text())
+                            .ok()
+                        })
+                        .map(|t| patch_identity(&t))
+                        .collect()
+                };
+                for p in candidates {
+                    if patches
+                        .get(&p.file)
+                        .is_some_and(|t| distgit_ids.contains(&patch_identity(t)))
+                    {
+                        continue;
                     }
+                    let (from, subject, git_url) = patches
+                        .get(&p.file)
+                        .map(|t| patch_header(t))
+                        .unwrap_or_default();
+                    hint.carried.push(CarriedPatch {
+                        file: p.file.clone(),
+                        comment: p.comment.clone(),
+                        from,
+                        subject,
+                        git_url,
+                    });
                 }
-                Err(e) => hint.unchecked = Some(e),
-            },
+            }
             Ok(None) => hint.unchecked = Some("SRPM no longer available".to_string()),
             Err(e) => hint.unchecked = Some(e),
         }
@@ -636,6 +653,7 @@ Patch0: orage-desktop.patch
             &packages,
             "f45",
             false,
+            &|o, p, c, id| srpm_of(&copr, o, p, c, id).map(|s| s.and(None)),
         );
         assert!(gaps.is_empty(), "{gaps:?}");
         assert_eq!(
@@ -667,6 +685,7 @@ Patch0: orage-desktop.patch
             &["orage".to_string()],
             "f45",
             true,
+            &|o, p, c, id| srpm_of(&copr, o, p, c, id).map(|s| s.and(None)),
         );
         assert!(hints.is_empty());
         assert_eq!(gaps.len(), 1);
@@ -696,6 +715,7 @@ Patch0: orage-desktop.patch
             &["orage".to_string()],
             "f45",
             false,
+            &|o, p, c, id| srpm_of(&copr, o, p, c, id).map(|s| s.and(None)),
         );
         assert!(hints.is_empty());
         assert_eq!(gaps.len(), 1);
@@ -707,5 +727,81 @@ Patch0: orage-desktop.patch
         assert_eq!(version_of("2:4.20.1-3.fc45"), "4.20.1");
         assert_eq!(version_of("4.20.1-3"), "4.20.1");
         assert_eq!(version_of("4.20.1"), "4.20.1");
+    }
+
+    #[test]
+    fn a_patch_the_copr_carries_and_dist_git_lacks_is_named() {
+        let listed = serde_json::json!([
+            {"name": "orage", "chroots": {
+                "fedora-45-x86_64": chroot("succeeded", Some(7), "4.20.0-1"),
+            }},
+        ]);
+        let distgit_spec = "Name: orage\nVersion: 4.20.0\nRelease: 1\n# Ours\nPatch0: ours.patch\n";
+        let (_rt, server) = services(listed, &[("orage", distgit_spec)]);
+        let copr = sandogasa_copr::Copr::with_base_url(&server.uri());
+        let copr_spec = "Name: orage\nVersion: 4.20.0\nRelease: 1\n\
+            # libical 4 support, from upstream\nPatch0: libical4.patch\n\
+            Patch1: ours-renamed.patch\n";
+        let patches = BTreeMap::from([
+            (
+                "libical4.patch".to_string(),
+                "From: Milan Crha <mcrha@example.org>\nSubject: [PATCH] Port to libical 4\n\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n".to_string(),
+            ),
+            ("ours-renamed.patch".to_string(), "--- a/y\n+++ b/y\n@@ -1 +1 @@\n-c\n+d\n".to_string()),
+        ]);
+        let read = |_: &str, _: &str, chroot: &str, id: u64| -> SrpmRead {
+            assert_eq!((chroot, id), ("fedora-45-x86_64", 7));
+            Ok(Some((copr_spec.to_string(), patches.clone())))
+        };
+        let (hints, gaps) = hints_on(
+            &copr,
+            &server.uri(),
+            "mcrha/libical-4.x",
+            &["orage".to_string()],
+            "f45",
+            true,
+            &read,
+        );
+        assert!(gaps.is_empty(), "{gaps:?}");
+        let names: Vec<&str> = hints[0].carried.iter().map(|p| p.file.as_str()).collect();
+        assert!(names.contains(&"libical4.patch"), "{:?}", hints[0].carried);
+        let libical = hints[0]
+            .carried
+            .iter()
+            .find(|p| p.file == "libical4.patch")
+            .unwrap();
+        assert_eq!(libical.subject.as_deref(), Some("Port to libical 4"));
+        // A SRPM that cannot be read leaves the hint unchecked.
+        let broken = |_: &str, _: &str, _: &str, _: u64| -> SrpmRead {
+            Err("the SRPM could not be unpacked".into())
+        };
+        let (hints, _) = hints_on(
+            &copr,
+            &server.uri(),
+            "mcrha/libical-4.x",
+            &["orage".to_string()],
+            "f45",
+            false,
+            &broken,
+        );
+        assert_eq!(
+            hints[0].unchecked.as_deref(),
+            Some("the SRPM could not be unpacked")
+        );
+    }
+
+    #[test]
+    fn an_unpacked_srpm_gives_its_spec_and_patches() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("orage.spec"), "Name: orage\n").unwrap();
+        std::fs::write(dir.path().join("libical4.patch"), "--- a/x\n").unwrap();
+        // Not a file directly in it: left out.
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", dir.path().join("link.patch")).unwrap();
+        let (spec, patches) = unpacked(dir.path()).unwrap();
+        assert_eq!(spec, "Name: orage\n");
+        assert_eq!(patches.keys().collect::<Vec<_>>(), ["libical4.patch"]);
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(unpacked(empty.path()).unwrap_err(), "the SRPM has no spec");
     }
 }

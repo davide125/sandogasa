@@ -3484,4 +3484,67 @@ packages = ["a"]
         assert_eq!(epel_branch_for_base("rawhide"), None);
         assert_eq!(epel_branch_for_base("f44"), None);
     }
+
+    /// A FedrqResolver whose every fedrq is a stand-in answering each
+    /// query with one package: libfoo 1.0-1, built from libfoo, which
+    /// provides pkgconfig(foo) and requires gcc to build.
+    fn standin_resolver(dir: &tempfile::TempDir) -> FedrqResolver {
+        let script = dir.path().join("fedrq.sh");
+        std::fs::write(
+            &script,
+            r#"case "$*" in
+*repolist*) echo fedora ;;
+*json*) echo '[{"name": "libfoo", "requires": ["gcc"], "provides": ["libfoo = 1.0-1", "pkgconfig(foo) = 1.0"], "source_name": "libfoo", "repoid": "fedora", "version": "1.0", "release": "1"}]' ;;
+*line:*) echo "libfoo : 1.0 : 1" ;;
+*"-F requires"*) echo gcc ;;
+*) echo libfoo ;;
+esac
+"#,
+        )
+        .unwrap();
+        let fedrq =
+            |branch: &str| sandogasa_fedrq::Fedrq::for_branch(branch).with_stand_in(&script);
+        FedrqResolver {
+            source: fedrq("rawhide"),
+            source_src: None,
+            target: fedrq("epel10"),
+            target_testing: Some(fedrq("epel10").with_repo(Some("@testing".to_string()))),
+            base: Some(fedrq("c10s")),
+            source_graph: None,
+            source_offline: Default::default(),
+            source_online: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_fedrq_resolver_asks_fedrq_for_each_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = standin_resolver(&dir);
+        r.validate().unwrap();
+        let names = |v: Vec<String>| v.contains(&"libfoo".to_string());
+        assert_eq!(r.buildrequires("libfoo").unwrap(), ["gcc"]);
+        assert!(names(r.resolve_source("pkgconfig(foo)").unwrap()), "source");
+        assert!(names(r.resolve_target("pkgconfig(foo)").unwrap()), "target");
+        assert!(r.src_exists("libfoo").unwrap());
+        assert!(r.base_src_exists("libfoo").unwrap());
+        assert_eq!(
+            r.resolve_base_vr("pkgconfig(foo)").unwrap(),
+            [("libfoo".to_string(), "1.0-1".to_string())]
+        );
+        r.subpkg_requires("libfoo").unwrap();
+        let deps = vec!["pkgconfig(foo)".to_string()];
+        let srpms = vec!["libfoo".to_string()];
+        assert_eq!(
+            r.buildrequires_many(&srpms)["libfoo"],
+            Ok(vec!["gcc".to_string()])
+        );
+        assert!(names(
+            r.resolve_source_many(&deps).unwrap()["pkgconfig(foo)"].clone()
+        ));
+        assert!(names(
+            r.resolve_target_many(&deps).unwrap()["pkgconfig(foo)"].clone()
+        ));
+        assert!(!r.resolve_base_vr_many(&deps).unwrap()["pkgconfig(foo)"].is_empty());
+        assert!(r.subpkg_requires_many(&srpms)["libfoo"].is_ok());
+    }
 }

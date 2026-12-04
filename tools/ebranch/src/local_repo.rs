@@ -42,6 +42,19 @@ impl LocalRepo {
     /// fedrq.
     pub fn load(dir: &Path, verbose: bool) -> Result<Self, String> {
         sandogasa_cli::require_tools(&[("rpm", "sudo dnf install rpm", Some("--version"))])?;
+        let fedrq = sandogasa_fedrq::Fedrq::default()
+            .with_repo(Some(format!("@baseurl:file://{}", dir.display())));
+        Self::load_with(dir, verbose, &fedrq, srpm_buildrequires)
+    }
+
+    /// [`LocalRepo::load`], reading binaries from `fedrq` and each
+    /// SRPM's BuildRequires with `buildrequires_of`.
+    fn load_with(
+        dir: &Path,
+        verbose: bool,
+        fedrq: &sandogasa_fedrq::Fedrq,
+        buildrequires_of: impl Fn(&Path) -> Result<Vec<String>, String>,
+    ) -> Result<Self, String> {
         if !dir.join("repodata").is_dir() {
             return Err(format!(
                 "{} has no repodata: mock --localrepo writes it after each build, \
@@ -57,10 +70,8 @@ impl LocalRepo {
             if verbose {
                 eprintln!("[resolve] local build {name}-{vr}");
             }
-            buildrequires.insert(name.clone(), srpm_buildrequires(&srpm)?);
+            buildrequires.insert(name.clone(), buildrequires_of(&srpm)?);
         }
-        let fedrq = sandogasa_fedrq::Fedrq::default()
-            .with_repo(Some(format!("@baseurl:file://{}", dir.display())));
         let binaries = fedrq
             .binaries_info()
             .map_err(|e| format!("reading {}: {e}", dir.display()))?
@@ -504,5 +515,100 @@ mod tests {
             &chosen
         ));
         assert!(!is_chosen(&binary("x", "other", "1-1", &[], &[]), &chosen));
+    }
+
+    #[test]
+    fn what_is_not_local_is_asked_of_the_inner_resolver() {
+        let overlay = LocalOverlay {
+            inner: &Rawhide,
+            local: local(),
+        };
+        overlay.validate().unwrap();
+        assert!(
+            overlay
+                .resolve_target("python3dist(sphinx)")
+                .unwrap()
+                .is_empty()
+        );
+        // Built only here, and on rawhide only.
+        assert!(overlay.src_exists("python-astroid").unwrap());
+        assert!(!overlay.src_exists("local-only").unwrap());
+        assert!(overlay.resolve_base_vr("python3-devel").unwrap().is_empty());
+        assert!(!overlay.base_src_exists("python-astroid").unwrap());
+        let deps = strs(&["python3dist(sphinx)"]);
+        assert!(overlay.resolve_target_many(&deps).unwrap()["python3dist(sphinx)"].is_empty());
+        assert!(
+            overlay
+                .resolve_base_vr_many(&deps)
+                .unwrap()
+                .values()
+                .all(Vec::is_empty)
+        );
+        let requires = overlay.subpkg_requires_many(&strs(&["python-astroid", "python-sphinx"]));
+        assert_eq!(
+            requires["python-astroid"].as_ref().unwrap(),
+            &Vec::<String>::new()
+        );
+        assert_eq!(
+            requires["python-sphinx"].as_ref().unwrap(),
+            &strs(&["python(abi) = 3.14"])
+        );
+        assert_eq!(
+            overlay.local.packages(),
+            BTreeSet::from([
+                "python-astroid".to_string(),
+                "python-sphinx-autoapi".to_string()
+            ])
+        );
+    }
+
+    /// A mock results directory: astroid built twice, the newer failing,
+    /// and repodata a stand-in for fedrq reads.
+    fn results_dir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("repodata")).unwrap();
+        for (nvr, passed) in [
+            ("python-astroid-3.3.8-1.el10", true),
+            ("python-astroid-3.3.9-1.el10", false),
+        ] {
+            let build = dir.path().join(nvr);
+            std::fs::create_dir(&build).unwrap();
+            std::fs::write(build.join(format!("{nvr}.src.rpm")), "").unwrap();
+            if passed {
+                std::fs::write(build.join("success"), "").unwrap();
+            }
+        }
+        dir
+    }
+
+    #[test]
+    fn a_results_directory_is_read_from_its_newest_passing_build() {
+        let dir = results_dir();
+        let script = dir.path().join("fedrq.sh");
+        std::fs::write(
+            &script,
+            r#"echo '[{"name": "python3-astroid", "requires": [], "provides": ["python3dist(astroid) = 3.3.8"], "source_name": "python-astroid", "repoid": "local", "version": "3.3.8", "release": "1.el10"}, {"name": "python3-astroid", "requires": [], "provides": [], "source_name": "python-astroid", "repoid": "local", "version": "3.3.9", "release": "1.el10"}]'"#,
+        )
+        .unwrap();
+        let fedrq = sandogasa_fedrq::Fedrq::default().with_stand_in(&script);
+        let read = std::cell::RefCell::new(Vec::new());
+        let repo = LocalRepo::load_with(dir.path(), true, &fedrq, |srpm| {
+            read.borrow_mut()
+                .push(srpm.file_name().unwrap().to_string_lossy().into_owned());
+            Ok(strs(&["python3-devel"]))
+        })
+        .unwrap();
+        assert_eq!(read.into_inner(), ["python-astroid-3.3.8-1.el10.src.rpm"]);
+        assert_eq!(
+            repo.buildrequires["python-astroid"],
+            strs(&["python3-devel"])
+        );
+        assert_eq!(repo.binaries.len(), 1, "only the chosen build's");
+        // Without repodata it is not a results directory.
+        let bare = tempfile::tempdir().unwrap();
+        let err = LocalRepo::load_with(bare.path(), false, &fedrq, |_| Ok(vec![]))
+            .err()
+            .unwrap();
+        assert!(err.contains("has no repodata"), "{err}");
     }
 }
