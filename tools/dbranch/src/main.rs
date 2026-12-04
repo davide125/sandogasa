@@ -623,6 +623,15 @@ pass it when that check can't run, or to include them anyway."
     },
 }
 
+/// `--deb` paths as given, made absolute against where dbranch was
+/// started. The commands that read them run in `-C`'s directory, so a
+/// relative path would otherwise be looked up there instead.
+fn absolute_debs(debs: Vec<PathBuf>) -> Vec<PathBuf> {
+    debs.into_iter()
+        .map(|deb| std::path::absolute(&deb).unwrap_or(deb))
+        .collect()
+}
+
 fn main() -> ExitCode {
     let cli = sandogasa_cli::parse_with_defaults::<Cli>(env!("CARGO_PKG_NAME"));
     match run(cli.command) {
@@ -653,7 +662,10 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 dry_run,
                 quiet: false,
             };
-            let opts = dbranch::autopkgtest::Options { repo, debs: deb };
+            let opts = dbranch::autopkgtest::Options {
+                repo,
+                debs: absolute_debs(deb),
+            };
             for entry in dbranch::autopkgtest::run(&opts, &ui)? {
                 match entry.verb {
                     Some(verb) => println!("{} answers to {verb}", entry.program),
@@ -685,7 +697,7 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             };
             let opts = dbranch::check::CheckOptions {
                 repo,
-                debs: deb,
+                debs: absolute_debs(deb),
                 json,
             };
             let findings = dbranch::check::run(&opts, &ui)?;

@@ -122,8 +122,60 @@ fn a_dry_run_reads_and_probes_the_package_but_writes_nothing() {
     let repo = package();
     let (ok, out, err) = autopkgtest(repo.path(), bin.path(), &["--dry-run"]);
     assert!(ok, "{out}\n{err}");
-    assert!(out.contains("$ dpkg-deb -c hello_1.0-1_amd64.deb"), "{out}");
+    assert!(out.contains("$ dpkg-deb -c /"), "{out}");
+    assert!(out.contains("/hello_1.0-1_amd64.deb\n"), "{out}");
     assert!(out.contains("/usr/bin/hello answers to help"), "{out}");
     assert!(out.contains("would write"), "{out}");
     assert!(!repo.path().join("debian/tests").exists());
+}
+
+#[test]
+fn a_relative_deb_is_found_from_where_dbranch_was_started_not_from_c() {
+    // A `dpkg-deb` that, like the real one, fails on a path it cannot
+    // open, run from the directory above the package with `-C`.
+    let bin = tempfile::tempdir().unwrap();
+    sandogasa_config::test_support::install_stand_in(
+        &bin.path().join("dpkg-deb"),
+        r#"#!/bin/sh
+[ -f "$2" ] || { echo "cannot read archive '$2'" >&2; exit 2; }
+case "$1" in
+-c) echo '-rwxr-xr-x root/root 40 2026-01-01 00:00 ./usr/bin/hello' ;;
+-x) /bin/mkdir -p "$3/usr/bin"
+    printf '#!/bin/sh\nexit 0\n' > "$3/usr/bin/hello"
+    /bin/chmod 755 "$3/usr/bin/hello" ;;
+-f) case "$3" in Package) echo hello ;; Version) echo 1.0-1 ;; esac ;;
+esac
+"#,
+    );
+    std::os::unix::fs::symlink(which("timeout"), bin.path().join("timeout")).unwrap();
+    let top = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(top.path().join("hello/debian")).unwrap();
+    std::fs::write(top.path().join("hello_1.0-1_all.deb"), "").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dbranch"))
+        .args([
+            "--no-defaults",
+            "autopkgtest",
+            "-C",
+            "hello",
+            "--deb",
+            "hello_1.0-1_all.deb",
+            "--dry-run",
+        ])
+        .current_dir(top.path())
+        .env("PATH", bin.path())
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let (out, err) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        out.contains("/usr/bin/hello answers to --help"),
+        "{out}\n{err}"
+    );
 }

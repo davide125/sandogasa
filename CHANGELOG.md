@@ -17,6 +17,14 @@ process, so the test process never holds it open; `sandogasa-config`'s
 run `scripts/check-stand-ins.sh`, which fails on any other executable
 mode written as a literal (Fixes #316).
 
+### dbranch autopkgtest and check find a relative --deb when given -C
+
+`dbranch autopkgtest -C hello --deb hello_1.0-1_all.deb`, run from the
+directory above the package, failed with "cannot read archive", and
+`dbranch check` did the same: the `dpkg-deb` commands ran in `-C`'s
+directory, where the relative path named nothing. A `--deb` path is
+now taken from where `dbranch` was started, as the shell completed it.
+
 ### dbranch autopkgtest and check go through every step in a dry run
 
 `dbranch autopkgtest --deb hello_1.0-1_amd64.deb --dry-run` always
