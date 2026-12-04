@@ -118,10 +118,49 @@ fn write_graph(path: &str, graph: &deps::DepsGraph) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("writing {path}: {e}"))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// In a test, the lines [`ask`] answers with in place of stdin, in
+    /// order (running out is end of input), and the questions it was
+    /// asked.
+    static ANSWERS: std::cell::RefCell<Option<std::collections::VecDeque<String>>> =
+        const { std::cell::RefCell::new(None) };
+    static ASKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// In a test, the script run in place of `fedrq`.
+    static FEDRQ: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `sandogasa_review::ask`, or in a test the next scripted line.
+fn ask(summary: &str, menu: &Menu) -> Result<Answer, String> {
+    #[cfg(test)]
+    if let Some(line) = ANSWERS.with(|a| a.borrow_mut().as_mut().map(|q| q.pop_front())) {
+        ASKED.with(|a| a.borrow_mut().push(summary.to_string()));
+        return Ok(line
+            .and_then(|l| sandogasa_review::parse_answer(&l, menu))
+            .unwrap_or(Answer::Quit));
+    }
+    sandogasa_review::ask(summary, menu)
+}
+
+/// fedrq on the closure's branch and repository, once it is known to
+/// be installed (in a test, the stand-in this thread set).
+fn fedrq_for(c: &Closure) -> Result<sandogasa_fedrq::Fedrq, String> {
+    let fedrq = sandogasa_fedrq::Fedrq::default()
+        .with_branch(Some(c.branch.clone()))
+        .with_repo(c.repo.clone());
+    #[cfg(test)]
+    if let Some(script) = FEDRQ.with(|f| f.borrow().clone()) {
+        return Ok(fedrq.with_stand_in(script));
+    }
+    sandogasa_cli::require_tools(&[("fedrq", "sudo dnf install fedrq", Some("--version"))])?;
+    Ok(fedrq)
+}
+
 /// A two-way question with `a` (this answer for the rest) and `q`
 /// (stop asking) open: `ask` over a fixed pair of choices.
 fn ask_pair(summary: &str, choices: &[Choice; 2], default: char) -> Result<Answer, String> {
-    sandogasa_review::ask(
+    ask(
         summary,
         &Menu {
             choices,
@@ -160,10 +199,7 @@ fn walk_new(
     owned: &BTreeSet<String>,
     verbose: bool,
 ) -> Result<(deps::DepsReport, usize, usize), String> {
-    sandogasa_cli::require_tools(&[("fedrq", "sudo dnf install fedrq", Some("--version"))])?;
-    let fedrq = sandogasa_fedrq::Fedrq::default()
-        .with_branch(Some(c.branch.clone()))
-        .with_repo(c.repo.clone());
+    let fedrq = fedrq_for(c)?;
     let query = deps::GraphBackedQuery::new(&fedrq, graph);
     let (from, base) = walk_filters(c);
     let (report, new_graph) = deps::walk(
@@ -464,10 +500,7 @@ fn offer_watching(
     if foreign.is_empty() || candidates.is_empty() {
         return Ok(Vec::new());
     }
-    sandogasa_cli::require_tools(&[("fedrq", "sudo dnf install fedrq", Some("--version"))])?;
-    let fedrq = sandogasa_fedrq::Fedrq::default()
-        .with_branch(Some(c.branch.clone()))
-        .with_repo(c.repo.clone());
+    let fedrq = fedrq_for(c)?;
     let into = opts.into.clone().unwrap_or_else(|| resolve(&c.keeps[0]));
     let maintainer = sandogasa_inventory::load(&resolve(&c.keeps[0]))?
         .inventory
@@ -493,7 +526,7 @@ fn offer_watching(
             Choice::with('e', "essential", Arg::Optional("inventory")),
             Choice::new('t', "triage"),
         ];
-        let answer = sandogasa_review::ask(
+        let answer = ask(
             &format!(
                 "{cand} is needed by closure package(s) you do not own: {} — make {first} essential?",
                 needers.join(", ")
@@ -584,6 +617,12 @@ fn format_closure(r: &ClosureReport) -> String {
 
 /// The `reconcile` subcommand.
 pub fn run(opts: &Options) -> Result<Report, String> {
+    let interactive = !opts.yes && !opts.json && std::io::stdin().is_terminal();
+    run_with(opts, interactive)
+}
+
+/// [`run`], asking only when `interactive`.
+fn run_with(opts: &Options, interactive: bool) -> Result<Report, String> {
     let ws = opts.ws;
     let resolve = |p: &str| ws.dir.join(p).to_string_lossy().into_owned();
     let owned_path = ws
@@ -599,8 +638,6 @@ pub fn run(opts: &Options) -> Result<Report, String> {
             retired.extend(names_of(&path)?);
         }
     }
-    let interactive = !opts.yes && !opts.json && std::io::stdin().is_terminal();
-
     let mut report = Report::default();
     for c in &ws.closures {
         let r = reconcile_closure(opts, c, &owned, &retired, interactive)?;
@@ -948,5 +985,176 @@ mod tests {
         let (from, base) = walk_filters(&ws.closures[0]);
         assert_eq!(from.into_iter().collect::<Vec<_>>(), ["epel"]);
         assert_eq!(base, ["fedrq-almalinux-"]);
+    }
+
+    /// Answers the prompts with `lines` and runs a stand-in for fedrq:
+    /// the walk's queries find nothing, `subpkgs` names `bins` and
+    /// `whatrequires` names `needers`. [`unscript`] undoes it.
+    fn script(lines: &[&str], bins: &[&str], needers: &[&str]) -> tempfile::TempDir {
+        let print = |names: &[&str]| match names {
+            [] => ":".to_string(),
+            _ => format!("printf '%s\\n' {}", names.join(" ")),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let fedrq = dir.path().join("fedrq.sh");
+        std::fs::write(
+            &fedrq,
+            format!(
+                "case \"$*\" in\n\
+                 *json:*) echo '[]' ;;\n\
+                 *whatrequires*) {} ;;\n\
+                 *subpkgs*) {} ;;\n\
+                 esac\n",
+                print(needers),
+                print(bins)
+            ),
+        )
+        .unwrap();
+        FEDRQ.with(|f| *f.borrow_mut() = Some(fedrq));
+        ANSWERS.with(|a| *a.borrow_mut() = Some(lines.iter().map(|l| l.to_string()).collect()));
+        ASKED.with(|a| a.borrow_mut().clear());
+        dir
+    }
+
+    /// Ends [`script`], returning the questions asked.
+    fn unscript() -> Vec<String> {
+        FEDRQ.with(|f| *f.borrow_mut() = None);
+        ANSWERS.with(|a| *a.borrow_mut() = None);
+        ASKED.with(|a| std::mem::take(&mut *a.borrow_mut()))
+    }
+
+    #[test]
+    fn a_new_keep_is_walked_and_the_graph_written() {
+        let (dir, ws) = workspace(&["app-a", "lib-l"], &["app-a", "crate-c", "lib-l"], true);
+        let mut opts = options(&ws, false);
+        opts.verbose = true;
+        let _fedrq = script(&[], &[], &[]);
+        let report = run_with(&opts, false);
+        unscript();
+        let c = &report.unwrap().closures[0];
+        assert_eq!(c.new_keeps, ["lib-l"]);
+        let graph = read_graph(dir.path().join("graph.json").to_str().unwrap()).unwrap();
+        assert!(
+            graph.roots.contains(&"lib-l".to_string()),
+            "{:?}",
+            graph.roots
+        );
+        assert!(format_closure(c).contains("resolved live"));
+    }
+
+    #[test]
+    fn a_new_derived_package_made_essential_is_filed_as_a_keep_and_walked() {
+        let (dir, ws) = workspace(&["app-a"], &["app-a", "crate-c", "lib-l"], true);
+        let _fedrq = script(&["e"], &[], &[]);
+        let report = run_with(&options(&ws, false), true);
+        let asked = unscript();
+        let c = &report.unwrap().closures[0];
+        assert_eq!(c.promoted, ["crate-c"]);
+        assert!(c.derived_added.is_empty(), "{c:?}");
+        assert_eq!(c.new_keeps, ["crate-c"]);
+        assert!(names(&dir, "keeps.toml").contains(&"crate-c".to_string()));
+        assert!(
+            asked[0].starts_with("crate-c now rides in the derived inventory"),
+            "{asked:?}"
+        );
+    }
+
+    #[test]
+    fn a_dry_run_promotes_without_filing() {
+        let (dir, ws) = workspace(&["app-a"], &["app-a", "crate-c", "lib-l"], true);
+        let _fedrq = script(&["e"], &[], &[]);
+        let report = run_with(&options(&ws, true), true);
+        unscript();
+        assert_eq!(report.unwrap().closures[0].promoted, ["crate-c"]);
+        assert_eq!(names(&dir, "keeps.toml"), ["app-a"]);
+    }
+
+    #[test]
+    fn answering_all_takes_the_default_for_the_rest() {
+        let (_dir, ws) = workspace(&["app-a"], &["app-a", "crate-c", "lib-l"], true);
+        let _fedrq = script(&["a"], &[], &[]);
+        let report = run_with(&options(&ws, false), true);
+        let asked = unscript();
+        let report = report.unwrap();
+        assert_eq!(report.closures[0].derived_added, ["crate-c"]);
+        assert!(report.closures[0].promoted.is_empty());
+        // Nothing needs lib-l in the stand-in's answers, so the triage
+        // offers no package to watch.
+        assert!(report.watched.is_empty());
+        assert_eq!(asked.len(), 1, "{asked:?}");
+    }
+
+    #[test]
+    fn a_keep_only_devel_edges_carry_can_be_demoted() {
+        let (dir, ws) = workspace(&["app-a", "crate-c"], &["app-a", "crate-c", "lib-l"], true);
+        let _fedrq = script(&["d"], &[], &[]);
+        let report = run_with(&options(&ws, false), true);
+        let asked = unscript();
+        let c = &report.unwrap().closures[0];
+        assert_eq!(c.demoted, ["crate-c"], "{asked:?}");
+        assert_eq!(names(&dir, "keeps.toml"), ["app-a"]);
+        // Demoted, it rides in the derived inventory; the next question
+        // met the end of the answers and took the defaults.
+        assert_eq!(c.derived_added, ["crate-c"]);
+        assert!(
+            asked[0].contains("only devel-only edges carry"),
+            "{asked:?}"
+        );
+    }
+
+    #[test]
+    fn a_keep_kept_at_the_demote_question_stays() {
+        let (dir, ws) = workspace(&["app-a", "crate-c"], &["app-a", "crate-c", "lib-l"], true);
+        let _fedrq = script(&["k"], &[], &[]);
+        let report = run_with(&options(&ws, false), true);
+        unscript();
+        assert!(report.unwrap().closures[0].demoted.is_empty());
+        assert_eq!(names(&dir, "keeps.toml"), ["app-a", "crate-c"]);
+    }
+
+    #[test]
+    fn a_candidate_a_foreign_closure_package_needs_can_be_watched() {
+        let (dir, ws) = workspace(&["app-a"], &["app-a", "crate-c", "lib-l"], true);
+        // Ride crate-c along, then make tool-t, which needs lib-l,
+        // essential.
+        let _fedrq = script(&["r", "e"], &["lib-l"], &["tool-t"]);
+        let report = run_with(&options(&ws, false), true);
+        let asked = unscript();
+        let report = report.unwrap();
+        assert_eq!(report.watched.len(), 1, "{asked:?}");
+        assert_eq!(report.watched[0].candidate, "lib-l");
+        assert_eq!(report.watched[0].keep, "tool-t");
+        assert!(names(&dir, "keeps.toml").contains(&"tool-t".to_string()));
+        // The closure ran again, walking tool-t.
+        assert_eq!(report.closures.len(), 2);
+        assert_eq!(report.closures[1].new_keeps, ["tool-t"]);
+        assert!(
+            asked[1].contains("lib-l is needed by closure package(s) you do not own: tool-t"),
+            "{asked:?}"
+        );
+    }
+
+    #[test]
+    fn a_watch_offer_can_be_sent_to_the_triage_or_stop_the_asking() {
+        for answer in ["t", "q"] {
+            let (dir, ws) = workspace(&["app-a"], &["app-a", "crate-c", "lib-l"], true);
+            let _fedrq = script(&["r", answer], &["lib-l"], &["tool-t"]);
+            let report = run_with(&options(&ws, false), true);
+            unscript();
+            let report = report.unwrap();
+            assert!(report.watched.is_empty(), "{answer}");
+            assert_eq!(report.triage_candidates, ["lib-l"], "{answer}");
+            assert_eq!(names(&dir, "keeps.toml"), ["app-a"], "{answer}");
+        }
+    }
+
+    #[test]
+    fn no_watch_is_offered_for_a_package_only_owned_ones_need() {
+        let (_dir, ws) = workspace(&["app-a"], &["app-a", "crate-c", "lib-l"], true);
+        let _fedrq = script(&["r"], &["lib-l"], &["crate-c"]);
+        let report = run_with(&options(&ws, false), true);
+        let asked = unscript();
+        assert!(report.unwrap().watched.is_empty());
+        assert_eq!(asked.len(), 1, "{asked:?}");
     }
 }

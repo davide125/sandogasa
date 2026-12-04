@@ -309,4 +309,128 @@ mod tests {
             vec![&"archived-shipped"]
         );
     }
+
+    #[test]
+    fn a_tag_that_is_not_a_release_tag_does_not_match() {
+        let r = &[10];
+        // Not a release tag.
+        assert!(!release_tag_matches(
+            "hyperscale10s-packages-main-testing",
+            Sig::Hyperscale,
+            r
+        ));
+        // No version after the prefix.
+        assert!(!release_tag_matches(
+            "hyperscale-packages-main-release",
+            Sig::Hyperscale,
+            r
+        ));
+        // Another SIG's tag.
+        assert!(!release_tag_matches(
+            "proposed_updates10s-packages-main-release",
+            Sig::Hyperscale,
+            r
+        ));
+    }
+
+    #[test]
+    fn the_release_tag_glob_starts_with_the_sig_prefix() {
+        assert_eq!(release_tag_glob(Sig::Hyperscale), "hyperscale*-release");
+        assert_eq!(
+            release_tag_glob(Sig::ProposedUpdates),
+            format!("{}*-release", Sig::ProposedUpdates.tag_prefix())
+        );
+    }
+
+    /// A stand-in for `koji` that lists Hyperscale's release tags, an
+    /// el8 one among them, and the packages in the two that count.
+    fn stand_in_koji() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("koji.sh"),
+            r#"case "$*" in
+*list-tags*) printf '%s\n' hyperscale10s-packages-main-release hyperscale9s-packages-main-release hyperscale8s-packages-main-release ;;
+*hyperscale10s-packages-main-release*) printf '%s\n' "systemd-257-1.hs.el10 hyperscale10s-packages-main-release me" "ethtool-6.18-1.hs.el10 hyperscale10s-packages-main-release me" ;;
+*hyperscale9s-packages-main-release*) echo "systemd-252-1.hs.el9 hyperscale9s-packages-main-release me" ;;
+*) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn shipped_packages_are_those_in_the_releases_tags() {
+        let dir = stand_in_koji();
+        sandogasa_koji::set_stand_in(Some(dir.path().join("koji.sh")));
+        let shipped = shipped_packages(Sig::Hyperscale, &[9, 10], true);
+        let only_10 = shipped_packages(Sig::Hyperscale, &[10], false);
+        sandogasa_koji::set_stand_in(None);
+        assert_eq!(shipped.unwrap(), set(&["ethtool", "systemd"]));
+        assert_eq!(only_10.unwrap(), set(&["ethtool", "systemd"]));
+    }
+
+    #[test]
+    fn shipped_packages_fails_when_koji_does() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("koji.sh"), "exit 1\n").unwrap();
+        sandogasa_koji::set_stand_in(Some(dir.path().join("koji.sh")));
+        let shipped = shipped_packages(Sig::Hyperscale, &[10], false);
+        sandogasa_koji::set_stand_in(None);
+        assert!(shipped.is_err());
+    }
+
+    fn inventory(packages: &[(&str, Option<&str>, Option<&str>)]) -> Inventory {
+        let mut toml =
+            String::from("[inventory]\nname = \"t\"\ndescription = \"t\"\nmaintainer = \"t\"\n");
+        for (name, unshipped, archived_builds) in packages {
+            toml.push_str(&format!("\n[[package]]\nname = \"{name}\"\n"));
+            if let Some(reason) = unshipped {
+                toml.push_str(&format!("unshipped = \"{reason}\"\n"));
+            }
+            if let Some(reason) = archived_builds {
+                toml.push_str(&format!("archived_builds = \"{reason}\"\n"));
+            }
+        }
+        sandogasa_inventory::parse(&toml).unwrap()
+    }
+
+    #[test]
+    fn mark_sets_both_markers_and_clears_stale_ones() {
+        let mut inv = inventory(&[
+            ("archived-gone", None, None),
+            ("archived-shipped", Some("stale"), None),
+            ("revived", None, Some("stale")),
+        ]);
+        let synced = vec![
+            "archived-gone".to_string(),
+            "archived-shipped".to_string(),
+            "revived".to_string(),
+        ];
+        let outcome = mark(
+            &mut inv,
+            &synced,
+            &set(&["archived-gone", "archived-shipped"]),
+            &set(&["archived-shipped", "revived"]),
+        );
+        assert_eq!(outcome.unshipped, vec!["archived-gone"]);
+        assert_eq!(outcome.archived_builds, vec!["archived-shipped"]);
+        // archived-gone gains unshipped; archived-shipped loses its stale
+        // unshipped and gains archived_builds; revived loses archived_builds.
+        assert_eq!(outcome.changed, 4);
+        let pkg = |n: &str| inv.find_package(n).unwrap().clone();
+        assert!(pkg("archived-gone").unshipped.is_some());
+        assert!(pkg("archived-shipped").unshipped.is_none());
+        assert!(pkg("archived-shipped").archived_builds.is_some());
+        assert!(pkg("revived").archived_builds.is_none());
+        // A second run changes nothing.
+        let again = mark(
+            &mut inv,
+            &synced,
+            &set(&["archived-gone", "archived-shipped"]),
+            &set(&["archived-shipped", "revived"]),
+        );
+        assert_eq!(again.changed, 0);
+    }
 }

@@ -218,4 +218,68 @@ mod tests {
         );
         assert!(ws.defaults_for("export", None).unwrap().is_none());
     }
+
+    #[test]
+    fn act_and_announce_read_the_cull_list() {
+        let ws = sample();
+        let t = ws.defaults_for("act", None).unwrap().unwrap();
+        assert_eq!(
+            t["inventory"].as_array().unwrap()[0].as_str(),
+            Some("/data/cull.toml")
+        );
+        assert_eq!(t["personal"].as_str(), Some("/data/direct.toml"));
+        assert_eq!(t["user"].as_str(), Some("salimma"));
+        let t = ws.defaults_for("announce", None).unwrap().unwrap();
+        assert_eq!(
+            t["inventory"].as_array().unwrap()[0].as_str(),
+            Some("/data/cull.toml")
+        );
+        assert_eq!(t["user"].as_str(), Some("salimma"));
+        assert!(t.get("personal").is_none());
+    }
+
+    #[test]
+    fn deps_defaults_walk_the_closure_and_fix_the_owned_inventory() {
+        let mut ws = sample();
+        let t = ws.defaults_for("deps", None).unwrap().unwrap();
+        assert_eq!(t["inventory"].as_array().unwrap().len(), 2);
+        assert_eq!(t["graph"].as_str(), Some("/data/graph.json"));
+        assert_eq!(t["output"].as_str(), Some("/data/closure.toml"));
+        assert_eq!(t["fixpoint"].as_str(), Some("/data/direct.toml"));
+        assert_eq!(t["branch"].as_str(), Some("rawhide"));
+        assert!(t.get("base-repo").is_none());
+        assert!(t.get("runtime-only").is_none());
+        // A closure with base repositories and runtime-only set passes
+        // both on as flags.
+        ws.closures[0].base_repo = vec!["@koji:f44-build".to_string()];
+        ws.closures[0].runtime_only = true;
+        let t = ws.defaults_for("deps", None).unwrap().unwrap();
+        assert_eq!(
+            t["base-repo"].as_array().unwrap()[0].as_str(),
+            Some("@koji:f44-build")
+        );
+        assert_eq!(t["runtime-only"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn unkeep_dependents_and_derive_take_the_closure_s_files() {
+        let ws = sample();
+        let t = ws.defaults_for("unkeep", None).unwrap().unwrap();
+        assert_eq!(t["inventory"].as_array().unwrap().len(), 2);
+        assert_eq!(t["graph"].as_str(), Some("/data/graph.json"));
+        assert_eq!(
+            t["deps"].as_array().unwrap()[0].as_str(),
+            Some("/data/essential-deps.toml")
+        );
+        let t = ws.defaults_for("dependents", None).unwrap().unwrap();
+        assert_eq!(t["inventory"].as_array().unwrap().len(), 2);
+        assert_eq!(t["graph"].as_str(), Some("/data/graph.json"));
+        assert!(t.get("deps").is_none());
+        let t = ws.defaults_for("derive", None).unwrap().unwrap();
+        assert_eq!(t["owned"].as_str(), Some("/data/direct.toml"));
+        assert_eq!(t["output"].as_str(), Some("/data/essential-deps.toml"));
+        for sub in ["deps", "unkeep", "dependents", "derive"] {
+            assert!(ws.defaults_for(sub, Some("nope")).is_err(), "{sub}");
+        }
+    }
 }
