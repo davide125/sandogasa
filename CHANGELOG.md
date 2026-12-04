@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### `fedora-review-digest` suggests, rather than requires, the gcc and cmake a Rust crate's dependencies bring
+
+A digest of review 2350145 (`rust-aws-lc-sys`) held approval on
+`fedora-review`'s "No gcc, gcc-c++ or clang found in BuildRequires",
+though the build had both compilers: the crate builds C through the
+`cc` crate, and `rust-cc-devel` requires `/usr/bin/gcc` and
+`/usr/bin/g++`. For a `rust2rpm` package whose buildroot had
+`rust-cc-devel`, whichever dependency asked for it, the finding now
+appears under a new "Suggestions, not required for approval" heading,
+saying where the compilers come from and suggesting the one the code
+needs be listed anyway, as the Rust SIG finds that useful. A buildroot
+with `rust-cmake-devel`, from the `cmake` crate, gets the same
+suggestion for `cmake`, though `fedora-review` has no check for it. A
+spec that already names the tool gets no suggestion (Resolves #364).
+
 ### `sandogasa-koji` can run a stand-in for koji in other crates' tests
 
 A tool's test of code that asks Koji through `sandogasa-koji` could not

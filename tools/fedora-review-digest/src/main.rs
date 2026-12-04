@@ -458,7 +458,7 @@ fn run(cli: &DigestArgs) -> Result<String, String> {
         );
         eprint!(
             "{}",
-            checklist::render_review(review.spec.generator, &items, &issues)
+            checklist::render_review(review.spec.generator, &items, &issues, &review.suggestions)
         );
         show_static_deps(&review);
         eprintln!("\n── confirm each item ──");
@@ -466,7 +466,8 @@ fn run(cli: &DigestArgs) -> Result<String, String> {
         finalize_issues(&mut issues)?;
     }
 
-    let review_block = checklist::render_review(review.spec.generator, &items, &issues);
+    let review_block =
+        checklist::render_review(review.spec.generator, &items, &issues, &review.suggestions);
     let post_block = checklist::render_post_import(
         review.spec.generator,
         &review.upstream_name,

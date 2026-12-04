@@ -332,6 +332,18 @@ already decides is read from its output, never re-run.
   (`…/usr/share/cargo/registry/<crate>/`) that's also `%doc`/`%license`
   (LICENSE, README, …) is listed twice by design. Remaining issues are
   resolved interactively — keep, explain, or remove (see Usage).
+- **suggestions** — build tools a `rust2rpm` crate's dependencies
+  bring into the buildroot, which the spec does not name: gcc and
+  gcc-c++ through the `cc` crate (`rust-cc-devel` requires them), and
+  cmake through the `cmake` crate (`rust-cmake-devel`). The buildroot
+  decides: the `-devel` package in `results/installed_pkgs.log`,
+  whichever dependency asked for it. Each is listed under "Suggestions,
+  not required for approval", saying where the tool comes from and
+  suggesting it be named anyway; it does not hold approval.
+  `fedora-review`'s `CheckGccBuildRequires` failure moves there from
+  the issues. A spec whose `BuildRequires` already name the tool (for
+  `cc`, any of gcc, gcc-c++ or clang, or their `/usr/bin` paths) gets
+  no suggestion.
 
 A package is **APPROVED** when no checklist item is `-1` and every issue
 is addressed (explained or removed); caveats (🫤) don't block.

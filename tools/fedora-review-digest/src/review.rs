@@ -91,6 +91,11 @@ pub struct Review {
     pub rpmlint_clean: bool,
     /// fedora-review MUST failures.
     pub issues: Vec<Issue>,
+    /// What the reviewer may suggest without holding approval: build
+    /// tools a rust2rpm crate's own dependencies bring into the
+    /// buildroot, which the spec could still name (see
+    /// [`build_tool_suggestions`]).
+    pub suggestions: Vec<String>,
     /// For a binary crate, the statically-linked dependency license
     /// evidence (build-log summary vs the spec's folded `License:`);
     /// `None` for a library crate or when the section can't be found.
@@ -183,6 +188,13 @@ impl Review {
             .map(parse_issues)
             .unwrap_or_default();
         issues.retain(|i| !is_benign(spec.generator, i));
+        let installed = std::fs::read_to_string(dir.join("results/installed_pkgs.log")).ok();
+        let suggestions = match (spec.generator, &installed) {
+            (Generator::Rust2Rpm, Some(installed)) => {
+                build_tool_suggestions(&spec_text, installed, &mut issues)
+            }
+            _ => Vec::new(),
+        };
 
         // For a binary crate, gather the static-dep license evidence: the
         // spec's folded-License section, checked against the build log's
@@ -214,6 +226,7 @@ impl Review {
             build_ok,
             rpmlint_clean,
             issues,
+            suggestions,
             static_deps,
             license_files: (spec_generator == Generator::Pyp2Spec)
                 .then(|| license_files(dir))
@@ -675,6 +688,103 @@ pub fn is_benign_instdir_dup(issue: &Issue) -> bool {
     }
     let note = issue.note.as_deref().unwrap_or("");
     note.contains("/usr/share/cargo/registry/")
+}
+
+/// What a rust2rpm review suggests rather than requires: a build tool
+/// a crate's dependencies bring into the buildroot (gcc through the
+/// `cc` crate, cmake through `cmake`), which the spec does not name.
+/// The Rust SIG still finds naming them useful, so it is suggested,
+/// but the build has them without it: fedora-review's demand for a
+/// compiler (`CheckGccBuildRequires`) is moved out of `issues`, where
+/// it would hold approval, into the suggestion.
+///
+/// Decided by the buildroot (`installed`, the review's
+/// `results/installed_pkgs.log`): the crate's `-devel` package there
+/// brings the tool, whichever dependency asked for it, directly or
+/// not.
+pub fn build_tool_suggestions(spec: &str, installed: &str, issues: &mut Vec<Issue>) -> Vec<String> {
+    let installed = installed_names(installed);
+    let required = build_requires(spec);
+    let mut suggestions = Vec::new();
+    for tool in BUILD_TOOL_CRATES {
+        if !installed.contains(tool.devel) {
+            continue;
+        }
+        if tool.named_by.iter().any(|n| required.contains(*n)) {
+            continue;
+        }
+        if let Some(check) = tool.check {
+            issues.retain(|i| i.name != check);
+        }
+        suggestions.push(tool.suggestion.to_string());
+    }
+    suggestions
+}
+
+/// A build tool a crate gets from another crate's `-devel` package.
+struct BuildToolCrate {
+    /// The package that requires the tool.
+    devel: &'static str,
+    /// The spec BuildRequires that already name it.
+    named_by: &'static [&'static str],
+    /// The fedora-review check that asks for it, if any.
+    check: Option<&'static str>,
+    /// What the review says.
+    suggestion: &'static str,
+}
+
+const BUILD_TOOL_CRATES: [BuildToolCrate; 2] = [
+    BuildToolCrate {
+        devel: "rust-cc-devel",
+        named_by: &[
+            "gcc",
+            "gcc-c++",
+            "clang",
+            "/usr/bin/cc",
+            "/usr/bin/c++",
+            "/usr/bin/gcc",
+            "/usr/bin/g++",
+            "/usr/bin/clang",
+            "/usr/bin/clang++",
+        ],
+        check: Some("CheckGccBuildRequires"),
+        suggestion: "gcc and gcc-c++ come from rust-cc-devel (the cc crate), which requires \
+                     them; consider listing the compiler the C or C++ code needs explicitly \
+                     (BuildRequires: gcc, or gcc-c++ for C++)",
+    },
+    BuildToolCrate {
+        devel: "rust-cmake-devel",
+        named_by: &["cmake", "/usr/bin/cmake"],
+        check: None,
+        suggestion: "cmake comes from rust-cmake-devel (the cmake crate), which requires it; \
+                     consider listing BuildRequires: cmake explicitly",
+    },
+];
+
+/// The package names in a mock `installed_pkgs.log`, whose lines start
+/// with each package's NEVRA (`rust-cc-devel-1.4.6-1.fc46.noarch …`).
+fn installed_names(log: &str) -> std::collections::BTreeSet<String> {
+    log.lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter_map(|nevra| nevra.rsplitn(3, '-').nth(2))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The names a spec's `BuildRequires:` lines ask for, without
+/// versions; the tag in any case, as rpm reads it, and the names in a
+/// rich dependency (`(gcc or clang)`) each on their own.
+fn build_requires(spec: &str) -> std::collections::BTreeSet<String> {
+    spec.lines()
+        .filter_map(|l| {
+            let (tag, rest) = l.trim().split_once(':')?;
+            tag.eq_ignore_ascii_case("BuildRequires").then_some(rest)
+        })
+        .flat_map(|rest| rest.split([' ', ',', '\t', '(', ')']))
+        .filter(|w| !w.is_empty() && !w.starts_with(['<', '>', '=']))
+        .filter(|w| !w.starts_with(|c: char| c.is_ascii_digit()))
+        .map(str::to_string)
+        .collect()
 }
 
 /// The `%global pkg_name <name>` a cabal-rpm spec defines, if any.
@@ -1228,5 +1338,89 @@ Source0:        https://hackage.haskell.org/package/%{pkgver}/%{pkgver}.tar.gz
             note: Some("/usr/share/cargo/registry/foo-1.0/LICENSE.txt".to_string()),
         };
         assert!(!is_benign_instdir_dup(&unrelated));
+    }
+
+    fn gcc_issue() -> Issue {
+        Issue {
+            name: "CheckGccBuildRequires".into(),
+            text: "If your application is a C or C++ application you must list a BuildRequires against gcc, gcc-c++ or clang.".into(),
+            note: Some("No gcc, gcc-c++ or clang found in BuildRequires".into()),
+        }
+    }
+
+    const BUILDROOT: &str = "\
+        rust-cc-devel-1.4.6-1.fc46.noarch 1790606225 413211 installed\n\
+        rust-cmake-devel-0.1.58-2.fc45.noarch 1784330937 63533 installed\n\
+        gcc-16.2.1-3.fc46.x86_64 1793307127 127707894 installed\n";
+
+    const SPEC: &str =
+        "Name: rust-aws-lc-sys\nBuildRequires:  cargo-rpm-macros >= 24\nBuildRequires:  nasm\n";
+
+    #[test]
+    fn a_compiler_the_cc_crate_brings_is_suggested_not_required() {
+        let mut issues = vec![gcc_issue()];
+        let suggestions = build_tool_suggestions(SPEC, BUILDROOT, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(
+            suggestions,
+            [
+                "gcc and gcc-c++ come from rust-cc-devel (the cc crate), which requires them; \
+                 consider listing the compiler the C or C++ code needs explicitly \
+                 (BuildRequires: gcc, or gcc-c++ for C++)",
+                "cmake comes from rust-cmake-devel (the cmake crate), which requires it; \
+                 consider listing BuildRequires: cmake explicitly",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tool_the_spec_names_is_not_suggested_again() {
+        for named in [
+            "BuildRequires:  gcc\nBuildRequires:  cmake >= 3.20\n",
+            "Buildrequires: (gcc or clang)\nBUILDREQUIRES: /usr/bin/cmake\n",
+            "BuildRequires: /usr/bin/g++, cmake\n",
+        ] {
+            let spec = format!("{SPEC}{named}");
+            let mut issues = Vec::new();
+            let suggestions = build_tool_suggestions(&spec, BUILDROOT, &mut issues);
+            assert!(suggestions.is_empty(), "{named}: {suggestions:?}");
+        }
+    }
+
+    #[test]
+    fn without_the_devel_package_in_the_buildroot_the_finding_stays() {
+        let mut issues = vec![gcc_issue()];
+        let no_cc = "gcc-16.2.1-3.fc46.x86_64 1793307127 127707894 installed\n";
+        assert!(build_tool_suggestions(SPEC, no_cc, &mut issues).is_empty());
+        assert_eq!(issues, [gcc_issue()]);
+        assert!(build_tool_suggestions(SPEC, "", &mut issues).is_empty());
+        assert_eq!(issues, [gcc_issue()]);
+    }
+
+    #[test]
+    fn a_rust_review_reads_its_suggestions_from_the_review_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |rel: &str, text: &str| {
+            let p = dir.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        at(
+            "srpm/rust-aws-lc-sys.spec",
+            &format!("# Generated by rust2rpm 28\n{SPEC}Version: 0.45.0\nLicense: ISC\n"),
+        );
+        at("results/installed_pkgs.log", BUILDROOT);
+        at(
+            "review.json",
+            r#"{"issues": [{"name": "CheckGccBuildRequires", "result": "fail",
+               "text": "C or C++", "note": "No gcc, gcc-c++ or clang found in BuildRequires"}]}"#,
+        );
+        let r = Review::from_dir(dir.path()).unwrap();
+        assert_eq!(r.suggestions.len(), 2, "{:?}", r.suggestions);
+        assert!(
+            !r.issues.iter().any(|i| i.name == "CheckGccBuildRequires"),
+            "{:?}",
+            r.issues
+        );
     }
 }

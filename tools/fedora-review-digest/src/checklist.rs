@@ -746,6 +746,20 @@ fn render_issues(issues: &[ReviewedIssue]) -> String {
     out
 }
 
+/// Suggestions that do not hold approval, followed by a blank line;
+/// nothing when there are none.
+fn render_suggestions(suggestions: &[String]) -> String {
+    if suggestions.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("Suggestions, not required for approval:\n");
+    for s in suggestions {
+        out.push_str(&format!("- {s}\n"));
+    }
+    out.push('\n');
+    out
+}
+
 /// The marked checklist and the verdict.
 fn render_marks(items: &[Item], issues: &[ReviewedIssue]) -> String {
     let mut out = String::new();
@@ -769,14 +783,20 @@ fn render_marks(items: &[Item], issues: &[ReviewedIssue]) -> String {
 
 /// Render the condensed-review block (the part between the first and
 /// second `===`): intro line, any open MUST issues to address, any issues
-/// the reviewer addressed (with their justification), the marked
-/// checklist, and the verdict.
-pub fn render_review(generator: Generator, items: &[Item], issues: &[ReviewedIssue]) -> String {
+/// the reviewer addressed (with their justification), any suggestions
+/// that do not hold approval, the marked checklist, and the verdict.
+pub fn render_review(
+    generator: Generator,
+    items: &[Item],
+    issues: &[ReviewedIssue],
+    suggestions: &[String],
+) -> String {
     let mut out = format!(
         "Package was generated with {}, simplifying the review.\n\n",
         generator_name(generator)
     );
     out.push_str(&render_issues(issues));
+    out.push_str(&render_suggestions(suggestions));
     out.push_str(&render_marks(items, issues));
     out
 }
@@ -919,6 +939,7 @@ mod tests {
             build_ok,
             rpmlint_clean: true,
             issues,
+            suggestions: Vec::new(),
             static_deps: None,
         }
     }
@@ -1253,7 +1274,7 @@ mod tests {
         r.upstream_has_tests = Some(false);
         let items = infer(&r, Some("0.6.10"));
         assert_eq!(items.len(), 7);
-        let block = render_review(r.spec.generator, &items, &[]);
+        let block = render_review(r.spec.generator, &items, &[], &r.suggestions);
         assert!(block.contains("generated with cabal-rpm"));
         // No suite to run is a caveat with the reason filled in, not a pass.
         assert!(block.contains(
@@ -1292,7 +1313,12 @@ mod tests {
         assert_eq!(items.len(), 7);
         assert!(items.iter().all(|i| i.mark == Mark::Pass));
         assert!(approved(&items, &reviewed(&r.issues)));
-        let block = render_review(r.spec.generator, &items, &reviewed(&r.issues));
+        let block = render_review(
+            r.spec.generator,
+            &items,
+            &reviewed(&r.issues),
+            &r.suggestions,
+        );
         assert!(block.contains("generated with rust2rpm"));
         assert!(block.contains("✅ package complies with Rust Packaging Guidelines"));
         // Evidence notes on the version + license items.
@@ -1314,7 +1340,12 @@ mod tests {
         assert_eq!(lic.mark, Mark::Caveat);
         // Caveats alone still approve.
         assert!(approved(&items, &reviewed(&r.issues)));
-        let block = render_review(r.spec.generator, &items, &reviewed(&r.issues));
+        let block = render_review(
+            r.spec.generator,
+            &items,
+            &reviewed(&r.issues),
+            &r.suggestions,
+        );
         assert!(
             block.contains("🫤 test suite is run and all unit tests pass (disabled — justify)")
         );
@@ -1446,7 +1477,12 @@ mod tests {
         let items = infer(&r, Some("1.0"));
         assert_eq!(items[1].mark, Mark::Fail);
         assert!(!approved(&items, &reviewed(&r.issues)));
-        let block = render_review(r.spec.generator, &items, &reviewed(&r.issues));
+        let block = render_review(
+            r.spec.generator,
+            &items,
+            &reviewed(&r.issues),
+            &r.suggestions,
+        );
         assert!(block.contains("Package not yet approved"));
     }
 
@@ -1479,7 +1515,12 @@ mod tests {
         let r = review(true, true, true, vec![issue]);
         let items = infer(&r, Some("1.0"));
         assert!(!approved(&items, &reviewed(&r.issues)));
-        let block = render_review(r.spec.generator, &items, &reviewed(&r.issues));
+        let block = render_review(
+            r.spec.generator,
+            &items,
+            &reviewed(&r.issues),
+            &r.suggestions,
+        );
         assert!(block.contains("Issues to address before approval:"));
         // The concrete finding (note), not the criterion text.
         assert!(block.contains("- warning: File listed twice"));
@@ -1500,7 +1541,7 @@ mod tests {
         let items = infer(&r, Some("1.0"));
         // An explained issue no longer blocks (no failing item either).
         assert!(approved(&items, &reviewed));
-        let block = render_review(r.spec.generator, &items, &reviewed);
+        let block = render_review(r.spec.generator, &items, &reviewed, &[]);
         assert!(!block.contains("Issues to address before approval:"));
         assert!(block.contains("Issues addressed by the reviewer:"));
         assert!(block.contains(
@@ -1515,7 +1556,7 @@ mod tests {
         // empty list approves and shows no issues section.
         let r = review(true, true, true, vec![]);
         let items = infer(&r, Some("1.0"));
-        let block = render_review(r.spec.generator, &items, &[]);
+        let block = render_review(r.spec.generator, &items, &[], &r.suggestions);
         assert!(approved(&items, &[]));
         assert!(!block.contains("Issues to address"));
         assert!(!block.contains("Issues addressed"));
@@ -1539,5 +1580,28 @@ mod tests {
         // Empty comment treated as none.
         let out = assemble(Some("   "), "REVIEW", "POSTIMPORT");
         assert_eq!(out, "REVIEW\n\n===\n\nPOSTIMPORT\n");
+    }
+
+    #[test]
+    fn suggestions_are_listed_and_do_not_hold_approval() {
+        let mut r = review(true, true, true, vec![]);
+        r.suggestions = vec!["cmake comes from rust-cmake-devel".to_string()];
+        let items = infer(&r, Some("1.0"));
+        let block = render_review(
+            r.spec.generator,
+            &items,
+            &reviewed(&r.issues),
+            &r.suggestions,
+        );
+        assert!(
+            block.contains(
+                "Suggestions, not required for approval:\n- cmake comes from rust-cmake-devel\n\n"
+            ),
+            "{block}"
+        );
+        assert!(block.contains("Package APPROVED."), "{block}");
+        // None: no heading.
+        let block = render_review(r.spec.generator, &items, &[], &[]);
+        assert!(!block.contains("Suggestions"), "{block}");
     }
 }
