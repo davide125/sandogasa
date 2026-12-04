@@ -327,8 +327,19 @@ pub fn survey(
     releases: &[&str],
     distgit: &BTreeMap<String, String>,
 ) -> Vec<ReleaseState> {
+    survey_with(rf, releases, distgit, sandogasa_fedrq::Fedrq::default)
+}
+
+/// [`survey`], asking the `fedrq` that `fedrq` builds (a stand-in in a
+/// test).
+fn survey_with(
+    rf: &str,
+    releases: &[&str],
+    distgit: &BTreeMap<String, String>,
+    fedrq: impl Fn() -> sandogasa_fedrq::Fedrq,
+) -> Vec<ReleaseState> {
     let vr = |release: &str, repo: Option<&str>| {
-        sandogasa_fedrq::Fedrq::default()
+        fedrq()
             .with_branch(Some(format!("rpmfusion-{release}")))
             .with_repo(repo.map(str::to_string))
             .pkgs_source_vr(&[rf])
@@ -1532,5 +1543,33 @@ name = "libheif-freeworld"
         // Anything unrecognized declines rather than guessing.
         assert_eq!(workload_for_branch("epel"), None);
         assert_eq!(workload_for_branch("f"), None);
+    }
+
+    #[test]
+    fn each_release_says_what_rpm_fusion_ships_tests_and_has_in_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fedrq.sh");
+        // f43 ships 1.0 and tests 1.1; f44 ships 1.1 and tests the
+        // same; rawhide has nothing.
+        std::fs::write(
+            &script,
+            r#"case "$*" in
+*rpmfusion-f43*testing*) echo "x264 : 1.1 : 1.fc43" ;;
+*rpmfusion-f43*) echo "x264 : 1.0 : 1.fc43" ;;
+*rpmfusion-f44*) echo "x264 : 1.1 : 1.fc44" ;;
+*) exit 0 ;;
+esac
+"#,
+        )
+        .unwrap();
+        let fedrq = || sandogasa_fedrq::Fedrq::default().with_stand_in(&script);
+        let distgit: BTreeMap<String, String> = [("master".to_string(), "1.2".to_string())].into();
+        let states = survey_with("x264", &["f43", "f44", "rawhide"], &distgit, fedrq);
+        assert_eq!(states[0].shipped.as_deref(), Some("1.0-1.fc43"));
+        assert_eq!(states[0].testing.as_deref(), Some("1.1-1.fc43"));
+        assert_eq!(states[1].shipped.as_deref(), Some("1.1-1.fc44"));
+        assert_eq!(states[1].testing, None, "the same as what ships");
+        assert_eq!(states[2].shipped, None);
+        assert_eq!(states[2].distgit.as_deref(), Some("1.2"));
     }
 }

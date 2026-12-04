@@ -334,3 +334,21 @@ impl DepResolver for RepoResolver {
         Ok(answered)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fixture_reads_rich_dependencies_as_rpm_does() {
+        let gcc = Pkg::new("gcc", "gcc", "14.2-1");
+        assert!(answers(&gcc, "(gcc or clang)"));
+        assert!(answers(&gcc, "(clang or gcc)"));
+        assert!(!answers(&gcc, "(clang or tcc)"));
+        // The condition of an `if` is not this package's to meet.
+        assert!(answers(&gcc, "(gcc if rust)"));
+        assert!(!answers(&gcc, "(clang if gcc)"));
+        assert!(answers(&gcc, "(gcc)"));
+        assert!(!answers(&gcc, ""));
+    }
+}

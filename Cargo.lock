@@ -481,6 +481,7 @@ dependencies = [
  "clap",
  "dashmap",
  "dirs",
+ "mockito",
  "rayon",
  "reqwest",
  "sandogasa-bodhi",

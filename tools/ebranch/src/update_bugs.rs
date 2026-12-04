@@ -1111,4 +1111,48 @@ mod tests {
         assert_eq!(kept.report.not_newest.len(), 1, "kept raw");
         assert!(kept.curated().not_newest.is_empty());
     }
+
+    #[test]
+    fn a_removed_finding_reads_as_removed() {
+        let finding = Finding::NotNewest(crate::check_update::NotNewest {
+            nvr: "libical-4.0.7-1.fc46".into(),
+            target_nvr: "libical-4.0.7-1.fc46".into(),
+            tag: "f46".into(),
+        });
+        let text = decisions_text(&[(finding, Decision::Removed)]);
+        assert!(text.starts_with("  removed: "), "{text}");
+    }
+
+    #[test]
+    fn a_kept_check_that_cannot_be_read_is_named_when_none_fits() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("FEDORA-2026-x.json"), "not json").unwrap();
+        let err = pick_kept(dir.path(), &["FEDORA-2026-x"], &[]).unwrap_err();
+        assert!(err.contains("is not a check ebranch can read"), "{err}");
+    }
+
+    #[test]
+    fn a_check_that_cannot_be_kept_is_an_error_naming_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the kept check would go.
+        std::fs::create_dir(dir.path().join("FEDORA-2026-x.json")).unwrap();
+        let check = KeptCheck::new(&report_of(&[]), &[], chrono::Utc::now());
+        let err = keep(dir.path(), &["FEDORA-2026-x".to_string()], &check).unwrap_err();
+        assert!(
+            err.contains("cannot write") && err.contains("FEDORA-2026-x.json"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_update_bodhi_does_not_have_is_an_error() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(wiremock::MockServer::start());
+        let dir = tempfile::tempdir().unwrap();
+        let err = run(&opts_at(&server.uri(), dir.path())).unwrap_err();
+        assert!(
+            err.contains("could not read FEDORA-2026-c8b6a481c4 from Bodhi"),
+            "{err}"
+        );
+    }
 }

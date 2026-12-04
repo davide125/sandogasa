@@ -315,12 +315,39 @@ fn new_token_access(url: &str, token: &str) -> Result<sandogasa_forgejo::IssueAc
     Ok(IssueAccess::Granted)
 }
 
+/// What the Forgejo token check found, as the prompt says it: `full`
+/// for a new token, checked for everything escalate needs.
+fn token_verdict(
+    checked: Result<sandogasa_forgejo::IssueAccess, String>,
+    full: bool,
+) -> sandogasa_cli::credential::KeyVerdict {
+    use sandogasa_cli::credential::KeyVerdict;
+    use sandogasa_forgejo::IssueAccess;
+    let (owner, repo) = crate::branch_request::RELENG_REPO;
+    match checked {
+        Ok(IssueAccess::Granted) if full => {
+            KeyVerdict::Accepted(format!("may search and file on {owner}/{repo}."))
+        }
+        Ok(IssueAccess::Granted) => KeyVerdict::Accepted("still accepted.".to_string()),
+        Ok(IssueAccess::Refused) => KeyVerdict::Refused(
+            "refused (401): the token is mistyped, expired or revoked.".to_string(),
+        ),
+        // A scope missing is a fact about the token, not a failure to
+        // check it, so it is worth replacing.
+        Ok(IssueAccess::MissingScope(why)) => {
+            KeyVerdict::Refused(format!("lacks a scope it needs (403): {why}"))
+        }
+        Ok(_) => KeyVerdict::Unknown("could not tell.".to_string()),
+        Err(e) => KeyVerdict::Unknown(format!("could not check: {e}")),
+    }
+}
+
 /// Ask for the Forgejo token `escalate` files releng tickets with,
 /// check it against `forge.url`, and keep the answer in `forge`.
 /// Optional: an empty answer leaves escalate reporting the step
 /// instead of taking it.
 pub async fn ask_forgejo_token(forge: &mut ForgejoConfig, review: bool) -> Result<(), String> {
-    use sandogasa_cli::credential::{KeyVerdict, validated_key};
+    use sandogasa_cli::credential::validated_key;
     use sandogasa_config::{Setting, ask};
     let hint = format!(
         "\n  escalate files a releng ticket for a branch request whose maintainers \
@@ -353,7 +380,6 @@ pub async fn ask_forgejo_token(forge: &mut ForgejoConfig, review: bool) -> Resul
         // reading, not the write probe.
         let full = k != saved;
         Box::pin(async move {
-            use sandogasa_forgejo::IssueAccess;
             let (owner, repo) = crate::branch_request::RELENG_REPO;
             let checked = tokio::task::spawn_blocking(move || {
                 if full {
@@ -366,22 +392,7 @@ pub async fn ask_forgejo_token(forge: &mut ForgejoConfig, review: bool) -> Resul
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r);
-            match checked {
-                Ok(IssueAccess::Granted) if full => {
-                    KeyVerdict::Accepted(format!("may search and file on {owner}/{repo}."))
-                }
-                Ok(IssueAccess::Granted) => KeyVerdict::Accepted("still accepted.".to_string()),
-                Ok(IssueAccess::Refused) => KeyVerdict::Refused(
-                    "refused (401): the token is mistyped, expired or revoked.".to_string(),
-                ),
-                // A scope missing is a fact about the token, not a
-                // failure to check it, so it is worth replacing.
-                Ok(IssueAccess::MissingScope(why)) => {
-                    KeyVerdict::Refused(format!("lacks a scope it needs (403): {why}"))
-                }
-                Ok(_) => KeyVerdict::Unknown("could not tell.".to_string()),
-                Err(e) => KeyVerdict::Unknown(format!("could not check: {e}")),
-            }
+            token_verdict(checked, full)
         })
     })
     .await
@@ -1683,5 +1694,94 @@ mod tests {
         let forge = forgejo();
         assert_eq!(forge.url, "https://forge.example");
         assert_eq!(forge.token, "t");
+    }
+
+    /// A Forgejo instance whose releng/tickets answers the access checks
+    /// with `read`, `write` and `org` (HTTP statuses), and has the labels
+    /// a branch request files with.
+    fn instance(read: usize, write: usize, org: usize) -> mockito::ServerGuard {
+        let mut server = mockito::Server::new();
+        server
+            .mock("GET", "/api/v1/repos/releng/tickets/issues")
+            .match_query(mockito::Matcher::Any)
+            .with_status(read)
+            .with_body("[]")
+            .create();
+        server
+            .mock("POST", "/api/v1/repos/releng/tickets/issues/0/comments")
+            .with_status(write)
+            .create();
+        server
+            .mock("GET", "/api/v1/orgs/releng/labels")
+            .match_query(mockito::Matcher::Any)
+            .with_status(org)
+            .with_body(r#"[{"id": 1, "name": "ops"}, {"id": 2, "name": "points/01"}]"#)
+            .create();
+        server
+            .mock("GET", "/api/v1/repos/releng/tickets/labels")
+            .match_query(mockito::Matcher::Any)
+            .with_status(200)
+            .with_body(r#"[{"id": 3, "name": "Priority/Low"}]"#)
+            .create();
+        server
+    }
+
+    #[test]
+    fn a_new_token_is_checked_for_what_a_branch_request_needs() {
+        use sandogasa_forgejo::IssueAccess;
+        let server = instance(200, 404, 200);
+        assert_eq!(
+            new_token_access(&server.url(), "tok"),
+            Ok(IssueAccess::Granted)
+        );
+        // Refused for reading, or without the organization scope.
+        let server = instance(401, 404, 200);
+        assert_eq!(
+            new_token_access(&server.url(), "tok"),
+            Ok(IssueAccess::Refused)
+        );
+        let server = instance(200, 404, 403);
+        assert!(
+            matches!(
+                new_token_access(&server.url(), "tok"),
+                Ok(IssueAccess::MissingScope(_))
+            ),
+            "{:?}",
+            new_token_access(&server.url(), "tok")
+        );
+    }
+
+    #[test]
+    fn each_token_check_answer_reads_as_the_prompt_says_it() {
+        use sandogasa_cli::credential::KeyVerdict;
+        use sandogasa_forgejo::IssueAccess;
+        let text = |v: KeyVerdict| match v {
+            KeyVerdict::Accepted(t) => format!("accepted: {t}"),
+            KeyVerdict::Refused(t) => format!("refused: {t}"),
+            KeyVerdict::Unknown(t) => format!("unknown: {t}"),
+        };
+        assert_eq!(
+            text(token_verdict(Ok(IssueAccess::Granted), true)),
+            "accepted: may search and file on releng/tickets."
+        );
+        assert_eq!(
+            text(token_verdict(Ok(IssueAccess::Granted), false)),
+            "accepted: still accepted."
+        );
+        assert!(
+            text(token_verdict(Ok(IssueAccess::Refused), true))
+                .starts_with("refused: refused (401)")
+        );
+        assert_eq!(
+            text(token_verdict(
+                Ok(IssueAccess::MissingScope("write:issue".into())),
+                true
+            )),
+            "refused: lacks a scope it needs (403): write:issue"
+        );
+        assert_eq!(
+            text(token_verdict(Err("timed out".into()), true)),
+            "unknown: could not check: timed out"
+        );
     }
 }

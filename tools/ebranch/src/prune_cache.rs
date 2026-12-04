@@ -85,7 +85,12 @@ pub fn run(opts: &Options) -> Result<(), String> {
     let base = dirs::cache_dir()
         .ok_or("cannot locate the cache directory: neither $XDG_CACHE_HOME nor $HOME is set")?
         .join("ebranch");
-    let reports = prune_all(&base, opts)?;
+    run_in(&base, opts)
+}
+
+/// [`run`] on the caches under `base`.
+fn run_in(base: &Path, opts: &Options) -> Result<(), String> {
+    let reports = prune_all(base, opts)?;
     if opts.json {
         println!(
             "{}",
@@ -250,5 +255,38 @@ mod tests {
         prune_all(b, &opts(false)).unwrap();
         assert!(!b.join("distgit/osmo").exists());
         assert!(b.join("distgit/orage").exists());
+    }
+
+    #[test]
+    fn prune_cache_reports_as_text_or_json() {
+        let base = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(base.path().join("crates-io")).unwrap();
+        std::fs::write(base.path().join("crates-io/serde"), "{}").unwrap();
+        for json in [false, true] {
+            let opts = Options {
+                older_than: None,
+                dry_run: true,
+                json,
+            };
+            run_in(base.path(), &opts).unwrap();
+        }
+        assert!(
+            base.path().join("crates-io/serde").exists(),
+            "a dry run removes nothing"
+        );
+    }
+
+    #[test]
+    fn a_cache_that_cannot_be_read_is_an_error_naming_it() {
+        let base = tempfile::tempdir().unwrap();
+        // A file where a cache directory would be.
+        std::fs::write(base.path().join("crates-io"), "").unwrap();
+        let opts = Options {
+            older_than: None,
+            dry_run: false,
+            json: false,
+        };
+        let err = run_in(base.path(), &opts).unwrap_err();
+        assert!(err.contains("crates-io"), "{err}");
     }
 }
