@@ -17,6 +17,23 @@ process, so the test process never holds it open; `sandogasa-config`'s
 run `scripts/check-stand-ins.sh`, which fails on any other executable
 mode written as a literal (Fixes #316).
 
+### dbranch uploads a new backport's binaries too
+
+`dbranch rebuild` sent a source-only upload for every backport and
+proposed-update, which the archive rejects when it goes through NEW,
+as a package's first upload to `<codename>-backports` always does,
+even when the release already has it, and as a stable update that
+adds a binary package does. Like `update`, the upload stage now asks
+`rmadison` whether the source or any binary package is new to the
+suite the upload goes to, and uploads the binary-including `.changes`
+when one is. The suites it asks about follow the target:
+`<codename>-backports` for a backport, the release and its
+proposed-updates for a stable update, since dak checks each against
+that suite's overrides, and `unstable,experimental` for `update` as
+before. `rebuild` gains `--with-binaries`, as `update` has, and
+refuses it for an Ubuntu PPA target, since Launchpad accepts source
+uploads only (Fixes #321).
+
 ### dbranch autopkgtest and check find a relative --deb when given -C
 
 `dbranch autopkgtest -C hello --deb hello_1.0-1_all.deb`, run from the

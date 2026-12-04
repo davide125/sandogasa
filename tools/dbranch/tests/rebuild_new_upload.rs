@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `dbranch rebuild --stage upload` for a backport and a
+//! proposed-update going to the Debian archive: which suites it asks
+//! `rmadison` about, and the binary-including upload `--with-binaries`
+//! makes. The runs are dry runs, which narrate the commands without
+//! running them, so no Debian host is needed; `PATH` holds only git
+//! and stand-ins for `debian-distro-info` and `dpkg`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+fn which(name: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("{name} not found"))
+}
+
+/// A packaging repository for fnlfmt on `branch`, whose changelog's
+/// top entry is `version` for `distribution`, pushed to a bare
+/// `origin` beside it.
+fn fixture(branch: &str, version: &str, distribution: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let p = &dir.path().join("fnlfmt");
+    std::fs::create_dir_all(p.join("debian")).unwrap();
+    let git = |cwd: &Path, args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git(p, &["init", "-q", "-b", branch]);
+    git(p, &["config", "user.name", "T"]);
+    git(p, &["config", "user.email", "t@x"]);
+    git(p, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(
+        p.join("debian/changelog"),
+        format!(
+            "fnlfmt ({version}) {distribution}; urgency=medium\n\n  * Rebuild.\n\n \
+             -- M <m@x>  Wed, 17 Jun 2026 17:28:43 +0100\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        p.join("debian/control"),
+        "Source: fnlfmt\n\nPackage: fnlfmt\nArchitecture: all\n\n\
+         Package: libfnlfmt2\nArchitecture: any\n",
+    )
+    .unwrap();
+    git(p, &["add", "-A"]);
+    git(p, &["commit", "-qm", "init"]);
+    git(dir.path(), &["init", "-q", "--bare", "remote.git"]);
+    git(p, &["remote", "add", "origin", "../remote.git"]);
+    git(p, &["push", "-q", "origin", branch]);
+    dir
+}
+
+/// Stand-ins: `debian-distro-info` knows trixie as 13, `dpkg` says the
+/// host is amd64; git is the real one.
+fn stubs() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    sandogasa_config::test_support::install_stand_in(
+        &dir.path().join("debian-distro-info"),
+        "#!/bin/sh\ncase \"$1\" in --series=trixie) echo 13 ;; *) exit 1 ;; esac\n",
+    );
+    sandogasa_config::test_support::install_stand_in(
+        &dir.path().join("dpkg"),
+        "#!/bin/sh\necho amd64\n",
+    );
+    std::os::unix::fs::symlink(which("git"), dir.path().join("git")).unwrap();
+    dir
+}
+
+/// `dbranch rebuild <branch> --stage upload --upload-target ftp-master
+/// --dry-run` with `extra` arguments: success and the combined output.
+fn upload(dir: &tempfile::TempDir, branch: &str, extra: &[&str]) -> (bool, String) {
+    let bin = stubs();
+    let out = Command::new(env!("CARGO_BIN_EXE_dbranch"))
+        .args([
+            "--no-defaults",
+            "rebuild",
+            branch,
+            "--stage",
+            "upload",
+            "--upload-target",
+            "ftp-master",
+            "--remote",
+            "origin",
+            "--dry-run",
+        ])
+        .args(extra)
+        .current_dir(dir.path().join("fnlfmt"))
+        .env("PATH", bin.path())
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.success(), text)
+}
+
+#[test]
+fn a_backport_is_checked_against_its_backports_suite_alone() {
+    let branch = "debian/trixie-backports";
+    let dir = fixture(branch, "0.3.2-1~bpo13+1", "trixie-backports");
+    let (ok, out) = upload(&dir, branch, &[]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("$ rmadison -u debian -s trixie-backports fnlfmt libfnlfmt2"),
+        "{out}"
+    );
+    // A dry run doesn't run the check, so the upload shown is the
+    // source-only one.
+    assert!(
+        out.contains("$ dput ftp-master ../fnlfmt_0.3.2-1~bpo13+1_source.changes"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_proposed_update_is_checked_against_stable_and_proposed_updates() {
+    let branch = "debian/trixie";
+    let dir = fixture(branch, "0.3.2-1~deb13u1", "trixie");
+    let (ok, out) = upload(&dir, branch, &[]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("$ rmadison -u debian -s trixie,trixie-proposed-updates fnlfmt libfnlfmt2"),
+        "{out}"
+    );
+}
+
+#[test]
+fn with_binaries_a_backport_uploads_the_build_stages_changes() {
+    let branch = "debian/trixie-backports";
+    let dir = fixture(branch, "0.3.2-1~bpo13+1", "trixie-backports");
+    let (ok, out) = upload(&dir, branch, &["--with-binaries"]);
+    assert!(ok, "{out}");
+    // A backport builds in its base release's chroot.
+    let changes = dir
+        .path()
+        .join("pbuilder/trixie_result/fnlfmt_0.3.2-1~bpo13+1_amd64.changes");
+    let changes = changes.display();
+    assert!(out.contains(&format!("$ debsign {changes}")), "{out}");
+    assert!(
+        out.contains(&format!("$ dput ftp-master {changes}")),
+        "{out}"
+    );
+}
+
+#[test]
+fn with_binaries_is_refused_for_a_ppa_target() {
+    let dir = fixture("noble", "0.3.2-1~noble+1", "noble");
+    let (ok, out) = upload(&dir, "noble", &["--with-binaries"]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("accepts source uploads only"), "{out}");
+}
+
+#[test]
+fn a_backports_message_names_the_suite_rather_than_the_archive() {
+    let branch = "debian/trixie-backports";
+    let dir = fixture(branch, "0.3.2-1~bpo13+1", "trixie-backports");
+    let (ok, out) = upload(&dir, branch, &[]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("Check whether fnlfmt brings anything new to trixie-backports"),
+        "{out}"
+    );
+}

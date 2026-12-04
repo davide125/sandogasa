@@ -393,26 +393,52 @@ dak holds an upload for ftp-master review when it brings a source
 package or a binary package name the archive doesn't have, and such an
 upload can't be source-only (Developer's Reference, "Source and binary
 uploads"; wiki.debian.org/SourceOnlyUpload, "NEW uploads and uploads
-with NEW binary packages currently cannot be source-only"). `update`
-decides before the build, which passes `--debbuildopts -sa` for any
+with NEW binary packages currently cannot be source-only"). That holds
+in every suite, as dak (ftp-team/dak at d46c9a48) applies it:
+`ArchiveUpload::_final_suites` in `daklib/archive.py` calls an upload
+NEW when a name has no override in the target suite's override suite,
+and `NoSourceOnlyCheck` in `daklib/checks.py` rejects a source-only
+upload that is NEW, since Debian's `config/debian/dak.conf` leaves
+`Dinstall::AllowSourceOnlyNew` unset (only `linux` is exempt). `update`
+and `rebuild`'s archive targets (backports and proposed-updates) decide
+before the build, which passes `--debbuildopts -sa` for any
 binary-including upload (pbuilder appends it to `DEBBUILDOPTS`, checked
 with `--debug-echo`): a new source package needs the orig, and dak
 accepts an orig it already holds when the file is the same, so `-sa`
 is safe whether or not the check could tell:
 
 - **One `rmadison` query** covers the source and every binary in
-  `debian/control`, over `unstable,experimental`. A name counts as
+  `debian/control`, over the suites whose overrides dak checks the
+  upload against, which follow the target rather than the changelog's
+  distribution (`newqueue::UNSTABLE_SUITES`, `backports_suites`,
+  `proposed_suites`), so a suite alias in the changelog can't turn into
+  a suite name `rmadison` doesn't know:
+  - `unstable,experimental` for `update`. Experimental counts because
+    dak checks an experimental upload against unstable's overrides;
+  - `<codename>-backports` alone for a backport: `docs/release.txt`
+    gives the backports suites no override suite, so each has its own,
+    and a package's first backport is NEW whatever the release holds;
+  - `<codename>,<codename>-proposed-updates` for a proposed-update,
+    whose suite uses stable's overrides (`overridesuite = 'stable'` in
+    the same file); proposed-updates adds what was accepted since the
+    last point release. These uploads also wait in
+    `proposed-updates-new` for the stable release managers (Developer's
+    Reference, "Special case: uploads to the stable and oldstable
+    distributions"), a policy queue that is separate from NEW.
+
+  A name counts as
   known as a source only from a row listing `source`, and as a binary
   only from a row listing another architecture, so a source package
   that used to build differently named binaries still reads its
-  same-named binary as new. Experimental counts because dak checks an
-  experimental upload against unstable's overrides.
+  same-named binary as new.
 - **Only uploads to the archive's own queue are checked**:
   `--upload-target ftp-master`, and dput's default target unless
   `~/.dput.cf` sets a `default_host_main` other than ftp-master (a
   sponsee's is often mentors, and dput-ng reads that file too).
-  mentors, PPAs and Debusine have no NEW, so they get binaries only
-  from `--with-binaries`.
+  mentors and Debusine have no NEW, so they get binaries only from
+  `--with-binaries`. A PPA refuses them outright: Launchpad builds
+  PPA packages itself and accepts source uploads only, so `rebuild`
+  rejects `--with-binaries` for a PPA target before any work.
 - **An unknown answer never turns into a binary upload**: no
   `rmadison`, a failed query, output with lines that are not archive
   rows, and `--dry-run` all stay source-only with a note naming
@@ -421,7 +447,8 @@ is safe whether or not the check could tell:
   nothing, read-only queries included, like the PPA pre-flight, and
   names the `.changes` after the architecture `dbranch` was built for
   rather than asking dpkg.
-- **The binaries should be built against unstable**: `update`'s
+- **The binaries should be built against the target suite**: a
+  `rebuild` builds in its target release's chroot, and `update`'s
   `--build-suite` defaults to testing, which suits a scratch build, so a
   binary-including upload built elsewhere gets a warning naming
   `--build-suite unstable`. It matters most for experimental, whose
@@ -437,9 +464,12 @@ is safe whether or not the check could tell:
   needed for migration (debian-devel-announce, 2025-08-10, "Throw away
   binaries for uploads to NEW targeting unstable"). Before that, the
   2019 no-maintainer-binaries rule meant a second upload and a version
-  bump. The announcement covers unstable only: binaries uploaded to
-  experimental stay as built, and the first upload to unstable after
-  them is source-only, since the names are no longer new.
+  bump. The announcement covers unstable only, as does dak's
+  `Dinstall::ThrowAwayNewBinarySuites` (the backports suites are listed
+  there, commented out): binaries uploaded to experimental, a backports
+  suite or proposed-updates stay as built, and the first upload to
+  unstable after experimental is source-only, since the names are no
+  longer new.
 
 ### Non-maintainer uploads
 

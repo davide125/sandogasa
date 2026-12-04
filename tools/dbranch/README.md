@@ -187,7 +187,8 @@ dbranch rebuild [<branch>...] [--stage <list>] [-C <dir>]
     [--source <branch>] [--remote <name>] [--nowait]
     [--refresh-chroot | --no-refresh-chroot] [--urgency <level>]
     [--ppa <name> | --upload-target <host> | --debusine <name>]
-    [--debusine-project <project>] [--yes] [--include-eol]
+    [--debusine-project <project>] [--with-binaries]
+    [--yes] [--include-eol]
     [--dry-run] [--explain] [--quiet]
 dbranch update [<branch>] [--stage <list>] [-C <dir>]
     [--build-suite <suite>] [--upstream-remote <name>]
@@ -719,21 +720,25 @@ Like `rpmbuild`'s build stages, `--stage` selects what to run
   `--yes` or a non-interactive run warns and proceeds instead of
   prompting; a missing `curl` skips the check.
 
-  An `update` upload to the Debian archive (`--upload-target
-  ftp-master`, or dput's default target unless `~/.dput.cf` sets
-  another `default_host_main`) that brings a source or binary package
-  the archive doesn't have yet goes through NEW, where ftp-master
-  reviews the binaries as well, so it can't be source-only: a package's
-  first upload, or a SONAME bump that renames `libfoo1` to `libfoo2`.
-  `dbranch` asks `rmadison -u debian -s unstable,experimental` about the
-  source package and each binary package in `debian/control`, and when
-  any is missing it says which, signs the `.changes` the `build` stage's
-  pbuilder run left (`debsign`) and uploads that instead. For such an
+  An upload to the Debian archive (`--upload-target ftp-master`, or
+  dput's default target unless `~/.dput.cf` sets another
+  `default_host_main`) that brings a source or binary package its suite
+  doesn't have yet goes through NEW, where ftp-master reviews the
+  binaries as well, so it can't be source-only: a package's first
+  upload, or a SONAME bump that renames `libfoo1` to `libfoo2`. That
+  holds for every suite: a package's first backport is NEW even when
+  the release has it. `dbranch` asks `rmadison -u debian -s <suites>`
+  about the source package and each binary package in `debian/control`,
+  where the suites follow the target: `unstable,experimental` for
+  `update`, `<codename>-backports` for a backport, and
+  `<codename>,<codename>-proposed-updates` for a proposed-update. When
+  any is missing it says which, signs the `.changes` the `build`
+  stage's pbuilder run left (`debsign`) and uploads that instead. For such an
   upload the build passes `--debbuildopts -sa`, so that `.changes`
   carries the orig tarball, which a new source package needs and the
-  archive accepts again when it already has it. Build with
-  `--build-suite unstable` for it; `dbranch` warns about any other
-  chroot. When only binary packages
+  archive accepts again when it already has it. For `update`, build
+  with `--build-suite unstable`; `dbranch` warns about any other
+  chroot. A `rebuild` builds in its target release's chroot. When only binary packages
   are new and the changelog says `unstable`, it notes that the
   Developer's Reference prefers such uploads to go to experimental.
   The binaries come from the build, so run `build` first, in the same

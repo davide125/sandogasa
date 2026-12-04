@@ -11,13 +11,19 @@
 //!
 //! The check asks `rmadison` about the source package and every binary
 //! package `debian/control` declares, in one query, and calls new
-//! whatever no row answers for. It looks in unstable and experimental
-//! together, since dak checks an upload to experimental against
-//! unstable's overrides, which a package accepted into experimental
-//! also adds to.
-
-/// The suites a name must be missing from to count as new.
-pub const NEW_CHECK_SUITES: &str = "unstable,experimental";
+//! whatever no row answers for. Which suites it looks in follows where
+//! the upload goes: [`UNSTABLE_SUITES`], [`backports_suites`] or
+//! [`proposed_suites`].
+//!
+//! The rule holds in every suite, as dak (ftp-team/dak at d46c9a48)
+//! applies it: `ArchiveUpload::_final_suites` (`daklib/archive.py`)
+//! calls an upload NEW when a name has no override in its target
+//! suite's override suite, whichever suite that is, and
+//! `NoSourceOnlyCheck` (`daklib/checks.py`) rejects a source-only upload
+//! that is NEW, since Debian's `dak.conf` leaves
+//! `Dinstall::AllowSourceOnlyNew` unset and only exempts `linux`. Only
+//! for unstable does dak then throw the uploaded binaries away
+//! (`Dinstall::ThrowAwayNewBinarySuites`).
 
 /// What an upload brings that the archive doesn't have yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -34,9 +40,10 @@ impl NewNames {
         self.source.is_some() || !self.binaries.is_empty()
     }
 
-    /// One line naming what is new, for the reason a binary-including
-    /// upload was chosen.
-    pub fn describe(&self) -> String {
+    /// One line naming what is new to `place` (`the archive`, or the
+    /// suite a backport or stable update goes to), for the reason a
+    /// binary-including upload was chosen.
+    pub fn describe(&self, place: &str) -> String {
         let mut parts = Vec::new();
         if let Some(src) = &self.source {
             parts.push(format!("source package {src}"));
@@ -46,7 +53,7 @@ impl NewNames {
             1 => parts.push(format!("binary package {}", self.binaries[0])),
             _ => parts.push(format!("binary packages {}", self.binaries.join(", "))),
         }
-        format!("new to the archive: {}", parts.join("; "))
+        format!("new to {place}: {}", parts.join("; "))
     }
 }
 
@@ -64,10 +71,34 @@ pub fn binary_packages(control: &str) -> Vec<String> {
         .collect()
 }
 
-/// `rmadison -u debian -s unstable,experimental <names…>` — list what
-/// the archive has under each name, source and binary alike.
-pub fn rmadison_argv(names: &[String]) -> Vec<String> {
-    let mut v: Vec<String> = ["rmadison", "-u", "debian", "-s", NEW_CHECK_SUITES]
+/// The suites `update`'s uploads are checked against: unstable and
+/// experimental together, since dak checks an upload to experimental
+/// against unstable's overrides, which a package accepted into
+/// experimental also adds to.
+pub const UNSTABLE_SUITES: &str = "unstable,experimental";
+
+/// The suites a backport to `<base>-backports` is checked against:
+/// that suite alone, which has no override suite of its own in dak
+/// (`docs/release.txt`, `configure-backports-suite`), so a package new
+/// to it goes through NEW even when the release itself has it.
+pub fn backports_suites(base: &str) -> String {
+    format!("{base}-backports")
+}
+
+/// The suites a stable update to `<codename>` (which goes to
+/// proposed-updates) is checked against: the release, whose overrides
+/// proposed-updates uses (`overridesuite = 'stable'` in dak's
+/// `docs/release.txt`), and proposed-updates itself, which holds what
+/// was accepted since the last point release.
+pub fn proposed_suites(codename: &str) -> String {
+    format!("{codename},{codename}-proposed-updates")
+}
+
+/// `rmadison -u debian -s <suites> <names…>` — list what the archive
+/// has under each name, source and binary alike, in `suites`
+/// ([`UNSTABLE_SUITES`], [`backports_suites`] or [`proposed_suites`]).
+pub fn rmadison_argv(suites: &str, names: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = ["rmadison", "-u", "debian", "-s", suites]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -194,7 +225,7 @@ Architecture: any
     #[test]
     fn rmadison_queries_both_suites_in_one_call() {
         assert_eq!(
-            rmadison_argv(&names(&["fnlfmt", "libfoo2"])),
+            rmadison_argv(UNSTABLE_SUITES, &names(&["fnlfmt", "libfoo2"])),
             names(&[
                 "rmadison",
                 "-u",
@@ -208,13 +239,20 @@ Architecture: any
     }
 
     #[test]
+    fn each_kind_of_upload_is_checked_against_its_own_suites() {
+        assert_eq!(UNSTABLE_SUITES, "unstable,experimental");
+        assert_eq!(backports_suites("trixie"), "trixie-backports");
+        assert_eq!(proposed_suites("trixie"), "trixie,trixie-proposed-updates");
+    }
+
+    #[test]
     fn nothing_listed_means_a_new_source_and_binaries() {
         let new = new_names("fnlfmt", &names(&["fnlfmt"]), "\n").unwrap();
         assert_eq!(new.source.as_deref(), Some("fnlfmt"));
         assert_eq!(new.binaries, names(&["fnlfmt"]));
         assert!(new.any());
         assert_eq!(
-            new.describe(),
+            new.describe("the archive"),
             "new to the archive: source package fnlfmt; binary package fnlfmt"
         );
     }
@@ -229,7 +267,10 @@ foo-tools  | 1.0-1  | experimental | amd64
         let new = new_names("foo", &names(&["libfoo2", "foo-tools"]), out).unwrap();
         assert_eq!(new.source, None);
         assert_eq!(new.binaries, names(&["libfoo2"]));
-        assert_eq!(new.describe(), "new to the archive: binary package libfoo2");
+        assert_eq!(
+            new.describe("the archive"),
+            "new to the archive: binary package libfoo2"
+        );
     }
 
     #[test]
@@ -241,7 +282,7 @@ foo-tools  | 1.0-1  | experimental | amd64
         assert_eq!(new.source, None);
         assert_eq!(new.binaries, names(&["foo", "bar"]));
         assert_eq!(
-            new.describe(),
+            new.describe("the archive"),
             "new to the archive: binary packages foo, bar"
         );
     }

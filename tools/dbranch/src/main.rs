@@ -412,6 +412,21 @@ names its project here. Requires --debusine."
         #[arg(long, value_name = "TARGET", help_heading = "Upload")]
         upload_target: Option<String>,
 
+        /// Upload stage: include the binaries the build stage makes.
+        #[arg(
+            long,
+            help_heading = "Upload",
+            long_help = "\
+Upload stage: send the binary-including .changes the build stage's
+pbuilder run leaves (signed with debsign) instead of the source-only
+one. A backport or proposed-update that brings a source or binary
+package new to its suite goes through NEW, which needs the binaries,
+so dbranch checks with rmadison and includes them without this flag;
+pass it when that check can't run, or to include them anyway. Refused
+for an Ubuntu PPA target, as Launchpad accepts source uploads only."
+        )]
+        with_binaries: bool,
+
         /// Print the commands without running anything (a tutorial).
         #[arg(long, help_heading = "Writing")]
         dry_run: bool,
@@ -765,6 +780,7 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             include_eol,
             ppa,
             upload_target,
+            with_binaries,
             debusine,
             debusine_project,
             dry_run,
@@ -799,6 +815,7 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 assume_yes: yes,
                 include_eol,
                 urgency,
+                with_binaries,
             };
             rebuild::run(&ui, &repo, &opts)
         }

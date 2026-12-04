@@ -228,7 +228,7 @@ Print help
 [\fIBRANCH\fR]
 Branch(es) to fix up (default: the current branch)
 .SS dbranch rebuild
-\fBdbranch rebuild\fR [\fB\-\-include\-eol\fR] [\fB\-C\fR|\fB\-\-repo\fR] [\fB\-\-stage\fR] [\fB\-\-no\-refresh\-chroot\fR] [\fB\-\-nowait\fR] [\fB\-\-refresh\-chroot\fR] [\fB\-\-remote\fR] [\fB\-\-source\fR] [\fB\-\-urgency\fR] [\fB\-\-debusine\fR] [\fB\-\-debusine\-project\fR] [\fB\-\-ppa\fR] [\fB\-\-upload\-target\fR] [\fB\-\-dry\-run\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-explain\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIBRANCH\fR]
+\fBdbranch rebuild\fR [\fB\-\-include\-eol\fR] [\fB\-C\fR|\fB\-\-repo\fR] [\fB\-\-stage\fR] [\fB\-\-no\-refresh\-chroot\fR] [\fB\-\-nowait\fR] [\fB\-\-refresh\-chroot\fR] [\fB\-\-remote\fR] [\fB\-\-source\fR] [\fB\-\-urgency\fR] [\fB\-\-debusine\fR] [\fB\-\-debusine\-project\fR] [\fB\-\-ppa\fR] [\fB\-\-upload\-target\fR] [\fB\-\-with\-binaries\fR] [\fB\-\-dry\-run\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-explain\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIBRANCH\fR]
 .PP
 Rebuild a Debian package across its Ubuntu/PPA branches
 .TP
@@ -312,6 +312,15 @@ Upload stage: target PPA (e.g. user/name; ppa: optional)
 .TP
 \fB\-\-upload\-target\fR \fI<TARGET>\fR
 Upload stage: dput target host (e.g. mentors, ftp\-master)
+.TP
+\fB\-\-with\-binaries\fR
+Upload stage: send the binary\-including .changes the build stage\*(Aqs
+pbuilder run leaves (signed with debsign) instead of the source\-only
+one. A backport or proposed\-update that brings a source or binary
+package new to its suite goes through NEW, which needs the binaries,
+so dbranch checks with rmadison and includes them without this flag;
+pass it when that check can\*(Aqt run, or to include them anyway. Refused
+for an Ubuntu PPA target, as Launchpad accepts source uploads only.
 .SH WRITING
 .TP
 \fB\-\-dry\-run\fR

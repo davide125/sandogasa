@@ -34,6 +34,11 @@ const WATCH_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 /// this before building.
 const CHROOT_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Why `--with-binaries` is refused for an Ubuntu PPA target: Launchpad
+/// builds PPA packages itself and rejects binary uploads.
+const PPA_SOURCE_ONLY: &str = "--with-binaries can't be used with an Ubuntu PPA \
+    target: Launchpad builds PPA packages itself and accepts source uploads only";
+
 /// Whether the build stage refreshes the pbuilder base chroot before
 /// building.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -217,6 +222,9 @@ pub struct Options {
     pub include_eol: bool,
     /// Changelog urgency for the rebuild entry (default `medium`).
     pub urgency: String,
+    /// Upload the binaries the build stage makes along with the source,
+    /// even when nothing in the upload is new to its suite.
+    pub with_binaries: bool,
 }
 
 /// Inputs for an `update` run (new-upstream import of the Debian
@@ -284,6 +292,9 @@ pub fn run(ui: &Ui, repo: &Path, opts: &Options) -> Result<(), Box<dyn std::erro
         return Err(
             "the upload stage needs a target: pass --ppa <name> or --upload-target <host>".into(),
         );
+    }
+    if opts.branches.is_empty() && opts.stages.upload && opts.with_binaries {
+        return Err(PPA_SOURCE_ONLY.into());
     }
     // A bulk --include-eol run is for local rebuilds: Launchpad rejects
     // uploads to an EOL series' PPA, so the two can't combine.
@@ -364,6 +375,9 @@ pub fn run(ui: &Ui, repo: &Path, opts: &Options) -> Result<(), Box<dyn std::erro
                                 or --upload-target <host>"
                         .into());
                 }
+                if opts.stages.upload && opts.with_binaries {
+                    return Err(format!("{target}: {PPA_SOURCE_ONLY}").into());
+                }
             }
             // A proposed-update uploads to the dput default (no target
             // needed), but the whole flow needs a Debian host:
@@ -437,6 +451,7 @@ pub fn run(ui: &Ui, repo: &Path, opts: &Options) -> Result<(), Box<dyn std::erro
             opts.chroot_refresh,
             &opts.urgency,
             opts.assume_yes,
+            opts.with_binaries,
         )?;
     }
     Ok(())
@@ -788,7 +803,17 @@ pub fn update(
     // Decided before the build, which has to pass -sa when the source
     // package is new.
     let binaries = match opts.stages.upload {
-        true => binary_upload(ui, repo, &upload, opts.with_binaries)?,
+        true => binary_upload(
+            ui,
+            repo,
+            &upload,
+            opts.with_binaries,
+            &NewCheck {
+                suites: crate::newqueue::UNSTABLE_SUITES.to_string(),
+                place: "the archive".to_string(),
+                rebuilt: None,
+            },
+        )?,
         false => false,
     };
     let days = match delay {
@@ -1108,6 +1133,7 @@ fn rebuild_one(
     chroot_refresh: ChrootRefresh,
     urgency: &str,
     assume_yes: bool,
+    with_binaries: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let codename = target_codename(target);
     let target_type = classify_target_type(target, &codename)?;
@@ -1157,6 +1183,37 @@ fn rebuild_one(
         debusine_project,
         upload_target,
     );
+    // Decided before the build, which has to pass -sa when the source
+    // package is new to the suite. A PPA never goes through NEW, so
+    // only an upload to the Debian archive is checked.
+    let binaries = match (stages.upload, target_type) {
+        // `run` refuses --with-binaries for a PPA, which takes sources only.
+        (true, TargetType::Ppa) => false,
+        (true, _) => {
+            let version = rebuilt_version
+                .clone()
+                .map(Ok)
+                .unwrap_or_else(|| top_package_version(repo).map(|(_, v)| v))?;
+            let suites = match (target_type, backports_base(&codename)) {
+                (TargetType::Backports { .. }, Some(base)) => {
+                    crate::newqueue::backports_suites(base)
+                }
+                _ => crate::newqueue::proposed_suites(&codename),
+            };
+            binary_upload(
+                ui,
+                repo,
+                &upload,
+                with_binaries,
+                &NewCheck {
+                    suites,
+                    place: codename.clone(),
+                    rebuilt: Some((&codename, &version)),
+                },
+            )?
+        }
+        (false, _) => false,
+    };
     build_pipeline(
         ui,
         repo,
@@ -1171,9 +1228,7 @@ fn rebuild_one(
         &upload,
         // DELAYED uploads are for update's NMUs (#324).
         None,
-        // Binary-including uploads of backports come with #321's next
-        // step; a rebuild's uploads stay source-only until then.
-        false,
+        binaries,
         orig_required(Some(target_type), uploads_to_archive(&upload)),
         chroot_refresh,
         assume_yes,
@@ -2651,11 +2706,26 @@ fn is_archive(dest: &UploadDest, dput_default: Option<&str>) -> bool {
     }
 }
 
+/// Where an upload's NEW check looks, and what to call it: `update`
+/// checks [`crate::newqueue::UNSTABLE_SUITES`] and calls that the
+/// archive, a backport or proposed-update the suite it goes to.
+struct NewCheck<'a> {
+    /// The suites `rmadison` is asked about.
+    suites: String,
+    /// What the messages call them.
+    place: String,
+    /// The distribution and version a rebuild's merge stage wrote, which
+    /// a dry run never writes to `debian/changelog`; `None` reads both
+    /// from it.
+    rebuilt: Option<(&'a str, &'a str)>,
+}
+
 /// Decide whether the upload includes binaries: when something in it
-/// is new to the archive, which NEW needs, or when `--with-binaries`
-/// asks for them. The check is one `rmadison` query; when it can't run
-/// (no rmadison, no network, `--dry-run`), the upload stays source-only
-/// unless the flag asked for binaries, and the run says so.
+/// is new to the suites `check` names, which NEW needs, or when
+/// `--with-binaries` asks for them. The check is one `rmadison` query;
+/// when it can't run (no rmadison, no network, `--dry-run`), the upload
+/// stays source-only unless the flag asked for binaries, and the run
+/// says so.
 ///
 /// A binary-including upload always carries the orig tarball (the
 /// build passes `-sa`): a new source package needs it, and dak accepts
@@ -2665,6 +2735,7 @@ fn binary_upload(
     repo: &Path,
     dest: &UploadDest,
     with_binaries: bool,
+    check: &NewCheck,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let asked = with_binaries;
     if !uploads_to_archive(dest) {
@@ -2675,6 +2746,9 @@ fn binary_upload(
         .into_iter()
         .next()
         .ok_or("empty debian/changelog")?;
+    let (distribution, version) = check
+        .rebuilt
+        .unwrap_or((header.distribution.as_str(), header.version.as_str()));
     let control = std::fs::read_to_string(repo.join("debian/control"))?;
     let binaries = crate::newqueue::binary_packages(&control);
     let mut names = vec![header.package.clone()];
@@ -2682,17 +2756,18 @@ fn binary_upload(
 
     if !ui.dry_run && !sandogasa_cli::tool_exists("rmadison") {
         eprintln!(
-            "note: rmadison (devscripts) not found, so whether {} is new to the \
-             archive was not checked; pass --with-binaries if it is",
-            header.package
+            "note: rmadison (devscripts) not found, so whether {} is new to {} \
+             was not checked; pass --with-binaries if it is",
+            header.package, check.place
         );
         return Ok(asked);
     }
     ui.step(&format!(
-        "Check whether {} brings anything new to the archive (NEW needs binaries)",
-        header.package
+        "Check whether {} brings anything new to {} (NEW needs binaries)",
+        header.package, check.place
     ));
-    let (code, out) = ui.run_capture(&crate::newqueue::rmadison_argv(&names), repo)?;
+    let (code, out) =
+        ui.run_capture(&crate::newqueue::rmadison_argv(&check.suites, &names), repo)?;
     if ui.dry_run {
         if !with_binaries {
             eprintln!(
@@ -2705,25 +2780,25 @@ fn binary_upload(
     }
     if code != 0 {
         eprintln!(
-            "warning: rmadison failed (exit {code}), so whether {} is new to the \
-             archive is unknown; pass --with-binaries if it is",
-            header.package
+            "warning: rmadison failed (exit {code}), so whether {} is new to {} \
+             is unknown; pass --with-binaries if it is",
+            header.package, check.place
         );
         return Ok(asked);
     }
     let Some(new) = crate::newqueue::new_names(&header.package, &binaries, &out) else {
         eprintln!(
             "warning: rmadison printed lines that are not archive rows, so whether {} \
-             is new to the archive is unknown; pass --with-binaries if it is",
-            header.package
+             is new to {} is unknown; pass --with-binaries if it is",
+            header.package, check.place
         );
         return Ok(asked);
     };
     if !new.any() {
         if with_binaries {
             println!(
-                "Nothing in {} is new to the archive; including the binaries as --with-binaries asks",
-                header.package
+                "Nothing in {} is new to {}; including the binaries as --with-binaries asks",
+                header.package, check.place
             );
         }
         return Ok(asked);
@@ -2731,10 +2806,10 @@ fn binary_upload(
     println!(
         "{} {}: {}, so the upload includes the binaries the build makes",
         header.package,
-        header.version,
-        new.describe()
+        version,
+        new.describe(&check.place)
     );
-    if let Some(note) = crate::newqueue::experimental_note(&new, &header.distribution) {
+    if let Some(note) = crate::newqueue::experimental_note(&new, distribution) {
         eprintln!("{note}");
     }
     if !ui.dry_run {
@@ -4341,6 +4416,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
     }
@@ -4361,6 +4437,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
     }
@@ -4382,6 +4459,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
     }
@@ -4402,6 +4480,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         assert!(run(&ui_dry(), dir.path(), &opts).is_err());
     }
@@ -4539,6 +4618,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         run(&ui_dry(), p, &opts).unwrap();
     }
@@ -4573,6 +4653,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         run(&ui_dry(), p, &opts).unwrap();
     }
@@ -4888,6 +4969,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         assert!(run(&ui_dry(), dir.path(), &opts).is_err());
     }
@@ -4908,6 +4990,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
     }
@@ -4932,6 +5015,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         run(&ui_dry(), p, &opts).unwrap();
     }
@@ -4958,6 +5042,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
     }
@@ -4981,6 +5066,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         assert!(run(&ui_dry(), dir.path(), &opts).is_err());
     }
@@ -5072,6 +5158,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         let err = run(&ui_dry(), dir.path(), &opts).unwrap_err().to_string();
         assert!(err.contains("can't publish to Debusine"), "{err}");
@@ -5098,6 +5185,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         let err = run(&ui_dry(), dir.path(), &opts).unwrap_err().to_string();
         assert!(err.contains("bulk"), "{err}");
@@ -5125,6 +5213,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
     }
@@ -5368,6 +5457,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
     }
@@ -5391,6 +5481,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
     }
@@ -5414,6 +5505,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
     }
@@ -5668,6 +5760,7 @@ E: damo: an-error\n";
             urgency: "medium".to_string(),
             assume_yes: true,
             include_eol: true,
+            with_binaries: false,
         };
         assert!(run(&ui_dry(), dir.path(), &opts).is_err());
     }
@@ -5730,6 +5823,7 @@ E: damo: an-error\n";
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         assert!(run(&ui_dry(), dir.path(), &opts).is_err());
     }
@@ -5752,6 +5846,7 @@ E: damo: an-error\n";
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
     }
