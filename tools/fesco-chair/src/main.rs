@@ -18,6 +18,8 @@ mod secrets;
 mod sources;
 mod state;
 mod summary;
+#[cfg(test)]
+mod test_support;
 mod votes;
 
 #[derive(Parser)]

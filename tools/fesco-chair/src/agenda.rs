@@ -306,7 +306,7 @@ pub fn assemble(
     // defaults to New business and the chair rearranges (or uses the
     // override flags).
     let past = match sources::past_ticket_numbers(
-        &sandogasa_meetbot::Meetbot::new(),
+        &sources::meetbot(),
         &sources::http_client(),
         date,
         args.history,
@@ -867,5 +867,146 @@ meeting.
         assert!(!body.contains("Discussed and Voted"), "{body}");
         // Followups stays even when empty, for manual additions.
         assert!(body.contains("= Followups ="), "{body}");
+    }
+
+    use crate::test_support::{Services, issue, parse};
+
+    /// A tracker with one ticket decided in its own thread (#3700), one
+    /// labeled for the meeting (#3690), an open vote (#3685), a ticket
+    /// only named on the command line (#3999), and one open docs item.
+    fn tracker(services: &mut Services) {
+        let one =
+            |n: u64, title: &str| serde_json::json!([issue(n, title, "2026-06-01T10:00:00Z")]);
+        services.tracker_label(
+            sources::PENDING_LABEL,
+            &one(3700, "Approve the thing").to_string(),
+        );
+        services.tracker(
+            "issues/3700/comments",
+            r#"[{"id": 1, "body": "APPROVED (+6, 0, -0)"}]"#,
+        );
+        services.tracker_label(
+            sources::MEETING_LABEL,
+            &one(3690, "Discuss the other thing").to_string(),
+        );
+        services.open_vote();
+        services.fesco(&["alice", "bob", "carol", "dave", "erin"]);
+        services.tracker(
+            "issues/3999",
+            &issue(3999, "A late addition", "2026-06-20T10:00:00Z").to_string(),
+        );
+        for (kind, body) in [
+            ("issues", one(28, "Clarify updates policy").to_string()),
+            ("pulls", "[]".to_string()),
+        ] {
+            services
+                .server
+                .mock("GET", "/api/v1/repos/fesco/docs/issues")
+                .match_query(mockito::Matcher::UrlEncoded("type".into(), kind.into()))
+                .with_status(200)
+                .with_body(body)
+                .create();
+        }
+    }
+
+    #[test]
+    fn the_agenda_is_assembled_from_the_tracker_and_saved() {
+        let mut services = Services::new();
+        tracker(&mut services);
+        services.meetbot_search(serde_json::json!([]));
+        let args: AgendaArgs = parse(&["--date", "2026-07-07", "--followup", "3999", "-v"]);
+        let (state, votes_open, taken) = assemble(&args).unwrap();
+        assert_eq!(state.sections.voted[0].number, 3700);
+        assert_eq!(
+            state.sections.voted[0].decision.as_deref(),
+            Some("APPROVED (+6, 0, -0)")
+        );
+        assert_eq!(
+            state
+                .sections
+                .followups
+                .iter()
+                .map(|t| t.number)
+                .collect::<Vec<_>>(),
+            [3999]
+        );
+        assert_eq!(
+            state
+                .sections
+                .new_business
+                .iter()
+                .map(|t| t.number)
+                .collect::<Vec<_>>(),
+            [3690]
+        );
+        // Off a terminal the open vote and the docs item are listed,
+        // not taken.
+        assert_eq!(
+            votes_open.iter().map(|t| t.number).collect::<Vec<_>>(),
+            [3685]
+        );
+        assert!(taken.is_empty());
+        assert_eq!(state.docs_open[0].number, 28);
+        assert_eq!(run(&args), ExitCode::SUCCESS);
+        assert!(services.state_file().exists());
+        let args: AgendaArgs = parse(&["--date", "2026-07-07", "--docs", "28", "--json"]);
+        assert_eq!(run(&args), ExitCode::SUCCESS);
+        let saved = crate::state::load(args.date.unwrap()).unwrap();
+        assert!(saved.sections.new_business.iter().any(|t| t.number == 28));
+    }
+
+    #[test]
+    fn without_meetbot_every_meeting_ticket_is_new_business() {
+        let mut services = Services::new();
+        tracker(&mut services);
+        // No meetbot answer: past meetings cannot be scanned.
+        let args: AgendaArgs = parse(&["--date", "2026-07-07"]);
+        let (state, _, _) = assemble(&args).unwrap();
+        assert!(state.sections.followups.is_empty());
+        assert_eq!(state.sections.new_business[0].number, 3690);
+    }
+
+    #[test]
+    fn an_unreachable_tracker_fails_the_agenda() {
+        let mut services = Services::new();
+        services
+            .server
+            .mock("GET", "/api/v1/repos/fesco/tickets/issues")
+            .match_query(mockito::Matcher::Any)
+            .with_status(500)
+            .create();
+        let args: AgendaArgs = parse(&["--date", "2026-07-07"]);
+        assert_eq!(run(&args), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn a_vote_already_on_the_agenda_is_not_listed_again() {
+        let mut services = Services::new();
+        // #3685 carries the meeting label as well as the vote.
+        let both = serde_json::json!([issue(3685, "Change: Something", "2026-01-05T10:00:00Z")]);
+        services.tracker_label(sources::PENDING_LABEL, "[]");
+        services.tracker_label(sources::MEETING_LABEL, &both.to_string());
+        services.open_vote();
+        services.fesco(&["alice", "bob"]);
+        services.meetbot_search(serde_json::json!([]));
+        // And fesco/docs cannot be read: only the docs offer is lost.
+        let args: AgendaArgs = parse(&["--date", "2026-07-07"]);
+        let (state, votes_open, _) = assemble(&args).unwrap();
+        assert!(votes_open.is_empty(), "{votes_open:?}");
+        assert_eq!(state.sections.new_business[0].number, 3685);
+        assert!(state.docs_open.is_empty());
+    }
+
+    #[test]
+    fn the_default_meeting_is_a_tuesday_within_the_week() {
+        use chrono::Datelike;
+        let args: AgendaArgs = parse(&[]);
+        let date = target_date(&args);
+        assert_eq!(date.weekday(), chrono::Weekday::Tue);
+        let today = chrono::Local::now().date_naive();
+        assert!(
+            date >= today && date < today + chrono::Duration::days(8),
+            "{date}"
+        );
     }
 }

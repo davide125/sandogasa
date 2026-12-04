@@ -477,12 +477,7 @@ pub fn roster(
     non_voting: &[String],
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut members = if members.is_empty() {
-        ensure_kerberos_ticket()?;
-        sandogasa_fasjson::FasjsonClient::new()
-            .group_members(FESCO_GROUP, None)?
-            .into_iter()
-            .map(|u| u.username)
-            .collect()
+        fesco_group()?
     } else {
         members.to_vec()
     };
@@ -526,6 +521,23 @@ pub fn open_votes(
     })
 }
 
+/// The FESCo group's members, from FASJSON (in a test, the group the
+/// test set, and an error without one: a test never asks FAS).
+fn fesco_group() -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    #[cfg(test)]
+    return crate::test_support::fesco_group().ok_or_else(|| "no FESCo group in this test".into());
+    #[cfg(not(test))]
+    {
+        ensure_kerberos_ticket()?;
+        Ok(sandogasa_fasjson::FasjsonClient::new()
+            .group_members(FESCO_GROUP, None)?
+            .into_iter()
+            .map(|u| u.username)
+            .collect())
+    }
+}
+
+#[cfg_attr(test, allow(dead_code))]
 fn ensure_kerberos_ticket() -> Result<(), Box<dyn std::error::Error>> {
     sandogasa_fasjson::kerberos::ensure_ticket(&format!(
         "no Kerberos ticket: FASJSON lists the {FESCO_GROUP} group's members; run `fkinit -u <you>` (fedora-packager-kerberos) or pass --member"
@@ -1746,5 +1758,49 @@ mod tests {
             later.contains("decidable in ticket on 2026-09-23, before the 2026-09-29 meeting"),
             "{later}"
         );
+    }
+
+    fn roster_of(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn the_votes_command_tallies_each_open_vote() {
+        let mut services = crate::test_support::Services::new();
+        services.open_vote();
+        let roster = ["--member", "alice,bob,carol,dave,erin,frank", "-v"];
+        let args: VotesArgs = crate::test_support::parse(&roster);
+        assert_eq!(run(&args), ExitCode::SUCCESS);
+        let mut json = roster.to_vec();
+        json.push("--json");
+        assert_eq!(run(&crate::test_support::parse(&json)), ExitCode::SUCCESS);
+        let reports = scan(
+            &sources::forge_client().unwrap(),
+            &roster_of(&["alice", "bob", "carol", "dave", "erin", "frank"]),
+            &BTreeMap::new(),
+            false,
+            Utc::now(),
+        )
+        .unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].tally, "(+4, 0, -0)");
+        assert!(reports[0].unclear_comments.contains_key("erin"));
+    }
+
+    #[test]
+    fn no_open_vote_and_a_tracker_that_fails() {
+        let mut services = crate::test_support::Services::new();
+        services.tracker_issues("[]");
+        let args: VotesArgs = crate::test_support::parse(&["--member", "alice"]);
+        assert_eq!(run(&args), ExitCode::SUCCESS);
+        drop(services);
+        let mut services = crate::test_support::Services::new();
+        services
+            .server
+            .mock("GET", "/api/v1/repos/fesco/tickets/issues")
+            .match_query(mockito::Matcher::Any)
+            .with_status(500)
+            .create();
+        assert_eq!(run(&args), ExitCode::FAILURE);
     }
 }

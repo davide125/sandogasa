@@ -402,6 +402,15 @@ fn date_of(timestamp: Option<&str>) -> String {
     timestamp.unwrap_or("?").chars().take(10).collect()
 }
 
+/// Red Hat's Bugzilla (in a test, the mock server this thread set).
+fn bugzilla() -> sandogasa_bugzilla::BzClient {
+    #[cfg(test)]
+    if let Some(base) = crate::test_support::forge_base() {
+        return sandogasa_bugzilla::BzClient::new(&base);
+    }
+    sandogasa_bugzilla::BzClient::new(BUGZILLA_URL)
+}
+
 /// The fields of a Change tracker bug [`assemble`] reads beyond those
 /// every bug comes with (`BzClient::REQUIRED_FIELDS`): `blocks`, which
 /// release tracker it is on, and `flags`, for an open needinfo and whom
@@ -447,7 +456,7 @@ fn assemble(
         .into());
     }
 
-    let bz = sandogasa_bugzilla::BzClient::new(BUGZILLA_URL);
+    let bz = bugzilla();
     let ids: Vec<u64> = entries.iter().map(|e| e.bug).collect();
     if args.verbose {
         eprintln!(
@@ -1272,5 +1281,168 @@ Latest Info: **Deferred to F46**\n";
             script.contains("# Elsewhere — on neither tracker (!fesco 3606)"),
             "{script}"
         );
+    }
+
+    /// A Change tracker bug, as Bugzilla returns it.
+    fn tracker_bug(id: u64, status: &str, blocks: &[u64]) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "summary": format!("F45 Change: {id}"), "status": status,
+            "resolution": "", "product": "Fedora", "component": ["Changes Tracking"],
+            "severity": "unspecified", "priority": "unspecified",
+            "assigned_to": "a@example.com", "creator": "c@example.com",
+            "creation_time": "2026-01-01T00:00:00Z",
+            "last_change_time": "2026-08-01T00:00:00Z",
+            "blocks": blocks, "flags": [], "cc": []
+        })
+    }
+
+    /// #3720, the F45 report, listing Foo (#101, on the F45 tracker),
+    /// Bar (#102, moved to F46) and Baz (#103, code complete), with the
+    /// wiki links answered by the mock server, Bar's not resolving.
+    fn report(services: &mut crate::test_support::Services) {
+        let base = services.server.url();
+        let block = |name: &str, bug: u64, status: &str| {
+            format!(
+                "Change: [{name}]({base}/wiki/Changes/{name})\n\
+                 Owner:s): @someone\n\
+                 Tracker ID: [#{bug}](https://bugzilla.redhat.com/show_bug.cgi?id={bug})\n\
+                 Status: {status}\n\
+                 Latest Info: waiting\n\n"
+            )
+        };
+        let body = format!(
+            "Below is the current list of incomplete changes.\n\n{}{}{}",
+            block("Foo", 101, "ASSIGNED"),
+            block("Bar", 102, "ASSIGNED"),
+            block("Baz", 103, "ASSIGNED"),
+        );
+        let mut issue = crate::test_support::issue(
+            3720,
+            "F45 Incomplete Changes Report",
+            "2026-08-31T10:00:00Z",
+        );
+        issue["body"] = serde_json::Value::String(body);
+        services.tracker("issues/3720", &issue.to_string());
+        services.tracker("issues/3720/comments", "[]");
+        // Each Change's own ticket, found by searching the tracker.
+        services
+            .server
+            .mock("GET", "/api/v1/repos/fesco/tickets/issues")
+            .match_query(mockito::Matcher::Regex("q=".into()))
+            .with_status(200)
+            .with_body(
+                serde_json::json!([crate::test_support::issue(
+                    3600,
+                    "Change: Foo",
+                    "2026-01-01T00:00:00Z"
+                )])
+                .to_string(),
+            )
+            .create();
+        let bugs = vec![
+            tracker_bug(101, "ASSIGNED", &[500]),
+            tracker_bug(102, "ASSIGNED", &[600]),
+            tracker_bug(103, "MODIFIED", &[500]),
+        ];
+        services
+            .server
+            .mock("GET", "/rest/bug")
+            .match_query(mockito::Matcher::Any)
+            .with_body_from_request(move |req| {
+                let query = req.path_and_query().split_once('?').map(|(_, q)| q);
+                serde_json::to_vec(&sandogasa_bugzilla::test_support::answer(&bugs, query)).unwrap()
+            })
+            .create();
+        for (alias, id) in [("F45Changes", 500), ("F46Changes", 600)] {
+            services
+                .server
+                .mock("GET", format!("/rest/bug/{alias}").as_str())
+                .match_query(mockito::Matcher::Any)
+                .with_status(200)
+                .with_body(serde_json::json!({"bugs": [tracker_bug(id, "NEW", &[])]}).to_string())
+                .create();
+        }
+        for (name, status) in [("Foo", 200), ("Baz", 200), ("Bar", 404)] {
+            services
+                .server
+                .mock("HEAD", format!("/wiki/Changes/{name}").as_str())
+                .with_status(status)
+                .create();
+        }
+    }
+
+    #[test]
+    fn the_report_is_checked_against_bugzilla() {
+        let mut services = crate::test_support::Services::new();
+        report(&mut services);
+        let args: ChangesArgs = crate::test_support::parse(&["--ticket", "3720", "-v"]);
+        let (issue, release, reports) = assemble(&args).unwrap();
+        assert_eq!((issue.number, release), (3720, 45));
+        let by_name = |n: &str| reports.iter().find(|r| r.entry.name == n).unwrap();
+        assert_eq!(by_name("Foo").ticket, Some(3600));
+        assert_eq!(
+            by_name("Bar").state,
+            State::Retargeted,
+            "{:?}",
+            by_name("Bar")
+        );
+        assert!(
+            by_name("Baz").stale,
+            "the ticket says ASSIGNED, Bugzilla MODIFIED"
+        );
+        // Bar's wiki link does not resolve, and its bug offers no other.
+        assert!(by_name("Bar").wiki_broken.is_some());
+        assert_eq!(by_name("Bar").entry.wiki, None);
+        for flags in [
+            &["--ticket", "3720"][..],
+            &["--ticket", "3720", "--json"],
+            &["--ticket", "3720", "--script"],
+        ] {
+            assert_eq!(
+                run(&crate::test_support::parse(flags)),
+                ExitCode::SUCCESS,
+                "{flags:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_report_ticket_is_found_by_its_title() {
+        let mut services = crate::test_support::Services::new();
+        let found = serde_json::json!([crate::test_support::issue(
+            3720,
+            "F45 Incomplete Changes Report",
+            "2026-08-31T10:00:00Z"
+        )]);
+        services.tracker_label(MEETING_LABEL, &found.to_string());
+        let client = sources::forge_client().unwrap();
+        let args: ChangesArgs = crate::test_support::parse(&[]);
+        assert_eq!(find_ticket(&client, &args).unwrap().number, 3720);
+        drop(services);
+        // None, or several, and the report has to be named.
+        let mut services = crate::test_support::Services::new();
+        services.tracker_label(MEETING_LABEL, "[]");
+        let client = sources::forge_client().unwrap();
+        let err = find_ticket(&client, &args).unwrap_err().to_string();
+        assert!(err.contains("name it with --ticket N"), "{err}");
+        drop(services);
+        let mut services = crate::test_support::Services::new();
+        let two = serde_json::json!([
+            crate::test_support::issue(
+                3720,
+                "F45 Incomplete Changes Report",
+                "2026-08-31T10:00:00Z"
+            ),
+            crate::test_support::issue(
+                3721,
+                "F45 Incomplete Changes Report (again)",
+                "2026-09-01T10:00:00Z"
+            ),
+        ]);
+        services.tracker_label(MEETING_LABEL, &two.to_string());
+        let client = sources::forge_client().unwrap();
+        let err = find_ticket(&client, &args).unwrap_err().to_string();
+        assert!(err.contains("#3720, #3721"), "{err}");
+        assert_eq!(run(&args), ExitCode::FAILURE);
     }
 }

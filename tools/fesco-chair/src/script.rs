@@ -289,4 +289,60 @@ mod tests {
         assert!(text.contains("at least 5 voting"), "{text}");
         assert!(text.contains("15 minutes"), "{text}");
     }
+
+    use crate::test_support::{Services, agenda_state, parse};
+
+    #[test]
+    fn the_script_replays_the_saved_agenda() {
+        let services = Services::new();
+        crate::state::save(&agenda_state(NaiveDate::from_ymd_opt(2026, 7, 7).unwrap()));
+        let args: ScriptArgs = parse(&["--date", "2026-07-07"]);
+        assert_eq!(run(&args), ExitCode::SUCCESS);
+        let args: ScriptArgs = parse(&["--date", "2026-07-07", "--json"]);
+        assert_eq!(run(&args), ExitCode::SUCCESS);
+        drop(services);
+    }
+
+    #[test]
+    fn the_script_can_be_read_from_a_sent_agenda() {
+        let _services = Services::new();
+        let date = NaiveDate::from_ymd_opt(2026, 7, 7).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let sent = dir.path().join("agenda.txt");
+        std::fs::write(
+            &sent,
+            crate::agenda::render_body(date, &agenda_state(date).sections),
+        )
+        .unwrap();
+        let args: ScriptArgs = parse(&[sent.to_str().unwrap()]);
+        assert_eq!(run(&args), ExitCode::SUCCESS);
+        // One with nothing to discuss still gives the script, with a
+        // warning; one that is not there fails.
+        let empty = dir.path().join("empty.txt");
+        std::fs::write(&empty, "nothing here\n").unwrap();
+        let args: ScriptArgs = parse(&[empty.to_str().unwrap(), "--date", "2026-07-07"]);
+        assert_eq!(run(&args), ExitCode::SUCCESS);
+        let args: ScriptArgs = parse(&[dir.path().join("gone").to_str().unwrap()]);
+        assert_eq!(run(&args), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn without_a_saved_agenda_the_script_assembles_one() {
+        let mut services = Services::new();
+        services.tracker_issues("[]");
+        services.meetbot_search(serde_json::json!([]));
+        services
+            .server
+            .mock("GET", "/api/v1/repos/fesco/docs/issues")
+            .match_query(mockito::Matcher::Any)
+            .with_status(200)
+            .with_body("[]")
+            .create();
+        let args: ScriptArgs = parse(&["--date", "2026-07-07", "--json"]);
+        assert_eq!(run(&args), ExitCode::SUCCESS);
+        assert!(
+            services.state_file().exists(),
+            "the assembled agenda is saved"
+        );
+    }
 }

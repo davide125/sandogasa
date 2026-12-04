@@ -754,9 +754,24 @@ pub fn forge_token() -> Result<String, String> {
     ))
 }
 
-/// An authenticated client for the FESCo tracker's Forgejo instance.
+/// An authenticated client for the FESCo tracker's Forgejo instance
+/// (in a test, for the mock server this thread set).
 pub fn forge_client() -> Result<sandogasa_forgejo::Client, Box<dyn std::error::Error>> {
+    #[cfg(test)]
+    if let Some(base) = crate::test_support::forge_base() {
+        return sandogasa_forgejo::Client::new(&base, "test-token");
+    }
     sandogasa_forgejo::Client::new(FORGE_URL, &forge_token()?)
+}
+
+/// A client for Fedora's meetbot (in a test, for the mock server this
+/// thread set).
+pub fn meetbot() -> Meetbot {
+    #[cfg(test)]
+    if let Some(base) = crate::test_support::meetbot_base() {
+        return Meetbot::with_base_url(&base);
+    }
+    Meetbot::new()
 }
 
 /// A plain HTTP client for fetching meetbot artifacts.

@@ -46,16 +46,41 @@ pub fn parse_offer_answer(line: &str) -> Option<Offer> {
     }
 }
 
-/// Read a replacement for `current`, empty keeping it.
-fn edit_line(current: &str) -> Result<String, String> {
-    use std::io::{BufRead, Write};
-    eprint!("  decision [{current}]: ");
-    std::io::stderr().flush().map_err(|e| e.to_string())?;
+/// One line from stdin (in a test, the next scripted answer).
+fn read_line() -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(line) = crate::test_support::answer() {
+        return Ok(line);
+    }
+    use std::io::BufRead;
     let mut line = String::new();
     std::io::stdin()
         .lock()
         .read_line(&mut line)
         .map_err(|e| e.to_string())?;
+    Ok(line)
+}
+
+/// `sandogasa_cli::confirm` (in a test, the next scripted answer:
+/// empty takes `default`, `y` or `yes` is yes, anything else no).
+fn confirm(question: &str, default: bool) -> Result<bool, String> {
+    #[cfg(test)]
+    if let Some(line) = crate::test_support::answer() {
+        return Ok(match line.trim() {
+            "" => default,
+            "y" | "yes" => true,
+            _ => false,
+        });
+    }
+    sandogasa_cli::confirm(question, default).map_err(|e| e.to_string())
+}
+
+/// Read a replacement for `current`, empty keeping it.
+fn edit_line(current: &str) -> Result<String, String> {
+    use std::io::Write;
+    eprint!("  decision [{current}]: ");
+    std::io::stderr().flush().map_err(|e| e.to_string())?;
+    let line = read_line()?;
     let line = line.trim();
     Ok(if line.is_empty() {
         current.to_string()
@@ -76,13 +101,9 @@ fn confirm_text(question: &str, text: &str) -> Result<Option<String>, String> {
     loop {
         eprintln!("  decision: {text}");
         eprint!("  {question} [Y/n/e to edit]: ");
-        use std::io::{BufRead, Write};
+        use std::io::Write;
         std::io::stderr().flush().map_err(|e| e.to_string())?;
-        let mut line = String::new();
-        std::io::stdin()
-            .lock()
-            .read_line(&mut line)
-            .map_err(|e| e.to_string())?;
+        let line = read_line()?;
         match parse_offer_answer(&line) {
             Some(Offer::Post) => return Ok(Some(text)),
             Some(Offer::Skip) => return Ok(None),
@@ -114,7 +135,7 @@ pub fn offer(
     // would announce the same result twice.
     if let Some(existing) = already {
         eprintln!("  already commented: {existing}");
-        if !sandogasa_cli::confirm(&format!("{relabel}?"), true).map_err(|e| e.to_string())? {
+        if !confirm(&format!("{relabel}?"), true)? {
             return Ok(Announced::Skipped);
         }
         if dry_run {
@@ -209,7 +230,7 @@ pub fn offer_meeting(
         "tag #{number} `{}` and say it will be discussed on {date}?",
         sources::MEETING_LABEL
     );
-    if !sandogasa_cli::confirm(&question, true).map_err(|e| e.to_string())? {
+    if !confirm(&question, true)? {
         return Ok(false);
     }
     tag_meeting(client, number, date, dry_run)?;
@@ -481,7 +502,7 @@ fn assemble(args: &AnnouncedArgs) -> Result<(), Box<dyn std::error::Error>> {
             ticket.title,
             ticket.url
         );
-        if interactive && !sandogasa_cli::confirm("record the announcement and close it?", true)? {
+        if interactive && !confirm("record the announcement and close it?", true)? {
             continue;
         }
         if let Err(e) = record(
@@ -1146,5 +1167,201 @@ mod tests {
     fn the_recorded_comment_carries_the_archive_link() {
         let url = "https://lists.fedoraproject.org/archives/list/devel@lists.fedoraproject.org/thread/ABC/";
         assert_eq!(announced_comment(url), format!("Announced: {url}"));
+    }
+
+    /// Pending announcement: #3700 approved in its ticket, #3701 with
+    /// no tally, #3702 rejected but not in this announcement; and an
+    /// announcement naming the first two.
+    fn pending(services: &mut crate::test_support::Services) -> tempfile::TempDir {
+        use crate::test_support::issue;
+        let tickets = serde_json::json!([
+            issue(3700, "Approve the thing", "2026-06-01T10:00:00Z"),
+            issue(3701, "Undecided", "2026-06-01T10:00:00Z"),
+            issue(3702, "Reject the other", "2026-06-01T10:00:00Z"),
+        ]);
+        services.tracker_label(sources::PENDING_LABEL, &tickets.to_string());
+        services.tracker(
+            "issues/3700/comments",
+            r#"[{"id": 1, "body": "APPROVED (+6, 0, -0)"}]"#,
+        );
+        services.tracker("issues/3701/comments", r#"[{"id": 2, "body": "+1"}]"#);
+        services.tracker(
+            "issues/3702/comments",
+            r#"[{"id": 3, "body": "REJECTED (+1, 0, -6)"}]"#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("announcement.txt"),
+            "Discussed and Voted in the Ticket\n\n\
+             https://forge.fedoraproject.org/fesco/tickets/issues/3700\n\
+             https://forge.fedoraproject.org/fesco/tickets/issues/3701\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    fn announced(dir: &tempfile::TempDir, flags: &[&str]) -> AnnouncedArgs {
+        let mut args = vec![
+            dir.path()
+                .join("announcement.txt")
+                .to_str()
+                .unwrap()
+                .to_string(),
+        ];
+        args.extend(flags.iter().map(|f| f.to_string()));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        crate::test_support::parse(&args)
+    }
+
+    #[test]
+    fn a_dry_run_says_what_announcing_would_record_and_close() {
+        let mut services = crate::test_support::Services::new();
+        let dir = pending(&mut services);
+        // Nothing but reads is registered: a write would fail the run.
+        assert_eq!(
+            run(&announced(&dir, &["--dry-run", "-v"])),
+            std::process::ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run(&announced(&dir, &["--dry-run", "--all"])),
+            std::process::ExitCode::SUCCESS
+        );
+    }
+
+    #[test]
+    fn announcing_records_and_closes_the_decided_ticket_it_names() {
+        let mut services = crate::test_support::Services::new();
+        let dir = pending(&mut services);
+        services
+            .server
+            .mock("GET", "/api/v1/repos/fesco/tickets/labels")
+            .match_query(mockito::Matcher::Any)
+            .with_status(200)
+            .with_body(
+                r#"[{"id": 42, "name": "pending announcement"},
+                    {"id": 77, "name": "Status/Accepted"}]"#,
+            )
+            .create();
+        let server = &mut services.server;
+        let comment = server
+            .mock("POST", "/api/v1/repos/fesco/tickets/issues/3700/comments")
+            .with_status(201)
+            .with_body(r#"{"id": 9, "body": "x"}"#)
+            .create();
+        let untag = server
+            .mock(
+                "DELETE",
+                "/api/v1/repos/fesco/tickets/issues/3700/labels/42",
+            )
+            .with_status(204)
+            .create();
+        let tag = server
+            .mock("POST", "/api/v1/repos/fesco/tickets/issues/3700/labels")
+            .match_body(mockito::Matcher::Json(serde_json::json!({"labels": [77]})))
+            .with_status(200)
+            .with_body("[]")
+            .create();
+        let close = server
+            .mock("PATCH", "/api/v1/repos/fesco/tickets/issues/3700")
+            .with_status(201)
+            .with_body(r#"{"number": 3700, "title": "x", "state": "closed"}"#)
+            .create();
+        assert_eq!(
+            run(&announced(&dir, &["-y"])),
+            std::process::ExitCode::SUCCESS
+        );
+        comment.assert();
+        untag.assert();
+        tag.assert();
+        close.assert();
+    }
+
+    fn date() -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 7, 7).unwrap()
+    }
+
+    #[test]
+    fn an_offered_decision_can_be_edited_before_it_is_posted() {
+        let services = crate::test_support::Services::new();
+        let client = sources::forge_client().unwrap();
+        // An unrecognized answer is asked again; `e` edits.
+        services.answers(&["maybe", "e", "APPROVED (+5, 1, -0)", "y"]);
+        let done = offer(&client, 3685, "APPROVED (+5, 0, -0)", None, true, true).unwrap();
+        assert!(matches!(done, Announced::Done(t) if t == "APPROVED (+5, 1, -0)"));
+        // An empty edit keeps the line; an empty answer posts.
+        services.answers(&["e", "", ""]);
+        let done = offer(&client, 3685, "APPROVED (+5, 0, -0)", None, false, true).unwrap();
+        assert!(matches!(done, Announced::Done(t) if t == "APPROVED (+5, 0, -0)"));
+        services.answers(&["n"]);
+        let done = offer(&client, 3685, "APPROVED (+5, 0, -0)", None, true, true).unwrap();
+        assert!(matches!(done, Announced::Skipped));
+    }
+
+    #[test]
+    fn a_decision_already_commented_is_only_relabeled() {
+        let mut services = crate::test_support::Services::new();
+        services
+            .server
+            .mock("GET", "/api/v1/repos/fesco/tickets/labels")
+            .match_query(mockito::Matcher::Any)
+            .with_status(200)
+            .with_body(r#"[{"id": 42, "name": "pending announcement"}]"#)
+            .create();
+        let add = services
+            .server
+            .mock("POST", "/api/v1/repos/fesco/tickets/issues/3685/labels")
+            .with_status(200)
+            .with_body("[]")
+            .create();
+        let client = sources::forge_client().unwrap();
+        let already = Some("APPROVED (+5, 0, -0)");
+        services.answers(&["y"]);
+        let done = offer(&client, 3685, "APPROVED (+5, 0, -0)", already, false, true).unwrap();
+        assert!(matches!(done, Announced::Done(_)));
+        services.answers(&["y"]);
+        let done = offer(&client, 3685, "APPROVED (+5, 0, -0)", already, false, false).unwrap();
+        assert!(matches!(done, Announced::Done(t) if t == "APPROVED (+5, 0, -0)"));
+        add.assert();
+        services.answers(&["n"]);
+        let done = offer(&client, 3685, "APPROVED (+5, 0, -0)", already, false, false).unwrap();
+        assert!(matches!(done, Announced::Skipped));
+    }
+
+    #[test]
+    fn a_decision_offered_and_accepted_is_written() {
+        let mut services = crate::test_support::Services::new();
+        services
+            .server
+            .mock("GET", "/api/v1/repos/fesco/tickets/labels")
+            .match_query(mockito::Matcher::Any)
+            .with_status(200)
+            .with_body(r#"[{"id": 42, "name": "pending announcement"}]"#)
+            .create();
+        let comment = services
+            .server
+            .mock("POST", "/api/v1/repos/fesco/tickets/issues/3685/comments")
+            .with_status(201)
+            .with_body(r#"{"id": 1, "body": "x"}"#)
+            .create();
+        services
+            .server
+            .mock("POST", "/api/v1/repos/fesco/tickets/issues/3685/labels")
+            .with_status(200)
+            .with_body("[]")
+            .create();
+        let client = sources::forge_client().unwrap();
+        services.answers(&["y"]);
+        offer(&client, 3685, "APPROVED (+5, 0, -0)", None, false, false).unwrap();
+        comment.assert();
+    }
+
+    #[test]
+    fn a_ticket_taken_onto_the_agenda_is_offered_its_label() {
+        let services = crate::test_support::Services::new();
+        let client = sources::forge_client().unwrap();
+        services.answers(&["y"]);
+        assert!(offer_meeting(&client, 3685, date(), true).unwrap());
+        services.answers(&["n"]);
+        assert!(!offer_meeting(&client, 3685, date(), true).unwrap());
     }
 }

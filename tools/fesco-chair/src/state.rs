@@ -27,6 +27,10 @@ pub struct AgendaState {
 /// implements the spec's rule that a *relative* `$XDG_STATE_HOME` is
 /// invalid and must be ignored.
 pub fn state_path() -> Option<PathBuf> {
+    // A test never touches the user's own: only the file its thread set.
+    #[cfg(test)]
+    return crate::test_support::state_file();
+    #[cfg(not(test))]
     Some(dirs::state_dir()?.join("fesco-chair/agenda.json"))
 }
 
@@ -124,5 +128,43 @@ mod tests {
         // Garbage is ignored, not fatal.
         std::fs::write(&path, "not json").unwrap();
         assert!(load_from(&path, date).is_none());
+    }
+
+    #[test]
+    fn the_saved_agenda_is_the_one_for_the_meeting_and_clears() {
+        let services = crate::test_support::Services::new();
+        let date = NaiveDate::from_ymd_opt(2026, 7, 7).unwrap();
+        assert_eq!(state_path(), Some(services.state_file()));
+        assert!(load(date).is_none());
+        assert!(!clear(), "nothing to clear yet");
+        save(&crate::test_support::agenda_state(date));
+        assert_eq!(load(date).unwrap().sections.followups[0].number, 3623);
+        assert!(
+            load(date.succ_opt().unwrap()).is_none(),
+            "another meeting's"
+        );
+        assert!(clear());
+        assert!(load(date).is_none());
+        drop(services);
+        // Without a state file of its own a test saves nothing.
+        assert_eq!(state_path(), None);
+        save(&crate::test_support::agenda_state(date));
+        assert!(!clear());
+    }
+
+    #[test]
+    fn a_state_that_cannot_be_written_is_a_warning() {
+        let services = crate::test_support::Services::new();
+        // A file where the state's directory would be.
+        let blocker = services.state.path().join("blocked");
+        std::fs::write(&blocker, "").unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 7, 7).unwrap();
+        assert!(
+            save_to(
+                &blocker.join("agenda.json"),
+                &crate::test_support::agenda_state(date)
+            )
+            .is_err()
+        );
     }
 }

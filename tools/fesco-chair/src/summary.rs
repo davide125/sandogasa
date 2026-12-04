@@ -54,7 +54,7 @@ pub fn run(args: &SummaryArgs) -> ExitCode {
     let date = args
         .date
         .unwrap_or_else(|| chrono::Local::now().date_naive());
-    let meetbot = sandogasa_meetbot::Meetbot::new();
+    let meetbot = sources::meetbot();
     let meeting = match sources::find_meeting(&meetbot, date) {
         Ok(m) => m,
         Err(e) => {
@@ -367,5 +367,92 @@ Meeting summary
 * TOPIC: Init Process
 ";
         assert_eq!(body, expected);
+    }
+
+    use crate::test_support::{Services, meeting};
+
+    const MINUTES: &str = "#fedora-meeting: FESCO (2026-06-30)\n\nMeeting summary\n---------------\n* TOPIC: Init Process\n";
+
+    fn args(json: bool) -> SummaryArgs {
+        SummaryArgs {
+            date: Some(NaiveDate::from_ymd_opt(2026, 6, 30).unwrap()),
+            voters: Default::default(),
+            json,
+            verbose: true,
+        }
+    }
+
+    #[test]
+    fn the_summary_is_written_from_the_day_s_minutes_and_clears_the_agenda() {
+        let mut services = Services::new();
+        services.meetbot_search(serde_json::json!([meeting("2026-06-30T17:00")]));
+        let minutes = services.serve("/m/2026-06-30/fesco.2026-06-30-17.00.txt", MINUTES);
+        services.tracker_issues("[]");
+        std::fs::write(services.state_file(), "{}").unwrap();
+        assert_eq!(run(&args(false)), ExitCode::SUCCESS);
+        minutes.assert();
+        assert!(
+            !services.state_file().exists(),
+            "the agenda state is cleared"
+        );
+        assert_eq!(run(&args(true)), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn no_meeting_that_day_or_no_minutes_fails() {
+        let mut services = Services::new();
+        services.meetbot_search(serde_json::json!([meeting("2026-06-23T17:00")]));
+        assert_eq!(run(&args(false)), ExitCode::FAILURE);
+
+        let mut services = Services::new();
+        services.meetbot_search(serde_json::json!([meeting("2026-06-30T17:00")]));
+        // The minutes are not there.
+        assert_eq!(run(&args(false)), ExitCode::FAILURE);
+        drop(services);
+    }
+
+    #[test]
+    fn an_unreachable_tracker_leaves_the_summary_to_the_minutes() {
+        let mut services = Services::new();
+        services.meetbot_search(serde_json::json!([meeting("2026-06-30T17:00")]));
+        services.serve("/m/2026-06-30/fesco.2026-06-30-17.00.txt", MINUTES);
+        services
+            .server
+            .mock("GET", "/api/v1/repos/fesco/tickets/issues")
+            .match_query(mockito::Matcher::Any)
+            .with_status(500)
+            .create();
+        let (voted, concluded) = pending_announcements(&args(true), args(true).date.unwrap());
+        assert!(voted.is_empty() && concluded.is_empty());
+        assert_eq!(run(&args(true)), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn decided_tickets_and_concluded_votes_are_listed_with_the_summary() {
+        let mut services = Services::new();
+        services.meetbot_search(serde_json::json!([meeting("2026-06-30T17:00")]));
+        services.serve("/m/2026-06-30/fesco.2026-06-30-17.00.txt", MINUTES);
+        let pending = serde_json::json!([crate::test_support::issue(
+            3700,
+            "Approve the thing",
+            "2026-06-01T10:00:00Z"
+        )]);
+        services.tracker_label(sources::PENDING_LABEL, &pending.to_string());
+        services.tracker(
+            "issues/3700/comments",
+            r#"[{"id": 1, "body": "APPROVED (+6, 0, -0)"}]"#,
+        );
+        services.open_vote();
+        // erin, whose comment is unclear, is not a member here.
+        services.fesco(&["alice", "bob", "carol", "dave", "frank"]);
+        let args = args(false);
+        let (voted, concluded) = pending_announcements(&args, args.date.unwrap());
+        assert_eq!(voted.len(), 1, "{voted:?}");
+        assert_eq!(voted[0].decision.as_deref(), Some("APPROVED (+6, 0, -0)"));
+        // The vote on #3685 has run its week; off a terminal it is
+        // listed, not taken.
+        assert_eq!(concluded.len(), 1, "{concluded:?}");
+        assert_eq!(concluded[0].number, 3685);
+        assert_eq!(run(&args), ExitCode::SUCCESS);
     }
 }
