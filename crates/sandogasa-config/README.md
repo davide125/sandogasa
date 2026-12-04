@@ -83,6 +83,13 @@ Shared config file management and interactive prompting for sandogasa CLI tools.
   one (unless the validator accepts a lone `-`).
 - **validate_email** — basic email address validation for config
   fields; spaces, control characters and a lone `-` are refused.
+- **test_support** (the `test-support` feature, for other crates'
+  tests) — `EnvGuard` sets environment variables for its lifetime and
+  moves the system config layer along with a moved home; `Answers`
+  scripts the answers to `ask` and the other prompts on the calling
+  thread; `install_stand_in` writes an executable stand-in for an
+  external CLI from a child process, so running it cannot fail with
+  "Text file busy" while another test thread starts a process.
 
 ## License
 

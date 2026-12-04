@@ -67,7 +67,6 @@ fn which(name: &str) -> PathBuf {
 
 /// The distro-info stubs, plus git and any `extra` stubs.
 fn stubs(extra: &[(&str, &str)]) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let tools = [
         (
@@ -88,8 +87,7 @@ fn stubs(extra: &[(&str, &str)]) -> tempfile::TempDir {
     ];
     for (name, body) in tools.iter().chain(extra) {
         let path = dir.path().join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sandogasa_config::test_support::install_stand_in(&path, &format!("#!/bin/sh\n{body}\n"));
     }
     std::os::unix::fs::symlink(which("git"), dir.path().join("git")).unwrap();
     dir

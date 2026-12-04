@@ -13,7 +13,6 @@ use std::process::{Command, Stdio};
 /// the client appends each call to `calls`, writing `created` once the
 /// repository is created, after which the workspace answers 200.
 fn stubs(state: &Path) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let s = state.display();
     let tools = [
@@ -38,8 +37,7 @@ fn stubs(state: &Path) -> tempfile::TempDir {
     ];
     for (name, body) in tools {
         let path = dir.path().join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sandogasa_config::test_support::install_stand_in(&path, &format!("#!/bin/sh\n{body}\n"));
     }
     dir
 }

@@ -103,6 +103,10 @@ msrv-check: ## Build with the declared MSRV toolchain (rustup toolchain install 
 check-non-exhaustive: ## Fail on a library response model that is not #[non_exhaustive]
 	./scripts/check-non-exhaustive.sh
 
+.PHONY: check-stand-ins
+check-stand-ins: ## Fail on a test stand-in made executable in-process (#316)
+	./scripts/check-stand-ins.sh
+
 .PHONY: spell
 spell: ## Check spelling, en-US (needs typos-cli; see _typos.toml)
 	./scripts/check-spelling.sh
@@ -185,6 +189,7 @@ check: ## Everything a pull request should pass
 	$(MAKE) clippy
 	$(MAKE) test
 	$(MAKE) check-non-exhaustive
+	$(MAKE) check-stand-ins
 	$(MAKE) spell
 	$(MAKE) check-markdown
 	$(MAKE) check-guidelines

@@ -786,6 +786,7 @@ fn set_dir_permissions(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
             path.display(),
             current
         );
+        // check-stand-ins: allow (the user's config directory)
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
     }
     Ok(())

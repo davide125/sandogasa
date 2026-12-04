@@ -38,6 +38,7 @@ jobs:
       - run: make clippy
       - run: make test
       - run: make check-non-exhaustive
+      - run: make check-stand-ins
       # The trajectory report's script, its whole build path included
       # with the line counter stubbed; the test that counts a real tree
       # needs tokei, which this runner lacks, and is skipped here.

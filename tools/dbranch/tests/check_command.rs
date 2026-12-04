@@ -65,11 +65,12 @@ fn which(name: &str) -> PathBuf {
 
 /// Stubs: `patch` exits `patch_exit`; git is the real one.
 fn stubs(patch_exit: i32) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("patch");
-    std::fs::write(&path, format!("#!/bin/sh\nexit {patch_exit}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    sandogasa_config::test_support::install_stand_in(
+        &path,
+        &format!("#!/bin/sh\nexit {patch_exit}\n"),
+    );
     std::os::unix::fs::symlink(which("git"), dir.path().join("git")).unwrap();
     dir
 }

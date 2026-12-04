@@ -845,10 +845,10 @@ mod tests {
         run(&repo, &["commit", "--quiet", "-am", "c10s"]);
         run(&repo, &["checkout", "--quiet", "c9s-x"]);
         let hook = repo.join(".git/hooks/pre-push");
-        std::fs::write(&hook, "#!/bin/sh\ncat sources > ../hook-saw\n").unwrap();
-        let mut perms = std::fs::metadata(&hook).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
-        std::fs::set_permissions(&hook, perms).unwrap();
+        sandogasa_config::test_support::install_stand_in(
+            &hook,
+            "#!/bin/sh\ncat sources > ../hook-saw\n",
+        );
 
         let ui = Ui {
             explain: false,
@@ -1107,21 +1107,15 @@ mod tests {
         // centpkg fork adds the fork as a remote; pushes go to a local
         // bare repository instead of GitLab.
         let centpkg = bin.join("centpkg");
-        std::fs::write(
+        sandogasa_config::test_support::install_stand_in(
             &centpkg,
-            format!(
+            &format!(
                 "#!/bin/sh\ncase \"$1\" in\n--help) exit 0;;\nfork) \
                  git remote add me https://gitlab.com/me/centos_rpms_rsync.git && \
                  git remote set-url --push me {}; exit $?;;\nesac\nexit 1\n",
                 fork.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(
-            &centpkg,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        );
         let _g = guard(Some(&server), &bin);
 
         let mut a = args(&repo);

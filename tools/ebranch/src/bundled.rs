@@ -2165,7 +2165,6 @@ rm -rf something-else
 
     /// A fake `askalono` in `bin`, behaving as `how`.
     fn fake_askalono(bin: &Path, how: Fake) {
-        use std::os::unix::fs::PermissionsExt;
         let script = if how == Fake::Fails {
             "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho 'askalono: broken' >&2\nexit 1\n"
                 .to_string()
@@ -2189,8 +2188,7 @@ done
         };
         std::fs::create_dir_all(bin).unwrap();
         let path = bin.join("askalono");
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sandogasa_config::test_support::install_stand_in(&path, &script);
     }
 
     /// End to end against local repositories standing in for upstream

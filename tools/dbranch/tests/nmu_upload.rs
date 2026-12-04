@@ -97,7 +97,6 @@ const TAGS: &str = "patch";
 /// one open merge request, !7, in the team project) and `xdg-email`,
 /// recording the writes, plus git.
 fn stubs(state: &Path) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let calls = state.join("calls");
     let calls = calls.display();
@@ -157,8 +156,7 @@ fn stubs(state: &Path) -> tempfile::TempDir {
     ];
     for (name, body) in tools {
         let path = dir.path().join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sandogasa_config::test_support::install_stand_in(&path, &format!("#!/bin/sh\n{body}\n"));
     }
     std::os::unix::fs::symlink(which("git"), dir.path().join("git")).unwrap();
     dir

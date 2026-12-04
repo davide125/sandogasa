@@ -323,6 +323,7 @@ fn make_executable(path: &Path) -> Result<(), String> {
     let mut perms = std::fs::metadata(path)
         .map_err(|e| format!("{}: {e}", path.display()))?
         .permissions();
+    // check-stand-ins: allow (a test script for autopkgtest, not a stand-in)
     perms.set_mode(0o755);
     std::fs::set_permissions(path, perms).map_err(|e| format!("{}: {e}", path.display()))
 }

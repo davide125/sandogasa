@@ -5,8 +5,7 @@
 //! whose `home` is HOME, so no real koji config or certificate is read.
 //! Tests using it run under `#[serial_test::serial]`.
 
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// A temp dir standing in for PATH and HOME until dropped.
 pub struct FakeTools {
@@ -52,13 +51,8 @@ impl FakeTools {
         }
         script.push_str("exit 1\n");
         let path = self.tmp.path().join("bin").join(name);
-        write_executable(&path, &script);
+        sandogasa_config::test_support::install_stand_in(&path, &script);
     }
-}
-
-fn write_executable(path: &Path, script: &str) {
-    std::fs::write(path, script).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 impl Drop for FakeTools {

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Tests no longer fail at random with "Text file busy"
+
+`cargo test` could fail at random with "Text file busy (os error 26)",
+as Koji's ppc64le `%check` for 0.29.1 did: a test wrote a stand-in
+script for an external tool (`koji`, `dpkg-deb`, a git hook) and ran
+it while another test thread was starting a process, whose child held
+the script open for writing until it ran its own program. Every such
+stand-in is now written by
+`sandogasa_config::test_support::install_stand_in`, from a child
+process, so the test process never holds it open; `sandogasa-config`'s
+`test-support` feature gains that function. `fedora-review-digest`'s
+`pyp2spec` tests no longer retry on the error, and `make check` and CI
+run `scripts/check-stand-ins.sh`, which fails on any other executable
+mode written as a literal (Fixes #316).
+
 ### `fedora-review-digest` suggests, rather than requires, the gcc and cmake a Rust crate's dependencies bring
 
 A digest of review 2350145 (`rust-aws-lc-sys`) held approval on

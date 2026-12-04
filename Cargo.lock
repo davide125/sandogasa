@@ -394,6 +394,7 @@ dependencies = [
  "dirs",
  "sandogasa-build",
  "sandogasa-cli",
+ "sandogasa-config",
  "serde",
  "serde_json",
  "tempfile",

@@ -68,7 +68,6 @@ fn fixture(binary_changes: Option<&str>) -> tempfile::TempDir {
 /// Stub tools appending their arguments to `calls`, with `rmadison`
 /// printing `archive` and exiting with `rmadison_exit`, plus git.
 fn stubs(state: &Path, archive: &str, rmadison_exit: i32) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let calls = state.join("calls");
     let calls = calls.display();
@@ -83,8 +82,7 @@ fn stubs(state: &Path, archive: &str, rmadison_exit: i32) -> tempfile::TempDir {
     ];
     for (name, body) in tools {
         let path = dir.path().join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sandogasa_config::test_support::install_stand_in(&path, &format!("#!/bin/sh\n{body}\n"));
     }
     std::os::unix::fs::symlink(which("git"), dir.path().join("git")).unwrap();
     dir

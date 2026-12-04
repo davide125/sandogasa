@@ -68,20 +68,6 @@ impl EnvGuard {
     }
 }
 
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (k, v) in &self.originals {
-            // SAFETY: as in `new`.
-            unsafe {
-                match v {
-                    Some(prev) => std::env::set_var(k, prev),
-                    None => std::env::remove_var(k),
-                }
-            }
-        }
-    }
-}
-
 /// Answers for the prompts [`crate::ask`] and
 /// [`crate::read_line_from_terminal`] put, given in order, for this
 /// thread while the guard lives: a test drives a tool's `config` with
@@ -120,6 +106,60 @@ impl Answers {
     /// How many answers are left unread.
     pub fn left(&self) -> usize {
         SCRIPT.with(|s| s.borrow().as_ref().map_or(0, |(a, _)| a.len()))
+    }
+}
+
+/// Write `script` to `path` as an executable stand-in for an external
+/// CLI, which a test may run directly or put on `PATH` for the code
+/// under test to run by name.
+///
+/// Every test that needs an executable file makes it here, never with
+/// `std::fs::write` and a mode of its own (`scripts/check-stand-ins.sh`
+/// fails on an executable mode written as a literal). A file this process wrote cannot be run while any
+/// other test thread is starting a process: the forked child holds a
+/// copy of the write handle until it execs, and running the file then
+/// fails with "Text file busy" (#316). So the file is written by a
+/// `/bin/sh` child instead, and this process never holds it open. The
+/// child gets a `PATH` of its own, since a test may have pointed
+/// `PATH` at its stand-ins alone.
+pub fn install_stand_in(path: &std::path::Path, script: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("/bin/sh to write {}: {e}", path.display()));
+    // Closed at the end of the statement, so `cat` sees the end.
+    let written = child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(script.as_bytes());
+    // Waited for even when the write failed: a shell that stopped
+    // early (no `cat`, a directory that is not there) says why in its
+    // status, where the write only sees a broken pipe.
+    let status = child.wait().expect("waiting for /bin/sh");
+    assert!(
+        status.success() && written.is_ok(),
+        "writing {} failed: {status}, {written:?}",
+        path.display()
+    );
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (k, v) in &self.originals {
+            // SAFETY: as in `new`.
+            unsafe {
+                match v {
+                    Some(prev) => std::env::set_var(k, prev),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
     }
 }
 
@@ -255,5 +295,43 @@ mod tests {
             None
         );
         assert_eq!(etc(&[("GITLAB_TOKEN", "t")]), None);
+    }
+
+    #[test]
+    fn a_stand_in_runs_by_path_and_from_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("koji");
+        install_stand_in(&path, "#!/bin/sh\necho \"koji $*\"\n");
+        let out = std::process::Command::new(&path)
+            .arg("hello")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "koji hello\n");
+        // Found by name on a PATH holding nothing else.
+        let out = std::process::Command::new("koji")
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "koji \n");
+    }
+
+    /// Threads writing stand-ins and running them at once, the race
+    /// that made a script written in-process "Text file busy".
+    #[test]
+    fn stand_ins_written_while_other_threads_run_theirs_are_not_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let dir = dir.path();
+                s.spawn(move || {
+                    for i in 0..20 {
+                        let path = dir.join(format!("tool-{t}-{i}"));
+                        install_stand_in(&path, &format!("#!/bin/sh\necho {t}-{i}\n"));
+                        let out = std::process::Command::new(&path).output().unwrap();
+                        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{t}-{i}\n"));
+                    }
+                });
+            }
+        });
     }
 }

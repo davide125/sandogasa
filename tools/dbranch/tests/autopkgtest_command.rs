@@ -19,12 +19,11 @@ fn which(name: &str) -> PathBuf {
 /// `/usr/bin/hello`, a program that answers to `hello_verb` and
 /// fails on anything else.
 fn stubs(hello_verb: &str) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let dpkg_deb = dir.path().join("dpkg-deb");
-    std::fs::write(
+    sandogasa_config::test_support::install_stand_in(
         &dpkg_deb,
-        format!(
+        &format!(
             r#"#!/bin/sh
 case "$1" in
 -c) echo 'drwxr-xr-x root/root 0 2026-01-01 00:00 ./usr/bin/'
@@ -37,9 +36,7 @@ case "$1" in
 esac
 "#
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&dpkg_deb, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     std::os::unix::fs::symlink(which("timeout"), dir.path().join("timeout")).unwrap();
     dir
 }

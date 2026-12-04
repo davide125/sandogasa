@@ -1169,9 +1169,9 @@ mod tests {
     /// there: `store` reads the secret from stdin, `lookup` prints it
     /// (nothing, and success, when there is none, as the real one does),
     /// `clear` removes it. With `broken`, every call fails as one with
-    /// no Secret Service reachable does.
+    /// no Secret Service reachable does. A script for `sh` to read, so
+    /// it is not made executable.
     fn fake_secret_tool(dir: &std::path::Path, broken: bool) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let script = if broken {
             "#!/bin/sh\necho 'Cannot autolaunch D-Bus without X11 $DISPLAY' >&2\nexit 1\n"
                 .to_string()
@@ -1189,7 +1189,6 @@ mod tests {
         };
         let path = dir.join("secret-tool");
         std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
 

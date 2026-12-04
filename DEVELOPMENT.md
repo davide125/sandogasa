@@ -957,10 +957,20 @@ is faked:
   `cpu-sig-tracker`'s `*_end_to_end` tests);
 - pure logic: injectable functions (a fetcher closure, a trait, canned
   fixtures) tested against recorded data;
-- a stand-in for an external CLI: a script the test writes and runs
-  through `sh`, never executed directly: a script run directly fails
-  with "Text file busy" when another test thread starts a process
-  meanwhile.
+- a stand-in for an external CLI: a script the test hands to `sh`
+  where the code takes the program to run (`Fedrq::with_stand_in`,
+  `sandogasa_koji::set_stand_in`), and otherwise an executable made
+  with `sandogasa_config::test_support::install_stand_in`, put on
+  `PATH` or run by its path. Never write an executable with
+  `std::fs::write` and a mode of its own: running a file the test
+  process wrote fails at random with "Text file busy" when another
+  test thread starts a process meanwhile, since the forked child holds
+  the file open for writing until it execs (#316). The helper writes
+  the file from a child process instead. `make check-stand-ins` fails
+  on any other executable mode written as a literal, unless a
+  `check-stand-ins: allow` comment on that line or the one above says
+  why the mode is set for the user (a config directory, a script a
+  tool generates).
 
 `git` for a local fixture repo is fine, but a crate whose tests run it
 must declare it as a build dependency where it is packaged

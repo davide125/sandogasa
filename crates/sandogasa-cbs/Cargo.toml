@@ -22,8 +22,9 @@ serde = { workspace = true }
 
 [dev-dependencies]
 mockito = { workspace = true }
-# The keyring entry's name, which the rejected-token hint must match.
-sandogasa-config = { workspace = true }
+# The keyring entry's name, which the rejected-token hint must match,
+# and install_stand_in for the fake CBS tools.
+sandogasa-config = { workspace = true, features = ["test-support"] }
 serde_json = { workspace = true }
 serial_test = { workspace = true }
 tempfile = { workspace = true }

@@ -11,7 +11,6 @@
 
 #![allow(dead_code)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 /// Write a shell script that `dispatches` on its arguments by
@@ -36,8 +35,7 @@ pub fn install_fake_bin(dir: &Path, name: &str, cases: &[(&str, &str)]) -> std::
         "echo \"fake-{name}: no match for: $args\" >&2\nexit 1\n",
     ));
     let path = dir.join(name);
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    sandogasa_config::test_support::install_stand_in(&path, &script);
     path
 }
 
