@@ -8,7 +8,7 @@ centos\-contribute \- Guide a CentOS Stream contribution: the RHEL issue, then t
 .SH DESCRIPTION
 Help with a contribution to CentOS Stream, with a subcommand for each part of the way.
 .PP
-contribute takes a change from the package it is for to the steps of its merge request: it finds or files the RHEL issue the change needs, and offers to fork the package and check it out. config sets up the Jira login issues are filed with.
+contribute takes a change from the package it is for to the steps of its merge request: it finds or files the RHEL issue the change needs, and offers to fork the package and check it out. propose\-update asks the CentOS Proposed Updates SIG to carry a merge request until CentOS Stream ships it. config sets up the Jira login and the GitLab token those two file with.
 .SH OPTIONS
 .TP
 \fB\-h\fR, \fB\-\-help\fR
@@ -20,7 +20,11 @@ Print version
 .SS centos-contribute config
 \fBcentos\-contribute config\fR [\fB\-\-all\fR] [\fB\-\-token\fR] [\fB\-h\fR|\fB\-\-help\fR]
 .PP
-Set up the Jira login issues are filed with
+Set up the Jira login and GitLab token the tool files with
+.PP
+Ask for the Atlassian email and API token contribute files RHEL issues with, then for the GitLab token propose\-update files its request with, and check each with its service. Both are kept where the sandogasa tools share them, so a login another of them set up is found here. The GitLab token is optional: Enter leaves it out.
+.PP
+\-\-token with a service\*(Aqs host asks for that token alone, so someone who only proposes updates sets up GitLab\*(Aqs without a Jira login.
 .TP
 \fB\-\-all\fR
 Ask for every setting again, with the saved value as the default: Enter keeps it, a new value replaces it, and \- clears an optional one
@@ -29,7 +33,7 @@ Ask for every setting again, with the saved value as the default: Enter keeps it
 Ask again only for the token kept for HOST (e.g. forge.fedoraproject.org, or its URL), even though one is saved; Enter keeps it. May be given more than once
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .SS centos-contribute contribute
 \fBcentos\-contribute contribute\fR [\fB\-\-branch\fR] [\fB\-\-package\fR] [\fB\-\-type\fR] [\fB\-\-cve\fR] [\fB\-\-description\fR] [\fB\-\-description\-file\fR] [\fB\-\-issue\fR] [\fB\-\-priority\fR] [\fB\-\-summary\fR] [\fB\-\-upstream\fR] [\fB\-\-embargoed\fR] [\fB\-\-affected\-version\fR] [\fB\-\-disclosure\fR] [\fB\-\-encrypt\fR] [\fB\-\-environment\fR] [\fB\-\-exploit\fR] [\fB\-\-impact\fR] [\fB\-\-no\-encrypt\fR] [\fB\-\-reproducer\fR] [\fB\-\-dry\-run\fR] [\fB\-\-file\fR] [\fB\-\-fork\fR] [\fB\-\-no\-fork\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-explain\fR] [\fB\-\-json\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
 .PP
@@ -161,3 +165,34 @@ Print the result as JSON; nothing is asked
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Name each request on stderr
+.SS centos-contribute propose-update
+\fBcentos\-contribute propose\-update\fR [\fB\-\-dry\-run\fR] [\fB\-\-json\fR] [\fB\-\-note\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIMR_URL\fR]
+.PP
+Ask the Proposed Updates SIG to carry a merge request
+.PP
+File a request in the CentOS Proposed Updates SIG\*(Aqs tracker for a merge request of a CentOS Stream package, so the SIG builds the change and ships it until CentOS Stream does. The merge request is given by its URL; without one it is the open merge request from the branch of the checkout in the current directory, the one at the checkout\*(Aqs commit when several forks use the branch\*(Aqs name.
+.PP
+The request names the merge request, the RHEL issues it resolves with their status, the CVEs it fixes with their severity, and the release, in the form of the SIG\*(Aqs own tracking issues. All of it is read anonymously, so only what is public is written. A merge request the SIG tracks already, or that was requested already, is not filed again: the run names the issue there is.
+.PP
+The request is shown exactly as it would be filed, and filing is confirmed; \-\-yes files without asking, and without a terminal, or with \-\-json, nothing is filed without it. Filing needs a GitLab token (GITLAB_TOKEN, or the one config keeps); \-\-dry\-run needs none.
+.TP
+\fB\-\-dry\-run\fR
+Show the request without filing it
+.TP
+\fB\-\-json\fR
+Print the outcome as JSON, and ask nothing
+.TP
+\fB\-\-note\fR \fI<TEXT>\fR
+Why the update is needed, as the request\*(Aqs first paragraph
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Name each request on stderr
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+File the request without asking
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+[\fIMR_URL\fR]
+Merge request to propose, by its URL [default: the one the checkout in the current directory was pushed as]

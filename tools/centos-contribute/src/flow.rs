@@ -1404,7 +1404,7 @@ fn cve_endpoints() -> sandogasa_cve::sources::Endpoints {
 /// How the CVE sources are asked for this tool: under its name, at
 /// [`cve_endpoints`], with `GITHUB_TOKEN` when it is set, which lifts
 /// the rate limit of GitHub's advisory API.
-fn cve_lookup(verbose: bool) -> CveLookup {
+pub(crate) fn cve_lookup(verbose: bool) -> CveLookup {
     CveLookup::new(TOOL, USER_AGENT)
         .with_endpoints(cve_endpoints())
         .with_github_token(std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty()))
@@ -1414,7 +1414,7 @@ fn cve_lookup(verbose: bool) -> CveLookup {
 /// NVD's client: its own service, at its unauthenticated pace (one CVE
 /// is one request), or a test's at `CENTOS_CONTRIBUTE_NVD_BASE`, whose
 /// answers stay out of the person's cache.
-fn nvd_cache(verbose: bool) -> Nvd {
+pub(crate) fn nvd_cache(verbose: bool) -> Nvd {
     match std::env::var("CENTOS_CONTRIBUTE_NVD_BASE") {
         Ok(base) => sandogasa_cve::NvdCache::with(
             sandogasa_nvd::NvdClient::with_base_url(&format!(

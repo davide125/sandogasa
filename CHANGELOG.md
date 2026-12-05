@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+### centos-contribute proposes an update to the Proposed Updates SIG
+
+A change waiting in a CentOS Stream merge request reaches machines only
+once it is merged and shipped. The CentOS Proposed Updates SIG builds
+such changes in the meantime, but asking it to meant writing an issue by
+hand, in the form the SIG's tools read, and `centos-contribute` stopped
+at the merge request.
+
+`centos-contribute propose-update [<merge request URL>]` files that
+request in the SIG's tracker, `CentOS/proposed_updates/sig`:
+
+- The merge request is the one given, or, run in the package's checkout,
+  the open one from a branch of the checkout's name. When several forks
+  use that name, the one at the checkout's commit is taken; a single one
+  elsewhere is taken with a note, and several are chosen from at a
+  terminal or listed in an error. It has to be a public merge request of
+  a CentOS Stream package into a release's branch, and not closed.
+- The request names the merge request, the RHEL issues it resolves with
+  their status, the CVEs it fixes with their severity, and the release,
+  after `--note`, the reason, which is asked for at a terminal. What is
+  left out is said: a RHEL issue that is not public has no status, a CVE
+  only the merge request's description names is not listed, and a merge
+  request naming no RHEL issue is pointed to `contribute`.
+- A merge request the SIG tracks already, or that was requested already,
+  is not filed again: the run ends with the issue there is.
+- The request is shown as it would be filed, and filing is confirmed.
+  `--yes` files without asking, `--dry-run` shows it and stops, and
+  `--json` prints the outcome.
+
+The request goes to the SIG's tracker whatever the package, never to the
+SIG's repository for it, which may not exist and whose issues carry
+labels and dates only the SIG sets; it is filed without labels. Its
+title and body are the ones `cpu-sig-tracker file-issue` writes
+(`sandogasa_cbs::tracking_body`).
+
+Everything in it is read anonymously, Red Hat's Jira included, so a
+request never copies into a public tracker what only a login can read.
+
+Filing needs a GitLab token with the `api` scope: `GITLAB_TOKEN`, else
+the keyring entry the sandogasa tools share, else `[gitlab]
+access_token` in the tool's config file. A run that would file looks
+for it before it reads anything, and a dry run needs none.
+`centos-contribute config` now asks for it after the Jira login,
+optionally, and `config --token <host>` asks for one service's token
+alone, so `config --token gitlab.com` needs no Jira login.
+
+`--yes` alone files here, where `contribute` also takes `--file`: the
+author of a GitLab issue can edit it afterwards, and an issue in Red
+Hat's Jira cannot be edited once filed.
+
 ### sandogasa-gitlab finds a branch's merge requests and searches a project's issues
 
 A checkout knows the branch it is on, not the merge request opened from

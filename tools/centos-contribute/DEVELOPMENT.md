@@ -22,10 +22,12 @@ at a terminal, else an error naming the flag. `--json` counts as no
 terminal. Adding a question means adding its flag in the same change,
 and a row to the README's table.
 
-`--yes` answers confirmations only, and never one that writes: filing
-takes `--file` as well, and forking takes `--fork`. `--fork` is in
-`sandogasa_cli`'s `NEVER_DEFAULTED`, so a config file's
-`[defaults.contribute]` cannot fork on every run.
+In `contribute`, `--yes` answers confirmations only, and never one that
+writes: filing takes `--file` as well, and forking takes `--fork`.
+`--fork` is in `sandogasa_cli`'s `NEVER_DEFAULTED`, so a config file's
+`[defaults.contribute]` cannot fork on every run. `propose-update --yes`
+does file: see "A request is filed with `--yes`, and the token is looked
+for first".
 
 ## A security fix says whether its issue is public before anything else
 
@@ -212,6 +214,57 @@ Keep these when changing it:
   (`sandogasa_cbs::SourceGitProject::Release`) and no branch to weigh:
   it is refused whatever the branch, before its branches are read.
 
+## A proposed update is requested in the SIG's tracker, in the SIG's form
+
+`propose-update` files in `CentOS/proposed_updates/sig`
+(`propose::TRACKER`), never in the SIG's repository for the package.
+That repository may not exist yet, and its issues are the SIG's
+tracking issues, with the labels, assignee, status and dates a SIG
+member sets. The request sends none of those: someone outside the SIG
+cannot set them, and a label that does not exist would be created.
+
+The title and body are `sandogasa_cbs::tracking_body`'s, which
+`cpu-sig-tracker file-issue` writes too. What a request says is changed
+there, for both tools, and nothing here writes a line of its own. What
+is here is which merge request, what is noted, and the filing.
+
+The SIG's repository for the package is still read, to find a merge
+request the SIG tracks already. The search is by the merge request's
+URL, in that project and in the tracker: the same search over the whole
+`CentOS/proposed_updates` group is one GitLab answers with an error.
+
+## What a request says is read anonymously
+
+The merge request, the SIG's issues, the RHEL issues and the CVE
+sources are read without a login, the tool's Jira login included
+(`propose::rhel_issues`). The request is public, so it may hold only
+what anyone can read: a RHEL issue Jira does not show an anonymous
+reader is named without its status, and its CVEs are not read. Logging
+in to read more would copy what is not public into a public tracker.
+
+The RHEL issues are read in one search, `key in (…)`: Jira's
+`search/jql` answers with the issues its reader may see and leaves the
+others out, so one that is not public does not fail the search.
+
+## A request is filed with `--yes`, and the token is looked for first
+
+`--yes` alone files a request, where `contribute` needs `--file` too.
+The workspace rule is about a place the author cannot edit afterwards,
+which Red Hat's Jira is; the author of a GitLab issue can edit and
+close it.
+
+What a run that files needs is checked before any request is made
+(`propose::filing_token`): somebody to confirm, or `--yes`, and the
+GitLab token. A run that could not file stops at once, not after the
+CVE sources' pace. `--dry-run` looks for neither, and reads no
+credential at all.
+
+The token is the one the sandogasa tools share (`gitlab.rs`):
+`GITLAB_TOKEN`, the keyring entry for the GitLab instance, then
+`[gitlab] access_token` in this tool's file. `config` asks for it
+without requiring it, and `config.rs` runs the Jira part and the GitLab
+part, each only when `--token` names no other host.
+
 ## The Jira drafting is shared
 
 What Red Hat expects of an issue (one affected version per branch, the
@@ -229,6 +282,10 @@ standing in for GitLab, Jira and the CVE sources
 `xdg-email` replaced by shell scripts (`prep::tests::fake_tools`,
 `embargo::tests::fake_tools`). The crate has no library target, so the
 keyring `sandogasa_config::keyring_fn!` gives its tests is in memory.
+
+`propose-update`'s tests run `propose::run` against a server of the
+same kind, with `git` replaced by a script that answers for the branch,
+the commit and the remote (`propose::tests::World::checkout`).
 
 Neither `fedrq` nor `rpm` is run by a test. `flow::Env` carries both:
 `lookup`, which `source::tests::Repositories` replaces with a table of

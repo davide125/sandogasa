@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 mod ask;
+mod config;
 mod embargo;
 mod flow;
+mod gitlab;
 mod guide;
 mod jira;
 mod kind;
 mod prep;
+mod propose;
 mod source;
 mod stream;
 
@@ -19,8 +22,10 @@ use clap::{Parser, Subcommand};
 ///
 /// contribute takes a change from the package it is for to the steps of
 /// its merge request: it finds or files the RHEL issue the change needs,
-/// and offers to fork the package and check it out. config sets up the
-/// Jira login issues are filed with.
+/// and offers to fork the package and check it out. propose-update asks
+/// the CentOS Proposed Updates SIG to carry a merge request until CentOS
+/// Stream ships it. config sets up the Jira login and the GitLab token
+/// those two file with.
 #[derive(Parser)]
 #[command(
     about,
@@ -35,7 +40,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Set up the Jira login issues are filed with
+    /// Set up the Jira login and GitLab token the tool files with
+    ///
+    /// Ask for the Atlassian email and API token contribute files RHEL
+    /// issues with, then for the GitLab token propose-update files its
+    /// request with, and check each with its service. Both are kept where
+    /// the sandogasa tools share them, so a login another of them set up
+    /// is found here. The GitLab token is optional: Enter leaves it out.
+    ///
+    /// --token with a service's host asks for that token alone, so
+    /// someone who only proposes updates sets up GitLab's without a Jira
+    /// login.
     Config(sandogasa_cli::ConfigArgs),
 
     /// Guide a contribution to a CentOS Stream package
@@ -77,13 +92,37 @@ enum Command {
     /// source-git project with no branch for the release, or with one
     /// that dist-git left behind, is passed over with a note.
     Contribute(Box<flow::RunArgs>),
+
+    /// Ask the Proposed Updates SIG to carry a merge request
+    ///
+    /// File a request in the CentOS Proposed Updates SIG's tracker for a
+    /// merge request of a CentOS Stream package, so the SIG builds the
+    /// change and ships it until CentOS Stream does. The merge request is
+    /// given by its URL; without one it is the open merge request from
+    /// the branch of the checkout in the current directory, the one at
+    /// the checkout's commit when several forks use the branch's name.
+    ///
+    /// The request names the merge request, the RHEL issues it resolves
+    /// with their status, the CVEs it fixes with their severity, and the
+    /// release, in the form of the SIG's own tracking issues. All of it
+    /// is read anonymously, so only what is public is written. A merge
+    /// request the SIG tracks already, or that was requested already, is
+    /// not filed again: the run names the issue there is.
+    ///
+    /// The request is shown exactly as it would be filed, and filing is
+    /// confirmed; --yes files without asking, and without a terminal, or
+    /// with --json, nothing is filed without it. Filing needs a GitLab
+    /// token (GITLAB_TOKEN, or the one config keeps); --dry-run needs
+    /// none.
+    ProposeUpdate(propose::ProposeArgs),
 }
 
 fn main() -> ExitCode {
     let cli = sandogasa_cli::parse_with_defaults::<Cli>(env!("CARGO_PKG_NAME"));
     let done = match cli.command {
-        Command::Config(args) => jira::configure(&args).map_err(|e| e.to_string()),
+        Command::Config(args) => config::run(&args).map_err(|e| e.to_string()),
         Command::Contribute(args) => contribute(&args),
+        Command::ProposeUpdate(args) => propose(&args),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -109,6 +148,16 @@ fn contribute(args: &flow::RunArgs) -> Result<(), String> {
         Some(e) => Err(format!("the fork and checkout stopped: {e}")),
         None => Ok(()),
     }
+}
+
+/// Propose an update, printing the outcome as JSON when asked to.
+fn propose(args: &propose::ProposeArgs) -> Result<(), String> {
+    let outcome = propose::run(args, &propose::Env::detect()?)?;
+    if args.json {
+        let json = serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?;
+        println!("{json}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -140,6 +189,17 @@ mod tests {
                 .command,
             Command::Config(_)
         ));
+        let parsed = Cli::try_parse_from([
+            "centos-contribute",
+            "propose-update",
+            "https://gitlab.com/redhat/centos-stream/rpms/zlib/-/merge_requests/3",
+            "--dry-run",
+        ])
+        .unwrap_or_else(|e| panic!("{e}"));
+        let Command::ProposeUpdate(args) = parsed.command else {
+            panic!("not propose-update");
+        };
+        assert!(args.dry_run && args.merge_request.is_some());
         assert!(Cli::try_parse_from(["centos-contribute", "--package", "zlib"]).is_err());
         assert!(Cli::try_parse_from(["centos-contribute"]).is_err());
     }

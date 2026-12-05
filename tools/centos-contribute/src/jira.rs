@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Red Hat's Jira, for this tool: where it is, the login an issue is
-//! filed with, and the `config` command that sets the login up.
+//! filed with, and the part of the `config` command that sets the login
+//! up ([`crate::config`] runs it).
 //!
 //! The login is the one the sandogasa tools share: the Atlassian email
 //! in the shared identity file, and the API token in the keyring entry
@@ -46,6 +47,11 @@ pub struct JiraConfig {
 pub fn site() -> String {
     std::env::var("CENTOS_CONTRIBUTE_JIRA_BASE")
         .unwrap_or_else(|_| sandogasa_cbs::rhel_jira::SITE.to_string())
+}
+
+/// The Jira's host, as `config --token` names it.
+pub fn host() -> String {
+    identity::host_of(&site())
 }
 
 pub fn config_file() -> sandogasa_config::ConfigFile {
@@ -124,14 +130,13 @@ pub fn create_link(major: u32) -> String {
     }
 }
 
-/// `config`: ask for the Atlassian email and API token, check them
-/// with Jira, and save them where the sandogasa tools share them.
-/// `--all` asks about both again, and `--token <host>` for the token
-/// alone.
+/// `config`'s Jira part: ask for the Atlassian email and API token,
+/// check them with Jira, and save them where the sandogasa tools share
+/// them. `--all` asks about both again, and `--token <host>` for the
+/// token alone.
 pub fn configure(args: &sandogasa_cli::ConfigArgs) -> Result<(), Box<dyn std::error::Error>> {
     let site = site();
-    let host = identity::host_of(&site);
-    args.token.check([host.as_str()])?;
+    let host = host();
     let cf = config_file();
     let own = cf
         .load_user::<Config>()

@@ -17,6 +17,11 @@ hand: a binary package, a build, an RPM file or a file on disk. A
 security issue that is not public goes to Red Hat Product Security by
 mail instead, and touches nothing public.
 
+Until CentOS Stream ships the change, the
+[CentOS Proposed Updates SIG](https://sigs.centos.org/proposed_updates/)
+can carry it. `centos-contribute propose-update` files the request for
+the merge request in the SIG's tracker.
+
 ## Installation
 
 ```
@@ -33,6 +38,11 @@ A package named by anything but its source package's name is found
 with [`fedrq`](https://fedrq.gtmx.me/) (`sudo dnf install fedrq`), and
 `rpm` reads the header of an RPM file or an installed package. Without
 `fedrq` a name is taken as the source package's.
+
+`propose-update` files its request with a GitLab personal access token
+with the `api` scope, which `centos-contribute config` asks for. Without
+a merge request's URL it reads the checkout in the current directory
+with `git`.
 
 A report of a security issue that is not public is encrypted with `gpg`
 (`sudo dnf install gnupg2`) when it is installed, and opened in a mail
@@ -54,6 +64,8 @@ centos-contribute contribute --embargoed [--package <package>]
     [--affected-version <text>] [--environment <text>]
     [--reproducer <text>] [--exploit <text>] [--disclosure <text>]
     [--impact <text>] [--encrypt | --no-encrypt] [--dry-run] [--json]
+centos-contribute propose-update [<merge request URL>] [--note <text>]
+    [--dry-run] [--yes] [--json] [--verbose]
 ```
 
 Each part of a contribution is a subcommand. A flag set for every run
@@ -69,12 +81,22 @@ with Red Hat's Jira, and keeps the email where the sandogasa tools share
 it and the token in the desktop keyring (in
 `~/.config/centos-contribute/config.toml` when there is no keyring).
 Where `cpu-sig-tracker` has a login, it offers its email and takes its
-token from the keyring. `--all` asks for both again, and
-`--token <host>` for the token alone.
+token from the keyring. `--all` asks for everything again.
 
 `JIRA_EMAIL` and `JIRA_TOKEN` override both; a token is used only with
 its account's email, and `JIRA_TOKEN` alone is left unused with a
 warning.
+
+It then asks for the GitLab token `propose-update` files with, and
+checks it with GitLab. Enter leaves it out: nothing else needs one. The
+token is kept in the keyring entry the sandogasa tools share for the
+GitLab instance, so one that `cpu-sig-tracker config` or `cbspkg config`
+set up is found without asking (as `[gitlab] access_token` in the config
+file when there is no keyring). `GITLAB_TOKEN` overrides it.
+
+`--token <host>` with one service's host asks for that token alone:
+`centos-contribute config --token gitlab.com` sets up the GitLab token
+without a Jira login.
 
 ### `contribute`
 
@@ -373,6 +395,116 @@ for), `priority_from`, `checks`, `filed`, `issues` and `issue_urls`
 (the issues the merge request names), `prepared` (the checkout, its
 branch and the fork's remote), `prepare_error`, and `mail` (`to`,
 `subject`, `encrypted`, `body`, `opened`) for an embargoed report.
+
+### `propose-update`
+
+Asks the
+[CentOS Proposed Updates SIG](https://sigs.centos.org/proposed_updates/)
+to carry a change proposed to CentOS Stream, by filing a request for the
+change's merge request in the SIG's tracker,
+[`CentOS/proposed_updates/sig`](https://gitlab.com/CentOS/proposed_updates/sig),
+whatever the package.
+
+#### Which merge request
+
+Give the merge request's URL. It has to be a public merge request of a
+package under `redhat/centos-stream/rpms`, into a release's branch
+(`c9s`, `c10s`) that CentOS Stream still ships. A closed one is refused,
+and one that is merged already is proposed with a note saying so.
+
+Without a URL, run it in the package's checkout. The tool reads the
+branch checked out, its commit and the remotes with `git`, and looks
+for the package's open merge request from a branch of that name:
+
+- The package is the one a remote names: CentOS Stream's repository,
+  the SIG's, or a fork made by `centpkg fork`.
+- When several forks pushed a branch of that name, the merge request at
+  the checkout's commit is the one.
+- When none is at that commit, a single merge request is taken with a
+  note that the checkout differs. Several are chosen from at a terminal,
+  and listed in an error otherwise.
+
+#### The request
+
+The request has the title and body of the SIG's own tracking issues:
+
+```
+zlib: Fix the crash on an empty window
+
+Our fleet crashes daily.
+
+- **MR**: [Fix the crash on an empty window](https://gitlab.com/redhat/centos-stream/rpms/zlib/-/merge_requests/3) — opened
+- **JIRA**: [RHEL-1234](https://redhat.atlassian.net/browse/RHEL-1234) — In Progress
+- **CVE**: [CVE-2026-70001](https://access.redhat.com/security/cve/CVE-2026-70001) — high (Red Hat: Important); [NVD](https://nvd.nist.gov/vuln/detail/CVE-2026-70001)
+- **Release**: c10s
+- **Affected build**: _(unknown)_
+- **Expected fix**: _(unknown)_
+```
+
+- The first paragraph is `--note`, the reason the update is needed. At a
+  terminal it is asked for when not given, and Enter leaves it out.
+- There is a `JIRA` line for each RHEL issue the merge request
+  resolves: the keys on its `Resolves:` lines, else the first
+  `RHEL-<number>` it names, each with its status. An issue that is not
+  public is named without a status. For a merge request that names
+  none, the line says `_(not found in MR)_`, with a note that CentOS
+  Stream needs one, which `contribute` finds or files.
+- There is a `CVE` line for each CVE named by the merge request's title,
+  the RHEL issues' summaries, or the CVE section of their descriptions,
+  with its severity, Red Hat's rating first. A CVE that only the merge
+  request's description names is left out, with a note naming it; the
+  CVEs of an issue that is not public are among those.
+- The release is the branch the merge request is into. The builds stay
+  `_(unknown)_`.
+
+All of it is read anonymously, from GitLab, Red Hat's Jira and the CVE
+sources, so the request holds only what is public. It is filed without
+labels.
+
+#### A merge request the SIG has already
+
+The tool searches for the merge request's URL in the issues of the
+SIG's repository for the package, when it has one, and in the tracker.
+An issue that names it ends the run with that issue's URL, and nothing
+is filed.
+
+#### Filing
+
+The request is shown exactly as it would be filed, with the project it
+goes to, and filing is confirmed. `--yes` files without asking. Without
+a terminal, or with `--json`, nothing is filed without `--yes`.
+`--dry-run` shows the request and stops.
+
+Filing needs the GitLab token: `GITLAB_TOKEN`, else the one
+`centos-contribute config` keeps. A run that would file looks for it
+before it reads anything, and stops without one. A dry run needs none.
+When GitLab refuses the request, the error names the page to file it
+by hand.
+
+`--verbose` names each request on stderr.
+
+#### Examples
+
+```sh
+# Show the request for a merge request, filing nothing
+centos-contribute propose-update --dry-run \
+    https://gitlab.com/redhat/centos-stream/rpms/zlib/-/merge_requests/3
+
+# In the package's checkout, on the branch the merge request is from
+centos-contribute propose-update --note "Our fleet crashes daily."
+
+# From a script
+centos-contribute propose-update --yes --json \
+    https://gitlab.com/redhat/centos-stream/rpms/zlib/-/merge_requests/3
+```
+
+#### JSON
+
+`--json` prints one object: `merge_request` (its URL), `package`,
+`release`, `issues` (the RHEL issues), `cves`, `notes`, `project`
+(where the request goes), `title` and `body` (the request as filed, or
+as it would be), `existing` (the issue the SIG has for the merge
+request already) and `filed` (the request's URL).
 
 ## License
 

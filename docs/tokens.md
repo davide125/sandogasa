@@ -20,7 +20,7 @@ What each tool needs; the sections below say where to create each token and what
 | Tool | Tokens and API keys | Logins |
 | --- | --- | --- |
 | `cbspkg` | [GitLab](#gitlab): api; Maintainer in the SIG's group for sig-repo<br>[Jira](#jira): read:jira-work, write:jira-work | CentOS Build System certificate |
-| `centos-contribute` | [Jira](#jira): read:jira-user, read:jira-work; write:jira-work to file issues | none |
+| `centos-contribute` | [GitLab](#gitlab): api, for propose-update alone<br>[Jira](#jira): read:jira-user, read:jira-work; write:jira-work to file issues | none |
 | `cpu-sig-tracker` | [GitLab](#gitlab): api, in a legacy (not fine-grained) token<br>[Jira](#jira): read:jira-user, read:jira-work; write:jira-work to file issues and comment<br>[NVD](#nvd): an API key | CentOS Build System certificate<br>centpkg token |
 | `dbranch` | none | Debusine<br>glab |
 | `ebranch` | [Bugzilla](#bugzilla): an API key (Red Hat's; RPM Fusion's for its rebuild requests)<br>[Forgejo](#forgejo): issue Read and Write, organization Read<br>[GitHub](#github): no scopes<br>[NVD](#nvd): an API key | bodhi CLI session<br>copr-cli<br>fedpkg |
@@ -96,6 +96,7 @@ A personal access token, created at `https://<instance>/-/user_settings/personal
 | Tool | Needs | For |
 | --- | --- | --- |
 | `cbspkg` | api; Maintainer in the SIG's group for sig-repo | creates SIG repositories, comments on and labels tracking issues |
+| `centos-contribute` | api, for propose-update alone | files a request in the Proposed Updates SIG's tracker |
 | `cpu-sig-tracker` | api, in a legacy (not fine-grained) token | files, labels and comments on tracking issues, opens merge requests |
 | `hs-relmon` | api | files, labels and comments on issues, archives retired projects |
 | `sandogasa-report` | read_api | reads your events, merge requests, issues, tags and releases |
