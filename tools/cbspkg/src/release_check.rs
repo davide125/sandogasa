@@ -12,11 +12,13 @@
 //! The spec is read with `rpmspec` from a worktree of the commit being
 //! built, with each collection's macros from CBS, after rpmautospec has
 //! filled in `%autorelease` and `%autochangelog` from the worktree's
-//! history, as CBS does. Stock's build comes from `fedrq`, epoch
-//! included. Whatever cannot be read is a warning and leaves that
-//! comparison out. The one error is a missing rpmautospec for a spec
-//! that uses it: a tool the spec needs, named with its install hint,
-//! as `build` does for its other tools.
+//! history, as CBS does. A `%changelog` that is `%autochangelog` is
+//! not compared with Release: rpmautospec writes it, and leaves out an
+//! entry for a merge it still counts in the release. Stock's build
+//! comes from `fedrq`, epoch included. Whatever cannot be read is a
+//! warning and leaves that comparison out. The one error is a missing
+//! rpmautospec for a spec that uses it: a tool the spec needs, named
+//! with its install hint, as `build` does for its other tools.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -232,7 +234,16 @@ fn problems(
     };
     let sourcedir = ("_sourcedir".to_string(), tree.path.display().to_string());
     let mut problems = Vec::new();
-    let mut changelog_checked = false;
+    // rpmautospec writes no entry for a merge whose tree is one of its
+    // parents', yet counts it in the release (#359), so its changelog
+    // can name an earlier release, and no entry can be fixed by hand.
+    let mut changelog_checked = crate::local::uses_autochangelog(&text);
+    if changelog_checked {
+        println!(
+            "{package}.spec's %changelog is %autochangelog, written by rpmautospec: \
+             not compared with Release."
+        );
+    }
     for (collection, config) in collections.iter().zip(&configs) {
         let mut macros = host_macros(&tag_macros(config), collection.major);
         macros.push(sourcedir.clone());
@@ -362,7 +373,7 @@ fn fedrq(branch: &str, package: &str) -> Result<Option<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::local::uses_rpmautospec;
+    use crate::local::{uses_autochangelog, uses_rpmautospec};
 
     #[test]
     fn the_changelog_entry_names_the_version_release() {
@@ -417,6 +428,24 @@ mod tests {
             "%global x %autorelease_foo\n",
         ] {
             assert!(!uses_rpmautospec(spec), "{spec}");
+        }
+    }
+
+    #[test]
+    fn autochangelog_is_told_apart_from_autorelease() {
+        for spec in [
+            "%changelog\n%autochangelog\n",
+            "%changelog\n%{autochangelog}\n",
+            "%changelog\n%{?autochangelog}\n",
+        ] {
+            assert!(uses_autochangelog(spec), "{spec}");
+        }
+        for spec in [
+            "Release: %autorelease\n%changelog\n* Mon Jan 01 2026 A <a@b> - 1-1\n",
+            "# %autochangelog later\n%changelog\n",
+            "%global x %autochangelog_foo\n",
+        ] {
+            assert!(!uses_autochangelog(spec), "{spec}");
         }
     }
 
@@ -625,6 +654,43 @@ mod tests {
             "[ \"$1\" = --help ] && exit 0\necho 'bad history' >&2\nexit 1\n",
         );
         assert_eq!(checked(&f, &head, false, false), Ok(true));
+    }
+
+    /// rsync's spec, committed as `spec`, read with an rpmautospec that
+    /// fills in `%{autorelease}` as 3 and an rpmspec whose newest
+    /// changelog entry is for -2, as after a merge (#359); stock c10s
+    /// has -2. Returns whether it builds.
+    fn merged_autorelease(spec: &str) -> Result<bool, String> {
+        let (f, _) = rsync("3", "2", "2");
+        std::fs::write(f.repo.join("rsync.spec"), spec).unwrap();
+        f.git(&["commit", "--quiet", "-am", "auto"]);
+        let head = f.git(&["rev-parse", "HEAD"]);
+        crate::test_support::install_script(
+            &f.bin,
+            "rpmautospec",
+            "[ \"$1\" = --help ] && exit 0\n\
+             [ \"$1\" = process-distgit ] && sed 's/%{autorelease}/3/' \"$2\" > \"$3\" && exit 0\n\
+             exit 1\n",
+        );
+        checked(&f, &head, false, false)
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn an_autochangelog_behind_release_after_a_merge_still_builds() {
+        // rpmautospec counted the merge in the release but wrote no
+        // entry for it: nothing to fix, so it builds without asking.
+        assert_eq!(
+            merged_autorelease("Release: %{autorelease}\n%changelog\n%autochangelog\n"),
+            Ok(true)
+        );
+        // A changelog written by hand is still compared, %autorelease
+        // or not: without a terminal, the mismatch is an error.
+        let err = merged_autorelease(
+            "Release: %{autorelease}\n%changelog\n* Mon Jan 05 2026 A <a@b> - 3.4.1-2\n- x\n",
+        )
+        .unwrap_err();
+        assert!(err.contains("confirmed at a terminal"), "{err}");
     }
 
     #[test]

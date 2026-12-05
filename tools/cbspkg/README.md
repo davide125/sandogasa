@@ -150,10 +150,13 @@ builds at a lower priority (`cbs build --background`).
 
 Before building, `build` reads the spec in a worktree of the commit to
 build with `rpmspec`, after `rpmautospec process-distgit` fills in
-`%autorelease` and `%autochangelog` as CBS does, and checks that its Version and Release match its newest
-`%changelog` entry, and that each Stream collection's build, with the
-macros CBS builds with, sorts above stock CentOS Stream's current one,
-which `fedrq` reads. A Proposed Update with the same Release as stock
+`%autorelease` and `%autochangelog` as CBS does, and checks that its
+Version and Release match its newest `%changelog` entry, and that each
+Stream collection's build, with the macros CBS builds with, sorts above
+stock CentOS Stream's current one, which `fedrq` reads. A `%changelog`
+that is `%autochangelog` is not compared with Release, since
+`rpmautospec` writes it: after a merge, its newest entry can name an
+earlier release than the one built. A Proposed Update with the same Release as stock
 sorts below it and is never installed. A mismatch is listed and the
 build asks whether to go ahead anyway, defaulting to no; a dry run or
 a scratch build only warns. A comparison whose data cannot be read is

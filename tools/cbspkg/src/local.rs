@@ -262,19 +262,14 @@ pub fn rpmspec_argv(spec: &str, macros: &[(String, String)], qf: &str) -> Vec<St
 /// `%autochangelog`, in any spelling (`%{autorelease}`,
 /// `%{autorelease -b 2}`, `%{?autorelease}`), outside comments.
 pub fn uses_rpmautospec(text: &str) -> bool {
-    text.lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .any(|line| {
-            ["autorelease", "autochangelog"].iter().any(|name| {
-                ["%", "%{", "%{?", "%{!?"].iter().any(|open| {
-                    let form = format!("{open}{name}");
-                    line.match_indices(&form).any(|(at, _)| {
-                        !line[at + form.len()..]
-                            .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-                    })
-                })
-            })
-        })
+    uses_macro(text, &["autorelease", "autochangelog"])
+}
+
+/// Whether a spec, its `text`, has rpmautospec write its `%changelog`
+/// (`%autochangelog`, in any spelling) from the git history, so that
+/// no entry in it is written by hand.
+pub fn uses_autochangelog(text: &str) -> bool {
+    uses_macro(text, &["autochangelog"])
 }
 
 /// The command filling in `spec`'s rpmautospec macros from its git
@@ -455,6 +450,24 @@ pub fn run_mockbuild(args: &MockbuildArgs) -> ExitCode {
 
 pub fn run_verrel(args: &VerrelArgs) -> ExitCode {
     exit(verrel(args))
+}
+
+/// Whether `text` uses any of the macros `names`, in any spelling
+/// (`%name`, `%{name}`, `%{?name}`, `%{!?name}`), outside comments.
+fn uses_macro(text: &str, names: &[&str]) -> bool {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .any(|line| {
+            names.iter().any(|name| {
+                ["%", "%{", "%{?", "%{!?"].iter().any(|open| {
+                    let form = format!("{open}{name}");
+                    line.match_indices(&form).any(|(at, _)| {
+                        !line[at + form.len()..]
+                            .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                    })
+                })
+            })
+        })
 }
 
 fn exit(result: Result<(), Box<dyn std::error::Error>>) -> ExitCode {

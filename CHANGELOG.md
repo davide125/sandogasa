@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### cbspkg build no longer asks about an `%autochangelog` behind Release after a merge
+
+`cbspkg build` on Hyperscale's `mstflint`, whose top commit on
+`c10s-hs` is a merge, warned that the spec builds `4.38.0_1-6` but its
+newest `%changelog` entry is for `4.38.0_1-5`, and asked whether to
+build anyway. The package uses `%autorelease` and `%autochangelog`, so
+there was no entry to fix: `rpmautospec` counts a merge in the
+release but can leave it out of the changelog, as it does when the
+merge's tree matches one of its parents'. A `%changelog` that is `%autochangelog` is no
+longer compared with Release; a hand-written one still is, with
+`%autorelease` or without (Fixes #359).
+
 ### Tests no longer fail at random with "Text file busy"
 
 `cargo test` could fail at random with "Text file busy (os error 26)",
