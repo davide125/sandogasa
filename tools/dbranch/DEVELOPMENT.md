@@ -516,6 +516,43 @@ backports carries is found.
 - **Debusine still gets the base release** (`debusine_suite_for`):
   backports publish under the release's suite there.
 
+### A backport's `.changes` lists the changes since the archive's version
+
+The backports team recommends that a backport's `.changes` carry every
+changelog entry "since the last version on debian-backports or since
+stable if it's the first version", with `-v<version>`
+(backports-website `Contribute.mdwn` at 295ad2f). Since jessie it is no
+longer required ("We drop -v switch hard requirement", in the same
+repository's news), but it helps the reviewers, most of all for an
+upload held in backports-NEW, which #321 made a binary-including one.
+
+- **The archive's version, as the team words it**: the source's newest
+  version in `<base>-backports`, or else in `<base>`
+  (`since::since_version`), never the one being uploaded. rmadison
+  answers with the suites' aliases (`stable`, `stable-backports`), not
+  the codenames asked for, so a row counts as a backport by its
+  `-backports` suffix; and it lists every version a suite holds
+  (backports keeps earlier ones), sorted by version, oldest first, so
+  the newest is the last row (both as the archive answered for `linux`
+  on 2026-12-05). It needn't be in `debian/changelog`,
+  which a backport branch merges from unstable and so lacks stable's
+  `+debNNuM` point updates: dpkg warns about a version it doesn't have
+  and uses the newest entry earlier than it
+  (`Dpkg::Changelog::_sanitize_range`, dpkg-dev 1.23.12), which spares
+  `dbranch` a version comparison.
+- **One query per run**, made by `build_pipeline` when a stage builds
+  (source or build), and passed to `debuild -S` and, as a second
+  `--debbuildopts`, which pbuilder appends to the first, to the chroot
+  build.
+- **`-v` leaves the orig alone**: dpkg-genchanges decides `-si` from the
+  previous changelog entry, parsed again without `since` (dpkg-dev
+  1.23.12, `dpkg-genchanges`), so `-v` changes only the `Changes` field.
+- **Recommended, so never blocking**: no `rmadison`, one that fails or
+  can't start, or a package neither suite has builds without `-v` and
+  says so. A dry run shows the query without running it, so its
+  commands carry no `-v`, and an upload-only run that has to rebuild a
+  missing source package builds it without `-v`.
+
 ### Non-maintainer uploads
 
 `update` calls an upload an NMU the way `dch` does: the address that

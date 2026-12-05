@@ -203,3 +203,17 @@ fn a_backport_builds_in_the_release_chroot_with_backports_enabled() {
         "{out}"
     );
 }
+
+#[test]
+fn a_backport_build_looks_up_the_version_to_list_changes_since() {
+    let branch = "debian/trixie-backports";
+    let dir = fixture(branch, "0.3.2-1~bpo13+1", "trixie-backports");
+    let (ok, out) = upload(&dir, branch, &["--stage", "source,build"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("$ rmadison -u debian -s trixie,trixie-backports -a source fnlfmt"),
+        "{out}"
+    );
+    // A dry run doesn't run the query, and says the builds lack -v.
+    assert!(out.contains("the commands below have no -v"), "{out}");
+}

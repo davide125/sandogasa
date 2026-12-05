@@ -1931,6 +1931,7 @@ fn ensure_built_dsc_uses_archive_orig(
     repo: &Path,
     upstream_git: Option<&UpstreamGit>,
     assume_yes: bool,
+    since: Option<&str>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     use crate::archiveorig as ao;
     let (package, version) = top_package_version(repo)?;
@@ -1953,8 +1954,77 @@ fn ensure_built_dsc_uses_archive_orig(
     );
     ensure_archive_orig(ui, repo, assume_yes, &archives)?;
     // The orig was settled just now, so the source stage needn't ask again.
-    source_stage(ui, repo, false, upstream_git, false, assume_yes)?;
+    source_stage(ui, repo, false, upstream_git, false, assume_yes, since)?;
     Ok(true)
+}
+
+/// The version a backport built for `build_suite` (`<base>-backports`)
+/// lists its changes since ([`crate::since`]): one `rmadison` query
+/// for the source in `<base>` and `<base>-backports`. `None` when the
+/// archive has neither, or the query can't run, which the run says;
+/// `-v` is recommended, not required, so the build goes ahead without
+/// it.
+fn backport_since(
+    ui: &Ui,
+    repo: &Path,
+    build_suite: &str,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let Some(base) = plan::backports_chroot_base(build_suite) else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(repo.join("debian/changelog"))?;
+    let Some(header) = changelog::stanza_headers(&text).into_iter().next() else {
+        return Ok(None);
+    };
+    if !ui.dry_run && !sandogasa_cli::tool_exists("rmadison") {
+        eprintln!(
+            "note: rmadison (devscripts) not found, so the .changes lists only the \
+             top changelog entry rather than every one since {base} or \
+             {base}-backports (-v)"
+        );
+        return Ok(None);
+    }
+    ui.step(&format!(
+        "Find the last version of {} in {base} or {base}-backports, to list \
+         the changes since it (-v)",
+        header.package
+    ));
+    let result = ui.run_capture(&crate::since::rmadison_argv(base, &header.package), repo);
+    if ui.dry_run {
+        eprintln!("note: --dry-run doesn't run the query, so the commands below have no -v");
+        return Ok(None);
+    }
+    let out = match result {
+        Ok((0, out)) => out,
+        Ok((code, _)) => {
+            eprintln!(
+                "warning: rmadison failed (exit {code}), so the .changes lists only \
+                 the top changelog entry (no -v)"
+            );
+            return Ok(None);
+        }
+        Err(e) => {
+            eprintln!(
+                "warning: rmadison could not run ({e}), so the .changes lists only the \
+                 top changelog entry (no -v)"
+            );
+            return Ok(None);
+        }
+    };
+    let since = crate::since::since_version(&out, &header.package, &header.version);
+    match &since {
+        Some(version) => println!(
+            "{} {version} is the last version the archive has; the .changes lists \
+             the entries since it",
+            header.package
+        ),
+        None => println!(
+            "{base} and {base}-backports have no {}, so the .changes lists only \
+             the top changelog entry",
+            header.package
+        ),
+    }
+    Ok(since)
 }
 
 /// The shared `build → lint → push → upload → tag` tail, driven by both
@@ -1996,6 +2066,17 @@ fn build_pipeline(
     // for NEW, would add a second one), so the build must use the
     // archive's own orig when it has one for this upstream version.
     let check_archive_orig = stages.upload && !include_orig;
+    // A backport's builds list the changes since the archive's last
+    // version (-v), worked out once when a stage builds. An upload-only
+    // run that has to rebuild a missing source package builds it
+    // without -v.
+    let since = match target_type {
+        Some(TargetType::Backports { .. }) if stages.source || stages.build => {
+            backport_since(ui, repo, build_suite)?
+        }
+        _ => None,
+    };
+    let since = since.as_deref();
     if stages.source {
         source_stage(
             ui,
@@ -2004,12 +2085,14 @@ fn build_pipeline(
             upstream_git,
             check_archive_orig,
             assume_yes,
+            since,
         )?;
     }
     // A source package built in an earlier run has to name the
     // archive's orig too, before the chroot builds it or it is uploaded.
     if check_archive_orig && !stages.source {
-        let rebuilt = ensure_built_dsc_uses_archive_orig(ui, repo, upstream_git, assume_yes)?;
+        let rebuilt =
+            ensure_built_dsc_uses_archive_orig(ui, repo, upstream_git, assume_yes, since)?;
         if rebuilt && binaries && !stages.build {
             return Err(
                 "the source package was rebuilt with the archive's orig tarball, so \
@@ -2034,6 +2117,7 @@ fn build_pipeline(
                 upstream_git,
                 check_archive_orig,
                 assume_yes,
+                since,
             )?;
         }
         build_stage(
@@ -2044,6 +2128,7 @@ fn build_pipeline(
             version,
             chroot_refresh,
             binaries,
+            since,
         )?;
     }
     if stages.lint {
@@ -2079,6 +2164,7 @@ fn build_pipeline(
                 upstream_git,
                 check_archive_orig,
                 assume_yes,
+                since,
             )?;
         }
         let changes = match binaries {
@@ -2954,6 +3040,7 @@ fn ensure_source(
     upstream_git: Option<&UpstreamGit>,
     check_archive_orig: bool,
     assume_yes: bool,
+    since: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if ui.dry_run {
         return Ok(());
@@ -2986,6 +3073,7 @@ fn ensure_source(
             upstream_git,
             check_archive_orig,
             assume_yes,
+            since,
         );
     }
     if missing {
@@ -3646,6 +3734,7 @@ pub(crate) fn edit_file(
 /// directory — the `.dsc` the build stage scratch-builds and the
 /// `.changes` the upload stage dputs. `include_orig` picks `-sa` over
 /// dpkg's `-si` (see [`orig_required`]).
+#[allow(clippy::too_many_arguments)]
 fn source_stage(
     ui: &Ui,
     repo: &Path,
@@ -3653,6 +3742,7 @@ fn source_stage(
     upstream_git: Option<&UpstreamGit>,
     check_archive_orig: bool,
     assume_yes: bool,
+    since: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Packaged from upstream's git: there is no downloaded tarball, so
     // generate the orig from the upstream tag first (and record it on
@@ -3677,7 +3767,7 @@ fn source_stage(
     };
     let no_pre_clean = git::pristine(repo);
     ui.step(&source_step(include_orig, no_pre_clean));
-    let result = ui.run_required(&plan::debuild_argv(include_orig, no_pre_clean), repo);
+    let result = ui.run_required(&plan::debuild_argv(include_orig, no_pre_clean, since), repo);
     if result.is_err() && !no_pre_clean {
         eprintln!("{}", PRE_CLEAN_HINT);
     }
@@ -3731,6 +3821,7 @@ fn source_step(include_orig: bool, no_pre_clean: bool) -> String {
 
 /// The build stage: scratch-build the source package the source stage
 /// produced in the codename's pbuilder chroot.
+#[allow(clippy::too_many_arguments)]
 fn build_stage(
     ui: &Ui,
     repo: &Path,
@@ -3739,6 +3830,7 @@ fn build_stage(
     version: &str,
     chroot_refresh: ChrootRefresh,
     include_orig: bool,
+    since: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // The chroot's base tarball: create it the first time, otherwise
     // refresh it (per the policy) so the build isn't against stale
@@ -3778,7 +3870,10 @@ fn build_stage(
         )),
         false => ui.step(&format!("Scratch-build in the {chroot} chroot")),
     }
-    ui.run_required(&plan::pbuilder_argv(codename, &dsc, include_orig), repo)?;
+    ui.run_required(
+        &plan::pbuilder_argv(codename, &dsc, include_orig, since),
+        repo,
+    )?;
     Ok(())
 }
 
@@ -5337,6 +5432,7 @@ mod tests {
             None,
             false,
             true,
+            None,
         )
         .unwrap();
     }
@@ -5361,6 +5457,7 @@ mod tests {
             None,
             false,
             false,
+            None,
         )
         .unwrap_err()
         .to_string();
@@ -5613,8 +5710,17 @@ E: damo: an-error\n";
     #[test]
     fn source_stage_dry_run_narrates() {
         let dir = setup();
-        source_stage(&ui_dry(), dir.path(), true, None, false, false).unwrap();
-        source_stage(&ui_dry(), dir.path(), false, None, false, false).unwrap();
+        source_stage(&ui_dry(), dir.path(), true, None, false, false, None).unwrap();
+        source_stage(
+            &ui_dry(),
+            dir.path(),
+            false,
+            None,
+            false,
+            false,
+            Some("1.0-1"),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -5634,6 +5740,7 @@ E: damo: an-error\n";
                     "3.2.8-1",
                     refresh,
                     include_orig,
+                    include_orig.then_some("3.2.7-1"),
                 )
                 .unwrap();
             }

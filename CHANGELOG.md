@@ -17,6 +17,19 @@ process, so the test process never holds it open; `sandogasa-config`'s
 run `scripts/check-stand-ins.sh`, which fails on any other executable
 mode written as a literal (Fixes #316).
 
+### dbranch builds a backport's `.changes` with every change since the archive's version
+
+`dbranch rebuild debian/trixie-backports` built a backport whose
+`.changes` listed only its own `~bpo` entry, so a backport of fnlfmt
+0.3.2-1 over trixie's 0.3.0-2 said nothing of what 0.3.1 and 0.3.2
+changed. The backports team recommends listing every entry since the
+last backport, or since stable for the first one. `rebuild` now asks
+`rmadison` for the package's version in the release's backports suite,
+or else in the release, point updates included, and passes it as
+`-v<version>` to `debuild -S` and to the chroot build. When the archive
+has neither, or `rmadison` can't answer, it builds as before and says
+so (Resolves #370).
+
 ### dbranch uploads a new backport's binaries too
 
 `dbranch rebuild` sent a source-only upload for every backport and

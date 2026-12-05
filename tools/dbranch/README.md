@@ -503,7 +503,12 @@ Like `rpmbuild`'s build stages, `--stage` selects what to run
   chroot of the **base release with the backports suite enabled**,
   `env PBUILDFOLDER=~/pbuilder/backports pbuilder-dist trixie <op>
   --backports`, whose base tarball and results are under
-  `~/pbuilder/backports/`, apart from the plain release's. Like a
+  `~/pbuilder/backports/`, apart from the plain release's. Both its
+  source and chroot builds pass `-v<version>`, so the `.changes` lists
+  every changelog entry since the archive's last version of the package:
+  its version in trixie-backports, or else in trixie, from
+  `rmadison -u debian -s trixie,trixie-backports -a source <pkg>`. It
+  builds without `-v` when the archive has neither. Like a
   proposed-update, it
   uploads to `dput`'s default target — or with `--debusine <name>` to
   a Debusine personal repository, publishing to the **base** release's

@@ -23,5 +23,6 @@ pub mod plan;
 pub mod rebuild;
 pub mod rstdoc;
 pub mod salsaci;
+pub mod since;
 pub mod ui;
 pub mod upstream;

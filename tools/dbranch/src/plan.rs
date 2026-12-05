@@ -328,11 +328,18 @@ pub fn gbp_dch_release_argv(urgency: &str) -> Vec<String> {
 /// include a makefile or use a `dh --with` addon the host lacks.
 /// `no_pre_clean` adds `-nc` to skip it, for a tree with nothing to
 /// clean (see [`crate::git::pristine`]).
-pub fn debuild_argv(include_orig: bool, no_pre_clean: bool) -> Vec<String> {
+///
+/// `since` adds `-v<version>`, so the `.changes` lists every changelog
+/// entry newer than that version, as a backport's should
+/// ([`crate::since`]).
+pub fn debuild_argv(include_orig: bool, no_pre_clean: bool, since: Option<&str>) -> Vec<String> {
     let source = if include_orig { "-sa" } else { "-si" };
     let mut v = argv(&["debuild", "-S", source, "-d"]);
     if no_pre_clean {
         v.push("-nc".to_string());
+    }
+    if let Some(version) = since {
+        v.push(format!("-v{version}"));
     }
     v
 }
@@ -403,12 +410,24 @@ pub fn gbp_export_orig_argv() -> Vec<String> {
 /// — scratch-build the source package in the codename's chroot.
 /// `include_orig` makes the build's `.changes` offer the orig tarball,
 /// which an upload of those binaries needs when the source package is
-/// new to the archive.
-pub fn pbuilder_argv(codename: &str, dsc_relpath: &str, include_orig: bool) -> Vec<String> {
-    match include_orig {
-        true => pbuilder_dist_argv(codename, &[dsc_relpath, "--debbuildopts", "-sa"]),
-        false => pbuilder_dist_argv(codename, &[dsc_relpath]),
+/// new to the archive. `since` adds `--debbuildopts -v<version>`, which
+/// pbuilder appends to the others, as [`debuild_argv`] does for the
+/// source package.
+pub fn pbuilder_argv(
+    codename: &str,
+    dsc_relpath: &str,
+    include_orig: bool,
+    since: Option<&str>,
+) -> Vec<String> {
+    let v_opt = since.map(|version| format!("-v{version}"));
+    let mut rest = vec![dsc_relpath];
+    if include_orig {
+        rest.extend(["--debbuildopts", "-sa"]);
     }
+    if let Some(v) = &v_opt {
+        rest.extend(["--debbuildopts", v.as_str()]);
+    }
+    pbuilder_dist_argv(codename, &rest)
 }
 
 /// `debsign <changes>` — sign a `.changes` pbuilder left unsigned, so
@@ -1630,7 +1649,7 @@ mod tests {
         assert_eq!(pbuilder_create_argv("trixie-backports"), with(&["create"]));
         assert_eq!(pbuilder_update_argv("trixie-backports"), with(&["update"]));
         assert_eq!(
-            pbuilder_argv("trixie-backports", "../f_1.dsc", true),
+            pbuilder_argv("trixie-backports", "../f_1.dsc", true, None),
             with(&["../f_1.dsc", "--debbuildopts", "-sa"])
         );
     }
@@ -1654,6 +1673,26 @@ mod tests {
                 "{tgz:?}"
             );
         }
+    }
+
+    #[test]
+    fn since_adds_v_to_the_source_and_chroot_builds() {
+        assert_eq!(
+            debuild_argv(false, false, Some("0.3.0-2")),
+            ["debuild", "-S", "-si", "-d", "-v0.3.0-2"]
+        );
+        assert_eq!(
+            pbuilder_argv("trixie", "../f_1.dsc", true, Some("0.3.0-2")),
+            [
+                "pbuilder-dist",
+                "trixie",
+                "../f_1.dsc",
+                "--debbuildopts",
+                "-sa",
+                "--debbuildopts",
+                "-v0.3.0-2"
+            ]
+        );
     }
 
     #[test]
@@ -1698,10 +1737,16 @@ mod tests {
                 "--spawn-editor=never"
             ]
         );
-        assert_eq!(debuild_argv(true, false), ["debuild", "-S", "-sa", "-d"]);
-        assert_eq!(debuild_argv(false, false), ["debuild", "-S", "-si", "-d"]);
         assert_eq!(
-            debuild_argv(true, true),
+            debuild_argv(true, false, None),
+            ["debuild", "-S", "-sa", "-d"]
+        );
+        assert_eq!(
+            debuild_argv(false, false, None),
+            ["debuild", "-S", "-si", "-d"]
+        );
+        assert_eq!(
+            debuild_argv(true, true, None),
             ["debuild", "-S", "-sa", "-d", "-nc"]
         );
         assert_eq!(dh_clean_argv(), ["dh", "clean"]);
@@ -1732,7 +1777,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            pbuilder_argv("questing", "../damo_3.2.8-1~questing+1.dsc", false),
+            pbuilder_argv("questing", "../damo_3.2.8-1~questing+1.dsc", false, None),
             [
                 "pbuilder-dist",
                 "questing",
@@ -1740,7 +1785,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            pbuilder_argv("testing", "../fnlfmt_0.3.2-1.dsc", true),
+            pbuilder_argv("testing", "../fnlfmt_0.3.2-1.dsc", true, None),
             [
                 "pbuilder-dist",
                 "testing",
