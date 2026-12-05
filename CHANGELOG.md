@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### sandogasa-gitlab finds a branch's merge requests and searches a project's issues
+
+A checkout knows the branch it is on, not the merge request opened from
+it, and a project's issues could be listed by label only, so nothing
+could find the one that names a given URL. `Client` gains
+`open_merge_requests_from`, the project's open merge requests whose
+source branch has a given name (a fork's branch counts, so the head
+commit or the author tells several apart), and `list_issues_where`, the
+project's issues by any filter GitLab's API takes, as `GroupClient`
+already had for a group.
+
 ### sandogasa-cbs writes a Proposed Updates tracking issue's title and body
 
 Only `cpu-sig-tracker file-issue` could write the issue the Proposed

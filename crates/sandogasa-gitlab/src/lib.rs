@@ -837,6 +837,23 @@ impl Client {
         Ok(blocking_json_ok(resp, &format!("GitLab GET {url}"))?)
     }
 
+    /// The project's open merge requests from a branch named
+    /// `source_branch`, every page of them. The branch may be a fork's,
+    /// so forks that use one name give a merge request each: the head
+    /// commit (`sha`) or the author tells them apart.
+    pub fn open_merge_requests_from(
+        &self,
+        source_branch: &str,
+    ) -> Result<Vec<MergeRequest>, Box<dyn std::error::Error>> {
+        let url = format!("{}/merge_requests", self.project_url());
+        get_all_pages(
+            &self.http,
+            &url,
+            &[("state", "opened"), ("source_branch", source_branch)],
+            &[],
+        )
+    }
+
     /// Open a merge request from this project (a fork) into another.
     pub fn create_merge_request(
         &self,
@@ -920,7 +937,19 @@ impl Client {
         if let Some(s) = state {
             query.push(("state", s));
         }
-        get_all_pages(&self.http, &self.issues_url(), &query, &[])
+        self.list_issues_where(&query)
+    }
+
+    /// List the project's issues matching arbitrary [issue list
+    /// filters](https://docs.gitlab.com/api/issues/#list-project-issues),
+    /// every page of them: `("search", url)` with `("in",
+    /// "description")` gives those whose description holds a URL,
+    /// whatever their state unless `("state", …)` says.
+    pub fn list_issues_where(
+        &self,
+        filters: &[(&str, &str)],
+    ) -> Result<Vec<Issue>, Box<dyn std::error::Error>> {
+        get_all_pages(&self.http, &self.issues_url(), filters, &[])
     }
 
     /// Every branch of the project, paged a hundred at a time.
@@ -3116,6 +3145,83 @@ mod tests {
         let err = client.list_issues("relmon", None).unwrap_err();
         assert!(err.to_string().contains("500"), "{}", err);
         mock.assert();
+    }
+
+    #[test]
+    fn issues_are_listed_by_any_filter_gitlab_takes() {
+        let url = "https://gitlab.com/g/p/-/merge_requests/9";
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("GET", "/api/v4/projects/g%2Fp/issues")
+            .match_query(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::UrlEncoded("search".into(), url.into()),
+                mockito::Matcher::UrlEncoded("in".into(), "description".into()),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"[{"iid":4,"title":"t","description":"d","state":"closed","web_url":"u"}]"#,
+            )
+            .create();
+        let client = Client::new(&server.url(), "g/p", "").unwrap();
+        let issues = client
+            .list_issues_where(&[("search", url), ("in", "description")])
+            .unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!((issues[0].iid, issues[0].state.as_str()), (4, "closed"));
+        mock.assert();
+    }
+
+    #[test]
+    fn open_merge_requests_from_a_branch_are_read_page_by_page() {
+        let mr = |iid: u64| {
+            serde_json::json!({
+                "iid": iid, "title": "t", "state": "opened",
+                "web_url": format!("https://gitlab.com/g/p/-/merge_requests/{iid}"),
+                "source_branch": "c10s-RHEL-1", "target_branch": "c10s",
+                "sha": format!("{iid:040x}"),
+            })
+        };
+        let page = |server: &mut mockito::Server, n: &str, ids: std::ops::Range<u64>| {
+            let body: Vec<serde_json::Value> = ids.map(mr).collect();
+            server
+                .mock("GET", "/api/v4/projects/g%2Fp/merge_requests")
+                .match_query(mockito::Matcher::AllOf(vec![
+                    mockito::Matcher::UrlEncoded("state".into(), "opened".into()),
+                    mockito::Matcher::UrlEncoded("source_branch".into(), "c10s-RHEL-1".into()),
+                    mockito::Matcher::UrlEncoded("page".into(), n.into()),
+                ]))
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body(serde_json::Value::Array(body).to_string())
+                .create()
+        };
+        let mut server = mockito::Server::new();
+        let first = page(&mut server, "1", 1..101);
+        let second = page(&mut server, "2", 101..103);
+        let client = Client::new(&server.url(), "g/p", "").unwrap();
+        let found = client.open_merge_requests_from("c10s-RHEL-1").unwrap();
+        assert_eq!(found.len(), 102);
+        assert_eq!(found[101].iid, 102);
+        assert_eq!(
+            found[0].sha.as_deref(),
+            Some(format!("{:040x}", 1).as_str())
+        );
+        first.assert();
+        second.assert();
+
+        // A project GitLab will not list for is an error, not "none".
+        let mut server = mockito::Server::new();
+        let refused = server
+            .mock("GET", "/api/v4/projects/g%2Fp/merge_requests")
+            .match_query(mockito::Matcher::Any)
+            .with_status(404)
+            .with_body(r#"{"message":"404 Project Not Found"}"#)
+            .create();
+        let client = Client::new(&server.url(), "g/p", "").unwrap();
+        let err = client.open_merge_requests_from("c10s").unwrap_err();
+        assert!(err.to_string().contains("404"), "{err}");
+        refused.assert();
     }
 
     // --- parse_mr_url ---
