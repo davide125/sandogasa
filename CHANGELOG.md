@@ -17,6 +17,14 @@ process, so the test process never holds it open; `sandogasa-config`'s
 run `scripts/check-stand-ins.sh`, which fails on any other executable
 mode written as a literal (Fixes #316).
 
+### dbranch's Debian host check reads os-release under `SANDOGASA_ETC`
+
+`dbranch rebuild` of a proposed-update or backport refuses to run on a
+host that isn't Debian, which it tells from `/etc/os-release`. With
+`SANDOGASA_ETC` set, the variable that relocates `/etc` for the
+workspace's system config layer, it now reads `$SANDOGASA_ETC/os-release`
+instead, so a test can run those flows on any host (Refs #370).
+
 ### dbranch builds a backport's `.changes` with every change since the archive's version
 
 `dbranch rebuild debian/trixie-backports` built a backport whose

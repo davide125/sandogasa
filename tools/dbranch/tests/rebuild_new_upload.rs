@@ -217,3 +217,124 @@ fn a_backport_build_looks_up_the_version_to_list_changes_since() {
     // A dry run doesn't run the query, and says the builds lack -v.
     assert!(out.contains("the commands below have no -v"), "{out}");
 }
+
+#[test]
+fn a_real_backport_build_passes_v_with_the_archives_newest_backport() {
+    let branch = "debian/trixie-backports";
+    let dir = fixture(branch, "0.3.3-1~bpo13+1", "trixie-backports");
+    // rmadison as the archive answers: suite aliases rather than the
+    // codenames asked for, and several versions a suite, oldest first.
+    let bin = stubs();
+    let calls = dir.path().join("calls");
+    let calls = calls.display();
+    for (name, body) in [
+        (
+            "rmadison",
+            format!(
+                "echo \"rmadison $*\" >> {calls}\n\
+                 printf 'fnlfmt | 0.3.0-2+deb13u1 | stable | source\\n\
+                 fnlfmt | 0.3.1-1~bpo13+1 | stable-backports | source\\n\
+                 fnlfmt | 0.3.2-1~bpo13+1 | stable-backports | source\\n'"
+            ),
+        ),
+        ("debuild", format!("echo \"debuild $*\" >> {calls}")),
+        (
+            "pbuilder-dist",
+            format!("echo \"pbuilder-dist $*\" >> {calls}"),
+        ),
+    ] {
+        sandogasa_config::test_support::install_stand_in(
+            &bin.path().join(name),
+            &format!("#!/bin/sh\n{body}\n"),
+        );
+    }
+    std::os::unix::fs::symlink(which("env"), bin.path().join("env")).unwrap();
+    // A base tarball already there, so the build stage needs no create.
+    let chroot = dir.path().join("pbuilder/backports");
+    std::fs::create_dir_all(&chroot).unwrap();
+    std::fs::write(chroot.join("trixie-base.tgz"), "").unwrap();
+    // A real backport run needs a Debian host; `SANDOGASA_ETC` points
+    // dbranch's host check at an os-release that says so, whatever the
+    // host (CI's runners are Ubuntu).
+    let etc = dir.path().join("etc");
+    std::fs::create_dir_all(&etc).unwrap();
+    std::fs::write(etc.join("os-release"), "ID=debian\n").unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_dbranch"))
+        .args([
+            "--no-defaults",
+            "rebuild",
+            branch,
+            "--stage",
+            "source,build",
+            "--remote",
+            "origin",
+            "--no-refresh-chroot",
+        ])
+        .current_dir(dir.path().join("fnlfmt"))
+        .env("PATH", bin.path())
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .env("SANDOGASA_ETC", &etc)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert!(
+        calls.contains("rmadison -u debian -s trixie,trixie-backports -a source fnlfmt"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("debuild -S -si -d -nc -v0.3.2-1~bpo13+1"),
+        "{calls}\n{text}"
+    );
+    assert!(
+        calls.contains(
+            "pbuilder-dist trixie ../fnlfmt_0.3.3-1~bpo13+1.dsc \
+             --debbuildopts -v0.3.2-1~bpo13+1 --backports"
+        ),
+        "{calls}\n{text}"
+    );
+}
+
+#[test]
+fn a_backport_refuses_a_host_whose_os_release_is_not_debian() {
+    // The same seam the test above uses: the host check reads
+    // os-release under `SANDOGASA_ETC`, so this refuses even on a
+    // Debian host.
+    let branch = "debian/trixie-backports";
+    let dir = fixture(branch, "0.3.3-1~bpo13+1", "trixie-backports");
+    let bin = stubs();
+    let etc = dir.path().join("etc");
+    std::fs::create_dir_all(&etc).unwrap();
+    std::fs::write(etc.join("os-release"), "ID=ubuntu\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dbranch"))
+        .args([
+            "--no-defaults",
+            "rebuild",
+            branch,
+            "--stage",
+            "source",
+            "--remote",
+            "origin",
+        ])
+        .current_dir(dir.path().join("fnlfmt"))
+        .env("PATH", bin.path())
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .env("SANDOGASA_ETC", &etc)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("this host is 'ubuntu'"), "{err}");
+}

@@ -473,6 +473,25 @@ is safe whether or not the check could tell:
   unstable after experimental is source-only, since the names are no
   longer new.
 
+### The host check reads `os-release` under `$SANDOGASA_ETC`
+
+Proposed-updates and backports refuse to run on a host that isn't
+Debian (`host::is_debian`), which made their real (not dry) runs
+untestable on CI's Ubuntu runners. The check reads
+`$SANDOGASA_ETC/os-release` when the variable is set to something, the
+variable the workspace already relocates `/etc` with, so a test can
+point it at an `os-release` of its own.
+
+- **Duplicated on purpose**: `sandogasa-config`'s `system_root` applies
+  the same rule, but calling it would make that crate a runtime
+  dependency of `dbranch`, which uses it only in tests, for three lines.
+  Both places say so and point at each other; a de-duplication pass
+  should leave them be, and a change to the rule goes in both.
+- **A test can't mock the function instead**: integration tests run the
+  built binary, which has no `cfg(test)` seam, and a unit test would
+  need stand-in tools on `PATH` in the test process, which races with
+  the other test threads (#316).
+
 ### A backport builds with its backports suite enabled
 
 A backport's build stage used to run in the plain base release's

@@ -1,17 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Identify the host OS via `/etc/os-release`. Used to gate operations
+//! Identify the host OS via `/etc/os-release` (relocated with
+//! `$SANDOGASA_ETC`, as the workspace relocates `/etc`). Used to gate
+//! operations
 //! that only work on a Debian host — the proposed-update flow needs
 //! `gbp dch --stable` (a newer gbp), a Debian stable build chroot, and
 //! `dput` to the Debian archive, none of which an Ubuntu host provides.
 
 use std::fs;
+use std::path::PathBuf;
 
 /// The `ID=` field of `/etc/os-release` (e.g. `debian`, `ubuntu`),
 /// unquoted and lowercased; `None` if the file is missing or has no
 /// `ID`.
 pub fn os_release_id() -> Option<String> {
-    parse_os_release_id(&fs::read_to_string("/etc/os-release").ok()?)
+    parse_os_release_id(&fs::read_to_string(os_release_path()).ok()?)
+}
+
+/// `/etc/os-release`, or `$SANDOGASA_ETC/os-release` when that is set
+/// to something: the variable relocates `/etc` across the workspace, so
+/// a test can run a flow that needs a Debian host on any host.
+///
+/// Duplicated on purpose; don't fold it into `sandogasa-config`. It
+/// repeats that crate's `system_root` (with `root_from`: an empty value
+/// counts as unset), which is `pub(crate)`. Calling it would make
+/// `sandogasa-config` a runtime dependency of `dbranch`, which uses it
+/// only in tests, for three lines. Keep the two rules the same; a
+/// comment at `system_root` points back here.
+fn os_release_path() -> PathBuf {
+    match std::env::var_os("SANDOGASA_ETC") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir).join("os-release"),
+        _ => PathBuf::from("/etc/os-release"),
+    }
 }
 
 /// Whether the host is Debian (`ID=debian`). A missing/unreadable
@@ -64,7 +84,7 @@ mod tests {
         // file holds.
         let id = os_release_id();
         assert_eq!(is_debian(), id.as_deref() == Some("debian"));
-        let expected = fs::read_to_string("/etc/os-release")
+        let expected = fs::read_to_string(os_release_path())
             .ok()
             .and_then(|t| parse_os_release_id(&t));
         assert_eq!(id, expected);

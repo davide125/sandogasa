@@ -907,6 +907,9 @@ fn remove_if_empty(path: &Path) -> Result<bool, Box<dyn std::error::Error>> {
 /// so a config a repository ships under `configs/<tool>/` can be
 /// tried beneath the real user file before it is installed
 /// (`SANDOGASA_ETC=$PWD/configs`).
+///
+/// `dbranch`'s `host::os_release_path` repeats this rule on purpose,
+/// so as not to depend on this crate at run time; change both together.
 pub(crate) fn system_root() -> PathBuf {
     root_from(std::env::var_os(SYSTEM_ROOT_VAR), "/etc")
 }
