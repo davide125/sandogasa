@@ -15,9 +15,14 @@
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
+use sandogasa_cbs::tracking_body::{BodyFields, format_body, format_title};
+pub(crate) use sandogasa_cbs::tracking_body::{
+    extract_jira_keys, package_from_project, scan_rhel_key,
+};
+
 use crate::gitlab;
 use crate::jira;
-use crate::utils::{format_jira_lines, format_mr_line, format_source_line};
+use crate::utils::format_source_line;
 
 /// Label applied to tracking issues so `sync-issues` and
 /// `status` can identify them.
@@ -544,6 +549,8 @@ pub(crate) fn run_inner(args: &FileIssueArgs) -> Result<(), Box<dyn std::error::
         mr_title: &change.title,
         mr_state: change.state.as_deref(),
         source: change.source.as_deref(),
+        jira_site: &crate::utils::jira_base(),
+        jira_hint: Some(crate::utils::JIRA_HINT),
         jira: &jira,
         cve_lines: &cve_lines,
         not_fixed: &settled.declined,
@@ -685,34 +692,6 @@ pub(crate) fn build_start_date(nvr: &str, verbose: bool) -> Option<chrono::Naive
 
 const KOJI_PROFILE: &str = "cbs";
 
-/// Fields we substitute into the standardized issue body.
-struct BodyFields<'a> {
-    release: &'a str,
-    mr_url: &'a str,
-    mr_title: &'a str,
-    mr_state: Option<&'a str>,
-    /// The Source line's text, for a fix taken from another
-    /// distribution: written instead of the MR line.
-    source: Option<&'a str>,
-    /// `(key, status, resolution)` of each RHEL issue the MR resolves.
-    jira: &'a [(String, Option<String>, Option<String>)],
-    /// One line per CVE the change fixes (`triage::cve_line`).
-    cve_lines: &'a [String],
-    /// CVEs named only in the merge request's description that the
-    /// filer said the change does not fix (`triage::not_fixed_line`).
-    not_fixed: &'a [String],
-    affected: Option<&'a str>,
-    expected_fix: Option<&'a str>,
-    note: Option<&'a str>,
-}
-
-/// Extract the final path segment of a GitLab project path —
-/// by convention the package name for `rpms/<pkg>`-style
-/// projects.
-pub(crate) fn package_from_project(project: &str) -> Option<&str> {
-    project.rsplit('/').next().filter(|s| !s.is_empty())
-}
-
 /// Build the comma-separated label list: tracking label +
 /// release label (only if the release is a valid `c<N>s`
 /// identifier) + type label (if given).
@@ -738,57 +717,6 @@ fn release_label(release: &str) -> Option<&str> {
     } else {
         None
     }
-}
-
-/// The RHEL issues a merge request resolves: the keys on its
-/// `Resolves:` lines, each once, in order, as CentOS Stream's template
-/// lists them, one per fix it carries (#86); without any, the first
-/// `RHEL-\d+` in its title or description, as a hand-written MR may
-/// name its issue anywhere.
-pub(crate) fn extract_jira_keys(title: &str, description: Option<&str>) -> Vec<String> {
-    let mut keys: Vec<String> = Vec::new();
-    for line in description.unwrap_or("").lines() {
-        if let Some(rest) = line.trim().strip_prefix("Resolves:")
-            && let Some(key) = scan_rhel_key(rest)
-            && !keys.contains(&key)
-        {
-            keys.push(key);
-        }
-    }
-    if keys.is_empty() {
-        keys.extend(
-            [Some(title), description]
-                .into_iter()
-                .flatten()
-                .find_map(scan_rhel_key),
-        );
-    }
-    keys
-}
-
-/// Scan `text` for the first RHEL-\d+ occurrence that isn't
-/// embedded inside a longer word. Shared with `status` so
-/// legacy manually-filed issues (whose bodies don't match the
-/// tool's standardized structure) still resolve a JIRA key.
-pub(crate) fn scan_rhel_key(text: &str) -> Option<String> {
-    const PREFIX: &str = "RHEL-";
-    let mut rest = text;
-    while let Some(idx) = rest.find(PREFIX) {
-        let after = &rest[idx + PREFIX.len()..];
-        // Make sure the char before PREFIX (if any) isn't
-        // alphanumeric — avoid matching inside longer words.
-        let before_ok = idx == 0
-            || !rest[..idx]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-');
-        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if before_ok && !digits.is_empty() {
-            return Some(format!("{PREFIX}{digits}"));
-        }
-        rest = &rest[idx + PREFIX.len()..];
-    }
-    None
 }
 
 /// Fetch the JIRA issue's status and resolution for inclusion
@@ -1051,55 +979,6 @@ fn wants_assignment(assign: bool, interactive: bool) -> bool {
             && sandogasa_cli::confirm("Assign the tracking issue to you?", true).unwrap_or(false))
 }
 
-/// The issue's title: the package and what the update does, from the
-/// merge request's title. The builds are in the body; a title of
-/// versions (`rsync-3.5.0-1.el10 → rsync-3.5.0-2.el10`) would not say why
-/// there is an update at all.
-fn format_title(package: &str, mr_title: &str) -> String {
-    format!("{package}: {mr_title}")
-}
-
-fn format_body(f: &BodyFields<'_>) -> String {
-    let affected = f.affected.unwrap_or("_(unknown)_");
-    let expected_fix = f.expected_fix.unwrap_or("_(unknown)_");
-    let issues: Vec<(&str, Option<&str>, Option<&str>)> = f
-        .jira
-        .iter()
-        .map(|(k, s, r)| (k.as_str(), s.as_deref(), r.as_deref()))
-        .collect();
-    let (mr_line, jira_line) = match f.source {
-        Some(source) => (
-            format!("{} {source}", crate::utils::SOURCE_LINE),
-            (!issues.is_empty()).then(|| format_jira_lines(&issues)),
-        ),
-        None => (
-            format_mr_line(f.mr_url, f.mr_title, f.mr_state),
-            Some(format_jira_lines(&issues)),
-        ),
-    };
-    let jira_line = jira_line.map(|l| format!("{l}\n")).unwrap_or_default();
-
-    let mut cves: String = f.cve_lines.iter().map(|l| format!("{l}\n")).collect();
-    if !f.not_fixed.is_empty() {
-        cves.push_str(&crate::triage::not_fixed_line(f.not_fixed));
-        cves.push('\n');
-    }
-    let metadata = format!(
-        "{mr_line}\n\
-         {jira_line}\
-         {cves}\
-         - **Release**: {release}\n\
-         - **Affected build**: {affected}\n\
-         - **Expected fix**: {expected_fix}\n",
-        release = f.release,
-    );
-
-    match f.note {
-        Some(note) if !note.trim().is_empty() => format!("{}\n\n{metadata}", note.trim()),
-        _ => metadata,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1153,193 +1032,6 @@ mod tests {
         assert_eq!(pick_priority("6"), Err(()));
         assert_eq!(pick_priority("0"), Err(()));
         assert_eq!(pick_priority("urgent"), Err(()));
-    }
-
-    #[test]
-    fn package_from_project_basic() {
-        assert_eq!(
-            package_from_project("redhat/centos-stream/rpms/xz"),
-            Some("xz")
-        );
-    }
-
-    #[test]
-    fn package_from_project_trailing_slash_stripped() {
-        // parse_mr_url already strips trailing slashes; no need to
-        // handle here. Empty final segment returns None.
-        assert_eq!(package_from_project("redhat/centos-stream/rpms/"), None);
-    }
-
-    #[test]
-    fn package_from_project_flat() {
-        assert_eq!(package_from_project("xz"), Some("xz"));
-    }
-
-    #[test]
-    fn scan_rhel_key_in_title() {
-        assert_eq!(
-            extract_jira_keys("Fix RHEL-12345 backport", None),
-            ["RHEL-12345"]
-        );
-    }
-
-    #[test]
-    fn scan_rhel_key_in_description_when_title_empty() {
-        assert_eq!(
-            extract_jira_keys("no key here", Some("see RHEL-42 for details")),
-            ["RHEL-42"]
-        );
-    }
-
-    #[test]
-    fn scan_rhel_key_title_wins_over_description() {
-        assert_eq!(
-            extract_jira_keys("RHEL-1 summary", Some("actually RHEL-999")),
-            ["RHEL-1"]
-        );
-    }
-
-    #[test]
-    fn scan_rhel_key_none_when_absent() {
-        assert!(extract_jira_keys("no JIRA here", Some("nor here")).is_empty());
-    }
-
-    #[test]
-    fn scan_rhel_key_ignores_embedded_in_word() {
-        // "NOTRHEL-9" should not match — previous char is alnum.
-        assert!(extract_jira_keys("NOTRHEL-9 thing", None).is_empty());
-    }
-
-    #[test]
-    fn scan_rhel_key_requires_digits() {
-        assert!(extract_jira_keys("bare RHEL- prefix", None).is_empty());
-    }
-
-    #[test]
-    fn every_resolves_line_names_an_issue() {
-        // CentOS Stream's template lists one per fix the MR carries.
-        let description = "## Approved Development Ticket(s)\n\
-                           List tickets like \"Resolves: RHEL-76229\".\n\
-                           </details>\n\n\
-                           Resolves: RHEL-303720\n\
-                           Resolves: RHEL-303900\n\
-                           Resolves: RHEL-303720\n";
-        assert_eq!(
-            extract_jira_keys("rsync: two fixes", Some(description)),
-            ["RHEL-303720", "RHEL-303900"]
-        );
-    }
-
-    #[test]
-    fn scan_rhel_key_handles_url_context() {
-        assert_eq!(
-            extract_jira_keys("", Some("https://issues.redhat.com/browse/RHEL-7 please"),),
-            ["RHEL-7"]
-        );
-    }
-
-    #[test]
-    fn the_title_says_what_the_update_does_whatever_the_builds() {
-        assert_eq!(
-            format_title(
-                "rsync",
-                "Fix denial of service via crafted checksums (CVE-2026-119741)"
-            ),
-            "rsync: Fix denial of service via crafted checksums (CVE-2026-119741)"
-        );
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn format_body_full() {
-        let body = format_body(&BodyFields {
-            release: "c10s",
-            mr_url: "https://gitlab.com/redhat/centos-stream/rpms/xz/-/merge_requests/42",
-            mr_title: "Fix CVE-2026-0001",
-            mr_state: Some("opened"),
-            source: None,
-            jira: &[(
-                "RHEL-12345".to_string(),
-                Some("In Progress".to_string()),
-                None,
-            )],
-            cve_lines: &[],
-            not_fixed: &[],
-            affected: Some("xz-5.4-1.el10"),
-            expected_fix: Some("xz-5.6-1.el10"),
-            note: None,
-        });
-        assert!(
-            !body.contains("##"),
-            "body should not contain heading: {body}"
-        );
-        assert!(body.contains(
-            "- **MR**: [Fix CVE-2026-0001](https://gitlab.com/redhat/centos-stream/rpms/xz/-/merge_requests/42) — opened"
-        ));
-        let expected = format!(
-            "- **JIRA**: [RHEL-12345]({}/browse/RHEL-12345) — In Progress",
-            crate::utils::jira_base(),
-        );
-        assert!(body.contains(&expected), "{body}");
-        assert!(body.contains("- **Release**: c10s"));
-        assert!(body.contains("- **Affected build**: xz-5.4-1.el10"));
-        assert!(body.contains("- **Expected fix**: xz-5.6-1.el10"));
-        // Separate Status line is no longer emitted — state
-        // lives on the MR line, JIRA status on the JIRA line.
-        assert!(
-            !body.contains("- **Status**:"),
-            "body should not contain a standalone Status line: {body}",
-        );
-    }
-
-    #[test]
-    fn format_body_without_jira() {
-        let body = format_body(&BodyFields {
-            release: "c10s",
-            mr_url: "https://example/mr",
-            mr_title: "t",
-            mr_state: None,
-            source: None,
-            jira: &[],
-            cve_lines: &[],
-            not_fixed: &[],
-            affected: None,
-            expected_fix: None,
-            note: None,
-        });
-        assert!(body.contains("- **Affected build**: _(unknown)_"));
-        assert!(body.contains("- **Expected fix**: _(unknown)_"));
-        assert!(body.contains("- **JIRA**: _(not found in MR; set with `--jira`)_"));
-        // MR state suffix is omitted when unknown.
-        assert!(body.contains("- **MR**: [t](https://example/mr)\n"));
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn format_body_with_resolved_jira_shows_resolution() {
-        let body = format_body(&BodyFields {
-            release: "c10s",
-            mr_url: "https://example/mr",
-            mr_title: "t",
-            mr_state: Some("merged"),
-            source: None,
-            jira: &[(
-                "RHEL-1".to_string(),
-                Some("Closed".to_string()),
-                Some("Done".to_string()),
-            )],
-            cve_lines: &[],
-            not_fixed: &[],
-            affected: None,
-            expected_fix: None,
-            note: None,
-        });
-        assert!(body.contains("- **MR**: [t](https://example/mr) — merged"));
-        let expected = format!(
-            "- **JIRA**: [RHEL-1]({}/browse/RHEL-1) — Closed (Done)",
-            crate::utils::jira_base(),
-        );
-        assert!(body.contains(&expected), "{body}");
     }
 
     #[test]
@@ -1399,83 +1091,6 @@ mod tests {
         assert_eq!(IssueType::Bugfix.label(), "bugfix");
         assert_eq!(IssueType::ArchEnablement.label(), "arch-enablement");
         assert_eq!(IssueType::Security.label(), "security");
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn format_body_with_jira_key_but_no_summary() {
-        let body = format_body(&BodyFields {
-            release: "c10s",
-            mr_url: "https://example/mr",
-            mr_title: "t",
-            jira: &[("RHEL-1".to_string(), None, None)],
-            cve_lines: &[],
-            not_fixed: &[],
-            mr_state: None,
-            source: None,
-            affected: None,
-            expected_fix: None,
-            note: None,
-        });
-        let expected = format!(
-            "- **JIRA**: [RHEL-1]({}/browse/RHEL-1)\n",
-            crate::utils::jira_base(),
-        );
-        assert!(body.contains(&expected), "{body}");
-    }
-
-    #[test]
-    fn format_body_prepends_note() {
-        let body = format_body(&BodyFields {
-            release: "c10s",
-            mr_url: "https://example/mr",
-            mr_title: "t",
-            jira: &[],
-            cve_lines: &[],
-            not_fixed: &[],
-            mr_state: None,
-            source: None,
-            affected: None,
-            expected_fix: None,
-            note: Some("Tracking for SIG decision 2026-04-22."),
-        });
-        assert!(body.starts_with("Tracking for SIG decision 2026-04-22.\n\n- **MR**:"));
-    }
-
-    #[test]
-    fn format_body_ignores_empty_note() {
-        let body = format_body(&BodyFields {
-            release: "c10s",
-            mr_url: "https://example/mr",
-            mr_title: "t",
-            jira: &[],
-            cve_lines: &[],
-            not_fixed: &[],
-            mr_state: None,
-            source: None,
-            affected: None,
-            expected_fix: None,
-            note: Some("   \n\t"),
-        });
-        assert!(body.starts_with("- **MR**:"));
-    }
-
-    #[test]
-    fn format_body_trims_note_whitespace() {
-        let body = format_body(&BodyFields {
-            release: "c10s",
-            mr_url: "https://example/mr",
-            mr_title: "t",
-            jira: &[],
-            cve_lines: &[],
-            not_fixed: &[],
-            mr_state: None,
-            source: None,
-            affected: None,
-            expected_fix: None,
-            note: Some("  leading and trailing  \n\n"),
-        });
-        assert!(body.starts_with("leading and trailing\n\n- **MR**:"));
     }
 
     // ---- end-to-end wiremock + fake-koji test ----
@@ -1827,6 +1442,8 @@ mod tests {
             mr_title: "t",
             mr_state: Some("opened"),
             source: None,
+            jira_site: &crate::utils::jira_base(),
+            jira_hint: Some(crate::utils::JIRA_HINT),
             jira: &[("RHEL-1".to_string(), Some("New".to_string()), None)],
             cve_lines: std::slice::from_ref(&line),
             not_fixed: &[],
@@ -1845,6 +1462,8 @@ mod tests {
             mr_title: "t",
             mr_state: Some("opened"),
             source: None,
+            jira_site: &crate::utils::jira_base(),
+            jira_hint: Some(crate::utils::JIRA_HINT),
             jira: &[("RHEL-1".to_string(), Some("New".to_string()), None)],
             cve_lines: std::slice::from_ref(&line),
             not_fixed: &["CVE-2026-1001".to_string()],
@@ -1940,6 +1559,8 @@ mod tests {
             mr_title: "Fix CVE-2026-125396",
             mr_state: None,
             source,
+            jira_site: &crate::utils::jira_base(),
+            jira_hint: Some(crate::utils::JIRA_HINT),
             jira: &jira,
             cve_lines: &[],
             not_fixed: &[],

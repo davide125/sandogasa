@@ -161,6 +161,22 @@ through `notify::Checkout`, which the calling tool implements.
 `notify::one_line` puts an error or a command on one line, without
 backticks, for a code span in a comment.
 
+`tracking_body` writes a Proposed Updates tracking issue: `format_title`
+and `format_body` (from `BodyFields`: the merge request or the source a
+fix was taken from, a JIRA line per RHEL issue, the CVE lines, the
+release, the builds and a lead note), with each line's own writer
+(`format_mr_line`, `format_jira_lines`, `cve_line`, `not_fixed_line`).
+A merge request that names no RHEL issue gets `no_jira_line`, which
+ends with the calling tool's own way of naming one (`BodyFields`'
+`jira_hint`), when it has one.
+It reads what a merge request gives for them: `package_from_project`,
+`extract_jira_keys` (its `Resolves:` lines, else the first `RHEL-<n>`
+it names) and `update_cves` (the CVEs named for certain, and those only
+its description names). `names_merge_request` tells whether an issue's
+description names a merge request by its URL. `cpu-sig-tracker
+file-issue` and `centos-contribute propose-update` both write the issue
+with it.
+
 `rhel_jira` tells the RHEL Jira issue a Proposed Update fixes that a
 build carrying the fix is released, since RHEL users follow the issue
 there rather than the SIG's tracking issue. `key_from_branch` reads the

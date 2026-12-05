@@ -6,60 +6,17 @@
 //! priority Red Hat set on the RHEL issues. `file-issue` records both,
 //! and `status --refresh` fills them in on issues filed without them.
 
+use sandogasa_cbs::tracking_body::UNRATED;
+pub use sandogasa_cbs::tracking_body::{
+    CVE_LINE, FoundCves, NOT_FIXED_LINE, cves_in, not_fixed_line, sort_cves, update_cves,
+};
 use sandogasa_cve::severity::Rating;
-
-/// What a CVE line starts with.
-pub const CVE_LINE: &str = "- **CVE**:";
-
-/// What the line recording CVEs the update does not fix starts with:
-/// those named only in the merge request's description that the person
-/// filing or refreshing the issue declined, so they are not asked about
-/// again.
-pub const NOT_FIXED_LINE: &str = "- **Not fixed here**:";
 
 /// The scope of the priority labels: `priority::major`.
 pub const PRIORITY_SCOPE: &str = "priority::";
 
 /// Jira's priorities, most urgent first. `Undefined` is not one.
 const PRIORITIES: [&str; 5] = ["Blocker", "Critical", "Major", "Normal", "Minor"];
-
-/// The CVEs named in `texts`, each once, in the order first named.
-pub fn cves_in<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for id in texts.into_iter().flat_map(crate::sync_updates::cve_ids) {
-        if !out.contains(&id) {
-            out.push(id);
-        }
-    }
-    out
-}
-
-/// The CVEs a RHEL issue's description sets out, as `cpu-sig-tracker
-/// jira` drafts it: a section per CVE, headed `CVE-…:` when there are
-/// several, each ending in the CVE's NVD link. Only those lines count,
-/// so a CVE the text mentions in passing, such as an older one a fix
-/// regressed, is not taken as one the update fixes.
-pub fn described_cves(description: &str) -> Vec<String> {
-    cves_in(description.lines().map(str::trim).filter(|l| {
-        let id = l
-            .strip_prefix("https://nvd.nist.gov/vuln/detail/")
-            .or_else(|| l.strip_suffix(':'));
-        id.is_some_and(|id| crate::sync_updates::cve_ids(id) == [id.to_ascii_uppercase()])
-    }))
-}
-
-/// `cves` in order of year, then number, compared as numbers:
-/// CVE-2026-9999 before CVE-2026-10000. An id that is not a CVE's
-/// sorts last, as it is.
-pub fn sort_cves(cves: &mut [String]) {
-    let key = |id: &str| {
-        let mut parts = id.strip_prefix("CVE-")?.splitn(2, '-');
-        let year: u32 = parts.next()?.parse().ok()?;
-        let number: u64 = parts.next()?.parse().ok()?;
-        Some((year, number))
-    };
-    cves.sort_by_key(|id| (key(id).is_none(), key(id), id.clone()));
-}
 
 /// CVE lines in the order [`sort_cves`] gives the CVEs they name.
 pub fn sort_cve_lines(lines: &mut [&str]) {
@@ -78,63 +35,6 @@ pub fn sort_cve_lines(lines: &mut [&str]) {
     for (slot, (_, line)) in lines.iter_mut().zip(keyed) {
         *slot = line;
     }
-}
-
-/// The CVEs [`update_cves`] found, by how sure the evidence is.
-#[derive(Debug, Default, PartialEq)]
-pub struct FoundCves {
-    /// Named by the merge request's title, the tracking issue, or the
-    /// RHEL issues' summaries or descriptions, sorted ([`sort_cves`]).
-    pub certain: Vec<String>,
-    /// Named only in the merge request's description, sorted, each with
-    /// the description's line that names it. Prose there can mention a
-    /// CVE the update does not fix, such as one whose fix it regressed,
-    /// so these are asked about.
-    pub unsure: Vec<(String, String)>,
-}
-
-/// How much of a description's line a question about it shows.
-const CONTEXT_CHARS: usize = 100;
-
-/// The CVEs an update fixes: those named in `texts` (the merge request's
-/// title, the tracking issue's body, the RHEL issues' summaries), then
-/// those its RHEL issues' `descriptions` set out ([`described_cves`]),
-/// each once, sorted ([`sort_cves`]). An update fixing several CVEs
-/// names them in its RHEL issue's description, not in a title. A CVE
-/// only `mr_description` names is unsure.
-pub fn update_cves<'a>(
-    texts: impl IntoIterator<Item = &'a str>,
-    mr_description: &str,
-    descriptions: impl IntoIterator<Item = &'a str>,
-) -> FoundCves {
-    let mut certain = cves_in(texts);
-    for id in descriptions.into_iter().flat_map(described_cves) {
-        if !certain.contains(&id) {
-            certain.push(id);
-        }
-    }
-    sort_cves(&mut certain);
-    let mut ids: Vec<String> = cves_in([mr_description])
-        .into_iter()
-        .filter(|id| !certain.contains(id))
-        .collect();
-    sort_cves(&mut ids);
-    let unsure = ids
-        .into_iter()
-        .map(|id| {
-            let line = mr_description
-                .lines()
-                .map(str::trim)
-                .find(|l| crate::sync_updates::cve_ids(l).contains(&id))
-                .unwrap_or_default();
-            let line = match line.char_indices().nth(CONTEXT_CHARS) {
-                Some((at, _)) => format!("{}…", &line[..at]),
-                None => line.to_string(),
-            };
-            (id, line)
-        })
-        .collect();
-    FoundCves { certain, unsure }
 }
 
 /// What [`settle_cves`] decided.
@@ -233,11 +133,6 @@ pub fn ask_at_terminal(
     }
 }
 
-/// The line recording that the update does not fix `cves`.
-pub fn not_fixed_line(cves: &[String]) -> String {
-    format!("{NOT_FIXED_LINE} {}", cves.join(", "))
-}
-
 /// The CVEs a body's [`NOT_FIXED_LINE`] names.
 pub fn parse_not_fixed(body: &str) -> Vec<String> {
     cves_in(
@@ -274,14 +169,7 @@ pub fn priority_label<'a>(priorities: impl IntoIterator<Item = &'a str>) -> Opti
 /// Hat's, when it rated it), linking Red Hat's page for it, which lists
 /// the advisories that fix it, and NVD's.
 pub fn cve_line(cve: &str, ratings: &[Rating]) -> String {
-    let rated = match ratings.first() {
-        Some(r) => format!("{} ({r})", r.level.as_str()),
-        None => UNRATED.trim_start_matches("— ").to_string(),
-    };
-    format!(
-        "{CVE_LINE} [{cve}](https://access.redhat.com/security/cve/{cve}) — {rated}; \
-         [NVD](https://nvd.nist.gov/vuln/detail/{cve})"
-    )
+    sandogasa_cbs::tracking_body::cve_line(cve, ratings.first().map(|r| (r.level.as_str(), r)))
 }
 
 /// The priority label for the most severe CVE `text`'s CVE lines rate
@@ -327,9 +215,6 @@ pub fn rated_cve_lines(
         .map(|(cve, ratings)| cve_line(cve, &ratings))
         .collect()
 }
-
-/// What a CVE line says of a CVE no source has rated yet.
-const UNRATED: &str = "— not rated yet";
 
 /// A body's CVE lines with each one not rated yet rated again by
 /// `rate` (given the CVEs, it returns their lines, as
@@ -500,73 +385,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rhel_issues_description_sets_out_the_cves_it_fixes() {
-        // As `jira` drafts it for git's 2.52.1 update (RHEL-306261).
-        let several = "Update git to 2.52.1 to address CVEs announced in https://github.blog/x/\n\
-                       \n\
-                       CVE-2026-111760:\n\
-                       Severity: high (Red Hat: Important (CVSS 3: 8.8))\n\
-                       \n\
-                       https://nvd.nist.gov/vuln/detail/CVE-2026-111760\n\
-                       \n\
-                       CVE-2026-113408:\n\
-                       Severity: medium\n\
-                       \n\
-                       A regression of the fix for CVE-2020-0001.\n\
-                       \n\
-                       https://nvd.nist.gov/vuln/detail/CVE-2026-113408\n";
-        assert_eq!(
-            described_cves(several),
-            ["CVE-2026-111760", "CVE-2026-113408"]
-        );
-        // One CVE: no heading, only its NVD link.
-        assert_eq!(
-            described_cves("Severity: high\n\nhttps://nvd.nist.gov/vuln/detail/CVE-2026-1234\n"),
-            ["CVE-2026-1234"]
-        );
-        // A heading that is not a CVE alone, or prose, is not one.
-        assert!(described_cves("See CVE-2026-1234:\nCVE-2026-1234 is bad").is_empty());
-        assert_eq!(
-            update_cves(["Fix CVE-2026-113408"], "", [several]).certain,
-            ["CVE-2026-111760", "CVE-2026-113408"]
-        );
-        assert_eq!(
-            update_cves(["Fix CVE-2026-111760"], "", [several]).certain,
-            ["CVE-2026-111760", "CVE-2026-113408"]
-        );
-    }
-
-    #[test]
-    fn a_cve_only_the_mr_description_names_is_unsure() {
-        let long = "x".repeat(120);
-        let found = update_cves(
-            ["Fix CVE-2026-2002"],
-            &format!(
-                "Fixes CVE-2026-2002.\n\n  A regression of the fix for CVE-2026-1001.\n\
-                 Also CVE-2025-9009 {long}"
-            ),
-            [],
-        );
-        assert_eq!(found.certain, ["CVE-2026-2002"]);
-        assert_eq!(
-            found.unsure,
-            [
-                (
-                    "CVE-2025-9009".to_string(),
-                    format!("Also CVE-2025-9009 {}…", &long[..81])
-                ),
-                (
-                    "CVE-2026-1001".to_string(),
-                    "A regression of the fix for CVE-2026-1001.".to_string()
-                ),
-            ]
-        );
-        // Named elsewhere too, it is certain.
-        let found = update_cves(["Fix CVE-2026-2002", "CVE-2026-1001"], "CVE-2026-1001", []);
-        assert!(found.unsure.is_empty());
-    }
-
-    #[test]
     fn an_unsure_cve_is_kept_only_when_taken() {
         let found = || FoundCves {
             certain: vec!["CVE-2026-5005".into()],
@@ -631,32 +449,6 @@ mod tests {
     }
 
     #[test]
-    fn cves_sort_by_year_then_number() {
-        let mut cves: Vec<String> = [
-            "CVE-2026-114466",
-            "CVE-2026-111760",
-            "CVE-2025-99999",
-            "CVE-2026-9999",
-            "not-a-cve",
-            "CVE-2026-105437",
-        ]
-        .map(String::from)
-        .to_vec();
-        sort_cves(&mut cves);
-        assert_eq!(
-            cves,
-            [
-                "CVE-2025-99999",
-                "CVE-2026-9999",
-                "CVE-2026-105437",
-                "CVE-2026-111760",
-                "CVE-2026-114466",
-                "not-a-cve"
-            ]
-        );
-    }
-
-    #[test]
     fn cve_lines_sort_by_the_cve_they_name() {
         let a = cve_line("CVE-2026-114466", &[]);
         let b = cve_line("CVE-2026-105437", &[]);
@@ -664,17 +456,6 @@ mod tests {
         let mut lines = vec![a.as_str(), b.as_str(), c.as_str()];
         sort_cve_lines(&mut lines);
         assert_eq!(lines, [c.as_str(), b.as_str(), a.as_str()]);
-    }
-
-    #[test]
-    fn cves_are_gathered_once_in_order() {
-        assert_eq!(
-            cves_in([
-                "Fix sum2 overflow and CVE-2026-119741",
-                "Resolves: RHEL-1\ncve-2026-119741, CVE-2026-2000",
-            ]),
-            ["CVE-2026-119741", "CVE-2026-2000"]
-        );
     }
 
     #[test]

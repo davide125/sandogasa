@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### sandogasa-cbs writes a Proposed Updates tracking issue's title and body
+
+Only `cpu-sig-tracker file-issue` could write the issue the Proposed
+Updates SIG tracks an update in (`rsync: Fix … (CVE-2026-119741)`, with
+its MR, JIRA, CVE, Release and build lines): the code was the tool's
+own, and a tool has no library to call. Another tool that files a
+request for the SIG would have written its own, and the two would have
+drifted from what `status` and `cbspkg` read back.
+
+`sandogasa_cbs::tracking_body` now holds it: `format_title`,
+`format_body` and its `BodyFields`, the line writers (`format_mr_line`,
+`format_jira_line`, `format_jira_lines`, `no_jira_line`,
+`canonical_jira_suffix`, `cve_line`, `not_fixed_line`, with
+`SOURCE_LINE`, `CVE_LINE`, `NOT_FIXED_LINE` and `UNRATED`), and what is
+read of a merge request
+to fill them (`package_from_project`, `extract_jira_keys`,
+`scan_rhel_key`, `cve_ids`, `cves_in`, `described_cves`, `sort_cves`,
+`update_cves` and its `FoundCves`). `names_merge_request` is the test
+`cbspkg sig-repo` used to find the tracking issue of a merge request.
+
+`cpu-sig-tracker` and `cbspkg` call it, and write and read what they
+did before. Three things differ for a caller of the library:
+
+- the JIRA line's writers take the Jira site to link to, which was the
+  tool's own setting;
+- the line for a merge request that names no RHEL issue takes what
+  follows "not found in MR". `cpu-sig-tracker` passes its
+  ``set with `--jira` ``, and a tool with no such flag passes nothing,
+  so its issues do not point at another tool's;
+- `cve_line` takes the severity as a level and its rating's text, so
+  `sandogasa-cbs` needs no CVE crate.
+
+What asks a SIG member or decides for them (which unsure CVEs an update
+fixes, the type, the priority, labels, the builds) stays in
+`cpu-sig-tracker`.
+
 ### New tool: centos-contribute
 
 Contributing a change to a CentOS Stream package meant piecing three

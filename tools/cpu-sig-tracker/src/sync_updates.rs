@@ -26,6 +26,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+pub use sandogasa_cbs::tracking_body::cve_ids;
+
 use crate::file_issue::TYPE_LABELS;
 use crate::gitlab;
 use crate::utils::{gitlab_base, jira_base};
@@ -106,29 +108,6 @@ pub fn release_order(labeled: &BTreeSet<String>) -> Vec<String> {
             .unwrap_or(0)
     };
     out.sort_by_key(|r| std::cmp::Reverse(number(r)));
-    out
-}
-
-/// Every CVE id in `text`, upper-cased, in order of first mention.
-pub fn cve_ids(text: &str) -> Vec<String> {
-    let upper = text.to_ascii_uppercase();
-    let mut out: Vec<String> = Vec::new();
-    let mut rest = upper.as_str();
-    while let Some(at) = rest.find("CVE-") {
-        let tail = &rest[at + 4..];
-        let year: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if year.len() == 4 && tail[4..].starts_with('-') {
-            let num: String = tail[5..]
-                .chars()
-                .take_while(|c| c.is_ascii_digit())
-                .collect();
-            let id = format!("CVE-{year}-{num}");
-            if num.len() >= 4 && !out.contains(&id) {
-                out.push(id);
-            }
-        }
-        rest = &rest[at + 4..];
-    }
     out
 }
 

@@ -2,6 +2,13 @@
 
 //! Small shared helpers used by more than one subcommand.
 
+use sandogasa_cbs::tracking_body;
+pub use sandogasa_cbs::tracking_body::{SOURCE_LINE, canonical_jira_suffix, format_mr_line};
+
+/// How this tool takes a RHEL issue a merge request does not name
+/// (`file-issue --jira`), as the JIRA line of an issue with none says.
+pub const JIRA_HINT: &str = "set with `--jira`";
+
 /// Outcome of a single precondition check.
 pub enum Check {
     Pass(String),
@@ -66,11 +73,6 @@ pub fn parse_jira_keys_from_body(body: &str) -> Vec<String> {
     keys
 }
 
-/// What the line naming where a fix taken from another distribution
-/// came from starts with, in place of the MR line: such a fix opens no
-/// CentOS Stream merge request (#233).
-pub const SOURCE_LINE: &str = "- **Source**:";
-
 /// The Source line for a fix taken from `distro` at `url`: `- **Source**:
 /// Fix taken from AlmaLinux <url>; no Stream merge request opened`.
 pub fn format_source_line(distro: &str, url: &str) -> String {
@@ -85,55 +87,11 @@ pub fn parse_source_line(body: &str) -> Option<&str> {
         .filter(|t| !t.is_empty())
 }
 
-/// Build `- **MR**: [title](url) — state` (suffix omitted when
-/// state is unknown).
-pub fn format_mr_line(mr_url: &str, mr_title: &str, mr_state: Option<&str>) -> String {
-    match mr_state {
-        Some(state) => format!("- **MR**: [{mr_title}]({mr_url}) — {state}"),
-        None => format!("- **MR**: [{mr_title}]({mr_url})"),
-    }
-}
-
-/// Build `- **JIRA**: [KEY](url) — status (resolution)` with
-/// graceful degradation for missing fields.
-pub fn format_jira_line(
-    jira_key: Option<&str>,
-    jira_status: Option<&str>,
-    jira_resolution: Option<&str>,
-) -> String {
-    let Some(key) = jira_key else {
-        return "- **JIRA**: _(not found in MR; set with `--jira`)_".to_string();
-    };
-    let url = format!("{}/browse/{key}", jira_base());
-    let suffix = match canonical_jira_suffix(jira_status, jira_resolution) {
-        Some(s) => format!(" — {s}"),
-        None => String::new(),
-    };
-    format!("- **JIRA**: [{key}]({url}){suffix}")
-}
-
-/// One `- **JIRA**:` line per issue, as [`format_jira_line`] writes
-/// each, `(key, status, resolution)`; the "not found" line when there
-/// is none.
+/// One `- **JIRA**: [KEY](url) — status (resolution)` line per issue,
+/// `(key, status, resolution)`, linking each in [`jira_base`]; the
+/// "not found" line, with [`JIRA_HINT`], when there is none.
 pub fn format_jira_lines(issues: &[(&str, Option<&str>, Option<&str>)]) -> String {
-    if issues.is_empty() {
-        return format_jira_line(None, None, None);
-    }
-    issues
-        .iter()
-        .map(|(key, status, resolution)| format_jira_line(Some(key), *status, *resolution))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// The `<status>` or `<status> (<resolution>)` text we'd put
-/// after ` — ` on the JIRA line. None when no live status.
-pub fn canonical_jira_suffix(status: Option<&str>, resolution: Option<&str>) -> Option<String> {
-    match (status, resolution) {
-        (Some(s), Some(r)) => Some(format!("{s} ({r})")),
-        (Some(s), None) => Some(s.to_string()),
-        (None, _) => None,
-    }
+    tracking_body::format_jira_lines(&jira_base(), issues, Some(JIRA_HINT))
 }
 
 /// Pull the calendar-date portion out of an ISO-8601 timestamp
@@ -242,7 +200,10 @@ mod tests {
                  - **JIRA**: [RHEL-2]({base}/browse/RHEL-2) — Closed (Done)"
             )
         );
-        assert!(format_jira_lines(&[]).contains("not found in MR"));
+        assert_eq!(
+            format_jira_lines(&[]),
+            "- **JIRA**: _(not found in MR; set with `--jira`)_"
+        );
     }
 
     #[test]
