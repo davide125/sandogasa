@@ -8,6 +8,7 @@ nothing of Red Hat; this crate is what Red Hat expects of an issue, with
 
 - **`SITE`** is the site, and **`browse_url`** the page an issue is
   opened at on it, or on the server a tool was pointed at instead.
+  `sandogasa-cbs` takes both from here.
 - **`issue`** — finding or drafting the RHEL issue a CentOS Stream
   change needs before its merge request, one per release. The caller
   names the release by its RHEL major, which it reads from the branch
