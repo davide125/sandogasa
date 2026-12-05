@@ -99,20 +99,23 @@ directory, `dpkg-query`, `md5sum -c`, the git queries,
 dry run of `autopkgtest` stops short only of writing `debian/tests`,
 and shows what it would write (Fixes #363).
 
-### `fedora-review-digest` suggests, rather than requires, the gcc and cmake a Rust crate's dependencies bring
+### `fedora-review-digest` suggests, rather than requires, the gcc and cmake a Rust crate builds with through other crates
 
 A digest of review 2350145 (`rust-aws-lc-sys`) held approval on
 `fedora-review`'s "No gcc, gcc-c++ or clang found in BuildRequires",
 though the build had both compilers: the crate builds C through the
 `cc` crate, and `rust-cc-devel` requires `/usr/bin/gcc` and
-`/usr/bin/g++`. For a `rust2rpm` package whose buildroot had
-`rust-cc-devel`, whichever dependency asked for it, the finding now
-appears under a new "Suggestions, not required for approval" heading,
-saying where the compilers come from and suggesting the one the code
-needs be listed anyway, as the Rust SIG finds that useful. A buildroot
-with `rust-cmake-devel`, from the `cmake` crate, gets the same
+`/usr/bin/g++`. For a `rust2rpm` package that lists `cc` in its own
+`[build-dependencies]`, with `rust-cc-devel` in the buildroot, the
+finding now appears under a new "Suggestions, not required for
+approval" heading, saying where the compilers come from and suggesting
+the one the code needs be listed anyway, as the Rust SIG finds that
+useful. A crate that builds with the `cmake` crate gets the same
 suggestion for `cmake`, though `fedora-review` has no check for it. A
-spec that already names the tool gets no suggestion (Resolves #364).
+crate that builds no C itself, such as `lcov2cobertura`, whose
+dependencies brought `rust-cc-devel` and `rust-cmake-devel`, gets
+neither, and neither does a spec that already names the tool
+(Resolves #364).
 
 ### `sandogasa-koji` can run a stand-in for koji in other crates' tests
 

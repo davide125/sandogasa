@@ -332,14 +332,18 @@ already decides is read from its output, never re-run.
   (`…/usr/share/cargo/registry/<crate>/`) that's also `%doc`/`%license`
   (LICENSE, README, …) is listed twice by design. Remaining issues are
   resolved interactively — keep, explain, or remove (see Usage).
-- **suggestions** — build tools a `rust2rpm` crate's dependencies
-  bring into the buildroot, which the spec does not name: gcc and
-  gcc-c++ through the `cc` crate (`rust-cc-devel` requires them), and
-  cmake through the `cmake` crate (`rust-cmake-devel`). The buildroot
-  decides: the `-devel` package in `results/installed_pkgs.log`,
-  whichever dependency asked for it. Each is listed under "Suggestions,
-  not required for approval", saying where the tool comes from and
-  suggesting it be named anyway; it does not hold approval.
+- **suggestions** — build tools a `rust2rpm` crate builds with
+  through another crate, which the spec does not name: gcc and gcc-c++
+  through the `cc` crate (`rust-cc-devel` requires them), and cmake
+  through the `cmake` crate (`rust-cmake-devel`). The tool must be in
+  the buildroot (the `-devel` package in `results/installed_pkgs.log`)
+  and the crate must list that crate in its own `[build-dependencies]`,
+  read from the `Cargo.toml` in the `.crate` under `srpm-unpacked/`; a
+  tool only a dependency builds with is not suggested. Without a
+  readable `Cargo.toml`, the buildroot alone decides. Each is listed
+  under "Suggestions, not required for approval", saying where the
+  tool comes from and suggesting it be named anyway; it does not hold
+  approval.
   `fedora-review`'s `CheckGccBuildRequires` failure moves there from
   the issues. A spec whose `BuildRequires` already name the tool (for
   `cc`, any of gcc, gcc-c++ or clang, or their `/usr/bin` paths) gets

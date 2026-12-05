@@ -610,6 +610,7 @@ dependencies = [
  "serial_test",
  "tempfile",
  "tokio",
+ "toml",
 ]
 
 [[package]]

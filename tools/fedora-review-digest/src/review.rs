@@ -191,7 +191,10 @@ impl Review {
         let installed = std::fs::read_to_string(dir.join("results/installed_pkgs.log")).ok();
         let suggestions = match (spec.generator, &installed) {
             (Generator::Rust2Rpm, Some(installed)) => {
-                build_tool_suggestions(&spec_text, installed, &mut issues)
+                let build_deps = read_crate_cargo_toml(dir)
+                    .or_else(|| find_cargo_toml(dir).and_then(|p| std::fs::read_to_string(p).ok()))
+                    .and_then(|t| build_dependencies(&t));
+                build_tool_suggestions(&spec_text, installed, build_deps.as_ref(), &mut issues)
             }
             _ => Vec::new(),
         };
@@ -461,6 +464,31 @@ fn read_cabal(dir: &Path) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The `Cargo.toml` of the packaged crate, read out of the `.crate`
+/// `fedora-review` keeps under `srpm-unpacked/`, at the top of the
+/// `<name>-<version>/` directory the `.crate` holds. It is there for an
+/// application crate too, whose RPMs ship no `Cargo.toml`. Shells out
+/// to `tar`; `None` when there is no `.crate`, no `tar`, or no
+/// `Cargo.toml` inside.
+fn read_crate_cargo_toml(dir: &Path) -> Option<String> {
+    let krate = std::fs::read_dir(dir.join("srpm-unpacked"))
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "crate"))?;
+    let top = krate.file_stem()?.to_str()?;
+    let out = std::process::Command::new("tar")
+        .arg("-xOf")
+        .arg(&krate)
+        .arg(format!("{top}/Cargo.toml"))
+        .output()
+        .map_err(|e| eprintln!("warning: cannot run tar to read Cargo.toml ({e})"))
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// A top-level `key: value` field of a `.cabal` file (keys are
 /// case-insensitive; stanzas are indented, so only unindented lines
 /// count).
@@ -691,23 +719,34 @@ pub fn is_benign_instdir_dup(issue: &Issue) -> bool {
 }
 
 /// What a rust2rpm review suggests rather than requires: a build tool
-/// a crate's dependencies bring into the buildroot (gcc through the
-/// `cc` crate, cmake through `cmake`), which the spec does not name.
-/// The Rust SIG still finds naming them useful, so it is suggested,
-/// but the build has them without it: fedora-review's demand for a
-/// compiler (`CheckGccBuildRequires`) is moved out of `issues`, where
-/// it would hold approval, into the suggestion.
+/// the crate builds with through another crate (gcc through `cc`,
+/// cmake through `cmake`), which the spec does not name. The Rust SIG
+/// still finds naming them useful, so it is suggested, but the build
+/// has them without it: fedora-review's demand for a compiler
+/// (`CheckGccBuildRequires`) is moved out of `issues`, where it would
+/// hold approval, into the suggestion.
 ///
-/// Decided by the buildroot (`installed`, the review's
-/// `results/installed_pkgs.log`): the crate's `-devel` package there
-/// brings the tool, whichever dependency asked for it, directly or
-/// not.
-pub fn build_tool_suggestions(spec: &str, installed: &str, issues: &mut Vec<Issue>) -> Vec<String> {
+/// The crate's `-devel` package in the buildroot (`installed`, the
+/// review's `results/installed_pkgs.log`) shows the tool was there;
+/// the crate's own build dependencies (`build_deps`, from its
+/// `Cargo.toml`) show that the crate itself uses it, rather than only
+/// a crate it depends on, whose own build needs nothing from the spec.
+/// When the `Cargo.toml` could not be read (`None`), the buildroot
+/// alone decides.
+pub fn build_tool_suggestions(
+    spec: &str,
+    installed: &str,
+    build_deps: Option<&std::collections::BTreeSet<String>>,
+    issues: &mut Vec<Issue>,
+) -> Vec<String> {
     let installed = installed_names(installed);
     let required = build_requires(spec);
     let mut suggestions = Vec::new();
     for tool in BUILD_TOOL_CRATES {
         if !installed.contains(tool.devel) {
+            continue;
+        }
+        if build_deps.is_some_and(|deps| !deps.contains(tool.crate_name)) {
             continue;
         }
         if tool.named_by.iter().any(|n| required.contains(*n)) {
@@ -721,8 +760,35 @@ pub fn build_tool_suggestions(spec: &str, installed: &str, issues: &mut Vec<Issu
     suggestions
 }
 
+/// The crates a `Cargo.toml` lists as build dependencies, for any
+/// target, by their real names: a renamed one (`c = { package = "cc" }`)
+/// counts as `cc`. `None` when the text is not valid TOML.
+pub fn build_dependencies(cargo_toml: &str) -> Option<std::collections::BTreeSet<String>> {
+    let table = cargo_toml.parse::<toml::Table>().ok()?;
+    let targets = table
+        .get("target")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|t| t.values())
+        .filter_map(toml::Value::as_table);
+    let deps = std::iter::once(&table)
+        .chain(targets)
+        .filter_map(|t| t.get("build-dependencies")?.as_table())
+        .flat_map(|deps| deps.iter())
+        .map(|(key, dep)| {
+            dep.get("package")
+                .and_then(toml::Value::as_str)
+                .unwrap_or(key)
+                .to_string()
+        })
+        .collect();
+    Some(deps)
+}
+
 /// A build tool a crate gets from another crate's `-devel` package.
 struct BuildToolCrate {
+    /// The crate that runs the tool in a build script.
+    crate_name: &'static str,
     /// The package that requires the tool.
     devel: &'static str,
     /// The spec BuildRequires that already name it.
@@ -735,6 +801,7 @@ struct BuildToolCrate {
 
 const BUILD_TOOL_CRATES: [BuildToolCrate; 2] = [
     BuildToolCrate {
+        crate_name: "cc",
         devel: "rust-cc-devel",
         named_by: &[
             "gcc",
@@ -753,6 +820,7 @@ const BUILD_TOOL_CRATES: [BuildToolCrate; 2] = [
                      (BuildRequires: gcc, or gcc-c++ for C++)",
     },
     BuildToolCrate {
+        crate_name: "cmake",
         devel: "rust-cmake-devel",
         named_by: &["cmake", "/usr/bin/cmake"],
         check: None,
@@ -1356,10 +1424,102 @@ Source0:        https://hackage.haskell.org/package/%{pkgver}/%{pkgver}.tar.gz
     const SPEC: &str =
         "Name: rust-aws-lc-sys\nBuildRequires:  cargo-rpm-macros >= 24\nBuildRequires:  nasm\n";
 
+    /// aws-lc-sys's build dependencies, as its `Cargo.toml` lists them.
+    fn aws_lc_sys() -> std::collections::BTreeSet<String> {
+        build_dependencies(AWS_LC_SYS_CARGO_TOML).unwrap()
+    }
+
+    /// The build dependencies of aws-lc-sys 0.45.0's `Cargo.toml`, as
+    /// cargo writes it into a `.crate`.
+    const AWS_LC_SYS_CARGO_TOML: &str = r#"
+[package]
+name = "aws-lc-sys"
+version = "0.45.0"
+
+[dependencies.libc]
+version = "0.2"
+
+[build-dependencies.bindgen]
+version = "0.72.0"
+optional = true
+
+[build-dependencies.cc]
+version = "1.2.26"
+features = ["parallel"]
+
+[build-dependencies.cmake]
+version = "0.1.54"
+
+[target."cfg(unix)".build-dependencies.pkg-config]
+version = "0.3.31"
+"#;
+
+    #[test]
+    fn build_dependencies_are_read_for_every_target_by_their_real_names() {
+        assert_eq!(
+            aws_lc_sys().into_iter().collect::<Vec<_>>(),
+            ["bindgen", "cc", "cmake", "pkg-config"]
+        );
+        // A hand-written table, a renamed dependency and a target's own.
+        let written = r#"
+[dependencies]
+cc = "1"
+
+[build-dependencies]
+compiler = { package = "cc", version = "1" }
+cmake.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+"#;
+        assert_eq!(
+            build_dependencies(written)
+                .unwrap()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["cc", "cmake", "winres"]
+        );
+        // Ordinary dependencies don't count; broken TOML is unknown.
+        assert!(
+            build_dependencies("[dependencies]\ncc = \"1\"\n")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(build_dependencies("[build-dependencies\ncc = 1"), None);
+    }
+
+    #[test]
+    fn a_tool_only_a_dependency_builds_with_is_not_suggested() {
+        // lcov2cobertura: rust-cc-devel and rust-cmake-devel are in the
+        // buildroot for crates it depends on, but it builds no C itself.
+        let lcov2cobertura = build_dependencies("[package]\nname = \"lcov2cobertura\"\n").unwrap();
+        let mut issues = vec![gcc_issue()];
+        assert!(
+            build_tool_suggestions(SPEC, BUILDROOT, Some(&lcov2cobertura), &mut issues).is_empty()
+        );
+        // fedora-review's own finding, if it made one, is left alone.
+        assert_eq!(issues, [gcc_issue()]);
+        // A crate that builds with cmake alone gets only that.
+        let cmake_only = build_dependencies("[build-dependencies]\ncmake = \"0.1\"\n").unwrap();
+        let suggestions = build_tool_suggestions(SPEC, BUILDROOT, Some(&cmake_only), &mut issues);
+        assert_eq!(suggestions.len(), 1);
+        assert!(
+            suggestions[0].starts_with("cmake comes from"),
+            "{suggestions:?}"
+        );
+        assert_eq!(issues, [gcc_issue()]);
+        // Without its Cargo.toml, the buildroot alone decides.
+        assert_eq!(
+            build_tool_suggestions(SPEC, BUILDROOT, None, &mut issues).len(),
+            2
+        );
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+
     #[test]
     fn a_compiler_the_cc_crate_brings_is_suggested_not_required() {
         let mut issues = vec![gcc_issue()];
-        let suggestions = build_tool_suggestions(SPEC, BUILDROOT, &mut issues);
+        let suggestions = build_tool_suggestions(SPEC, BUILDROOT, Some(&aws_lc_sys()), &mut issues);
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(
             suggestions,
@@ -1382,7 +1542,8 @@ Source0:        https://hackage.haskell.org/package/%{pkgver}/%{pkgver}.tar.gz
         ] {
             let spec = format!("{SPEC}{named}");
             let mut issues = Vec::new();
-            let suggestions = build_tool_suggestions(&spec, BUILDROOT, &mut issues);
+            let suggestions =
+                build_tool_suggestions(&spec, BUILDROOT, Some(&aws_lc_sys()), &mut issues);
             assert!(suggestions.is_empty(), "{named}: {suggestions:?}");
         }
     }
@@ -1391,9 +1552,9 @@ Source0:        https://hackage.haskell.org/package/%{pkgver}/%{pkgver}.tar.gz
     fn without_the_devel_package_in_the_buildroot_the_finding_stays() {
         let mut issues = vec![gcc_issue()];
         let no_cc = "gcc-16.2.1-3.fc46.x86_64 1793307127 127707894 installed\n";
-        assert!(build_tool_suggestions(SPEC, no_cc, &mut issues).is_empty());
+        assert!(build_tool_suggestions(SPEC, no_cc, Some(&aws_lc_sys()), &mut issues).is_empty());
         assert_eq!(issues, [gcc_issue()]);
-        assert!(build_tool_suggestions(SPEC, "", &mut issues).is_empty());
+        assert!(build_tool_suggestions(SPEC, "", None, &mut issues).is_empty());
         assert_eq!(issues, [gcc_issue()]);
     }
 
@@ -1415,6 +1576,26 @@ Source0:        https://hackage.haskell.org/package/%{pkgver}/%{pkgver}.tar.gz
             r#"{"issues": [{"name": "CheckGccBuildRequires", "result": "fail",
                "text": "C or C++", "note": "No gcc, gcc-c++ or clang found in BuildRequires"}]}"#,
         );
+        // The .crate holds the crate's Cargo.toml, and a nested one
+        // that is not read.
+        let krate = |cargo_toml: &str| {
+            let src = tempfile::tempdir().unwrap();
+            let top = src.path().join("aws-lc-sys-0.45.0");
+            std::fs::create_dir_all(top.join("aws-lc")).unwrap();
+            std::fs::write(top.join("Cargo.toml"), cargo_toml).unwrap();
+            std::fs::write(top.join("aws-lc/Cargo.toml"), "[package]\n").unwrap();
+            std::fs::create_dir_all(dir.path().join("srpm-unpacked")).unwrap();
+            let status = std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(dir.path().join("srpm-unpacked/aws-lc-sys-0.45.0.crate"))
+                .arg("-C")
+                .arg(src.path())
+                .arg("aws-lc-sys-0.45.0")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        krate(AWS_LC_SYS_CARGO_TOML);
         let r = Review::from_dir(dir.path()).unwrap();
         assert_eq!(r.suggestions.len(), 2, "{:?}", r.suggestions);
         assert!(
@@ -1422,5 +1603,18 @@ Source0:        https://hackage.haskell.org/package/%{pkgver}/%{pkgver}.tar.gz
             "{:?}",
             r.issues
         );
+        // The same buildroot, for a crate that builds no C itself.
+        krate("[package]\nname = \"aws-lc-sys\"\n");
+        let r = Review::from_dir(dir.path()).unwrap();
+        assert!(r.suggestions.is_empty(), "{:?}", r.suggestions);
+        assert!(
+            r.issues.iter().any(|i| i.name == "CheckGccBuildRequires"),
+            "{:?}",
+            r.issues
+        );
+        // A Cargo.toml that doesn't parse leaves the buildroot to decide.
+        krate("[package\n");
+        let r = Review::from_dir(dir.path()).unwrap();
+        assert_eq!(r.suggestions.len(), 2, "{:?}", r.suggestions);
     }
 }
