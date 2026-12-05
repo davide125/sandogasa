@@ -32,6 +32,11 @@ does not read branch names: it takes the RHEL major, which
 --branch` still takes a release's own branch (`c10s`) and refuses any
 other, one that only starts from a release (`c10s-hs`) included.
 
+The address of Red Hat's Jira, and of an issue's page on it, are the
+crate's too (`SITE`, `browse_url`). `sandogasa-cbs` had its own, and now
+takes them from there: `rhel_jira::SITE` and `rhel_jira::browse_url`
+are what they were.
+
 ### sandogasa-cve tells whether a CVE is public yet
 
 `cpu-sig-tracker sync-updates` lists an update only once every CVE it

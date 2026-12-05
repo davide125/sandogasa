@@ -159,12 +159,13 @@ impl Plan {
     }
 }
 
-/// The RHEL Jira site.
-pub const SITE: &str = "https://redhat.atlassian.net";
+/// The RHEL Jira site, as `sandogasa-rhel-jira` has it.
+pub const SITE: &str = sandogasa_rhel_jira::SITE;
 
-/// The issue's page, for a person to open.
+/// The issue's page on the RHEL Jira site, for a person to open: where
+/// `sandogasa-rhel-jira` puts it.
 pub fn browse_url(key: &str) -> String {
-    format!("{SITE}/browse/{key}")
+    sandogasa_rhel_jira::browse_url(SITE, key)
 }
 
 /// The RHEL issue a Proposed Updates branch is for:
