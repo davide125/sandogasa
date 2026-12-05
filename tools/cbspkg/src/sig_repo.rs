@@ -124,19 +124,11 @@ pub fn tracking_issue<'a>(
     issues: &'a [sandogasa_gitlab::Issue],
     mr_url: &str,
 ) -> Option<&'a sandogasa_gitlab::Issue> {
-    // The URL, ending where its number does: `…/merge_requests/9` is not
-    // `…/merge_requests/90`.
-    let names = |d: &str| {
-        d.match_indices(mr_url).any(|(at, _)| {
-            !d[at + mr_url.len()..]
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_digit())
-        })
-    };
-    issues
-        .iter()
-        .find(|i| i.description.as_deref().is_some_and(names))
+    issues.iter().find(|i| {
+        i.description
+            .as_deref()
+            .is_some_and(|d| sandogasa_cbs::tracking_body::names_merge_request(d, mr_url))
+    })
 }
 
 /// What a pull mirror's `update_status` says: done once `finished`,

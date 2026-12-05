@@ -37,6 +37,7 @@ pub mod tags;
 #[cfg(test)]
 mod test_support;
 pub mod tracking;
+pub mod tracking_body;
 pub mod unbuilt;
 
 /// The koji profile CBS is reached through, and the `cbs` command
