@@ -48,9 +48,39 @@ pub fn fetch_max_stable_version(name: &str) -> Result<Option<String>, String> {
     )
 }
 
+/// Use the same response for the latest version and the license of
+/// the exact version built by Copr, which lacks an unpacked manifest.
+pub fn fetch_service_metadata(
+    review: &mut crate::review::Review,
+) -> Result<Option<String>, String> {
+    let name = &review.upstream_name;
+    crate::registry::fetch(&crates_io_argv(name), "crates.io", name, |json| {
+        review.upstream_license = version_license(json, &review.spec.version);
+        parse_max_stable_version(json)
+    })
+}
+
+fn version_license(json: &str, version: &str) -> Option<String> {
+    let data: serde_json::Value = serde_json::from_str(json).ok()?;
+    data["versions"]
+        .as_array()?
+        .iter()
+        .find(|v| v["num"] == version)?["license"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn license_is_for_the_packaged_release() {
+        let json = r#"{"versions":[{"num":"2","license":"MIT"},{"num":"1","license":"ISC"}]}"#;
+        assert_eq!(version_license(json, "1").as_deref(), Some("ISC"));
+        assert_eq!(version_license(json, "0"), None);
+    }
 
     #[test]
     fn the_latest_stable_version_is_asked_of_crates_io() {

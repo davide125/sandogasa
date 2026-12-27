@@ -30,10 +30,12 @@ External tools:
   result directory this tool reads. Run it yourself
   (`fedora-review -b <bug>`) or let the `run` subcommand drive it
   (see below); only `run` needs it installed.
-- `curl` — for the crates.io / Hackage latest-version check; skip it
-  with `--no-net`.
-- `tar` — to read the `.cabal` file out of a Haskell package's source
-  tarball (the built RPMs do not ship it).
+- `curl` — for Fedora review service results and registry checks.
+  Skip both with `--no-net`.
+- `gzip` — to read the Copr build log for static dependency licenses.
+- `rpm2cpio` and `cpio` — to read the Rust crate from a linked SRPM.
+- `tar` — to read `Cargo.toml` from a Rust crate or the `.cabal` file
+  from a Haskell source tarball.
 
 For `--post` (writing the review back to Bugzilla) you also need a
 Bugzilla API key and your Bugzilla email (the login the bug is claimed
@@ -71,8 +73,23 @@ $ fedora-review-digest digest 2489102-rust-trustfall_core
 $ fedora-review-digest digest 2489102            # same, by bug id
 ```
 
-A bug id with no result directory yet gets the `run` command that would
-make one, with the options given. `fedora-review-digest <DIR-OR-BUGID>`
+If no local directory matches, `digest` looks up the latest public
+`fedora-review-service` comment on Bugzilla. It reads the spec, package
+list, review issues and `rpmlint` report from that Copr build, plus the
+build log for static dependency licenses. Downloads are temporary.
+
+For Rust packages, the tool downloads the latest HTTPS `SRPM URL:`
+ending in `.src.rpm` posted before the service comment. It reads
+`Cargo.toml` from the matching `.crate` inside the SRPM and checks
+the package name and version against the Copr spec. If the manifest
+or its license is unavailable, it checks crates.io for the license of
+that exact version.
+
+Copr does not provide the unpacked upstream manifests or the installed
+package log used for some local checks. Use `run` for those checks.
+
+If the latest build failed, its files are unavailable, or you use
+`--no-net`, the tool suggests the `run` command with your options. `fedora-review-digest <DIR-OR-BUGID>`
 without `digest` still works until the next breaking release, after a
 warning naming the `digest` command to use, which waits for Enter at a
 terminal.
@@ -104,7 +121,7 @@ an optional free-form comment for the top.
 - `-y`/`--yes` accepts every inferred mark without prompting (and skips
   the comment prompt — pair with `--comment`). Required when stdin isn't
   a terminal.
-- `--no-net` skips the crates.io / Hackage / PyPI check, and pyp2spec.
+- `--no-net` skips the service lookup, the crates.io / Hackage / PyPI check, and pyp2spec.
 - `--reviews-dir <DIR>` is where a bare bug id is resolved.
 - `--post` writes the result back to the bug (see below).
 

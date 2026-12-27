@@ -12,7 +12,7 @@ pub fn fetch(
     argv: &[String],
     registry: &str,
     name: &str,
-    parse: fn(&str) -> Option<String>,
+    parse: impl FnOnce(&str) -> Option<String>,
 ) -> Result<Option<String>, String> {
     let out = command(&argv[0])
         .args(&argv[1..])

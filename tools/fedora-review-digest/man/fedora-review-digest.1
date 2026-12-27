@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH fedora-review-digest 1 2026-11-29 "sandogasa 0.29.1" "Sandogasa Manual"
+.TH fedora-review-digest 1 2026-12-27 "sandogasa 0.29.1" "Sandogasa Manual"
 .SH NAME
 fedora\-review\-digest \- Condense a fedora\-review run of an auto\-generated spec into a review comment
 .SH SYNOPSIS
@@ -16,7 +16,7 @@ Reviewer note placed above the review ("LGTM!")
 Show a Python spec\*(Aqs changes from pyp2spec with CMD (e.g. difft)
 .TP
 \fB\-\-no\-net\fR
-Skip the registry version check and the pyp2spec comparison
+Skip service lookup, registry check and pyp2spec comparison
 .TP
 \fB\-\-post\fR
 Post to Bugzilla: comment, review flag, claim
@@ -34,7 +34,7 @@ Print help
 Print version
 .TP
 [\fIDIR\-OR\-BUGID\fR]
-fedora\-review result dir, or a bug id under \-\-reviews\-dir
+Result directory or bug id (local first, then Fedora review service)
 .SH COMMANDS
 .SS fedora-review-digest config
 \fBfedora\-review\-digest config\fR [\fB\-\-all\fR] [\fB\-\-token\fR] [\fB\-h\fR|\fB\-\-help\fR]
@@ -61,7 +61,7 @@ Reviewer note placed above the review ("LGTM!")
 Show a Python spec\*(Aqs changes from pyp2spec with CMD (e.g. difft)
 .TP
 \fB\-\-no\-net\fR
-Skip the registry version check and the pyp2spec comparison
+Skip service lookup, registry check and pyp2spec comparison
 .TP
 \fB\-\-post\fR
 Post to Bugzilla: comment, review flag, claim
@@ -76,7 +76,7 @@ Accept inferred checklist marks without prompting
 Print help
 .TP
 [\fIDIR\-OR\-BUGID\fR]
-fedora\-review result dir, or a bug id under \-\-reviews\-dir
+Result directory or bug id (local first, then Fedora review service)
 .SS fedora-review-digest run
 \fBfedora\-review\-digest run\fR [\fB\-\-copr\fR] [\fB\-m\fR|\fB\-\-mock\-config\fR] [\fB\-\-mock\-option\fR] [\fB\-\-no\-digest\fR] [\fB\-\-repo\fR] [\fB\-\-uniqueext\fR] [\fB\-c\fR|\fB\-\-comment\fR] [\fB\-\-diff\-tool\fR] [\fB\-\-no\-net\fR] [\fB\-\-post\fR] [\fB\-\-reviews\-dir\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-dry\-run\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIBUGID\fR>
 .PP
@@ -115,7 +115,7 @@ Reviewer note placed above the review ("LGTM!")
 Show a Python spec\*(Aqs changes from pyp2spec with CMD (e.g. difft)
 .TP
 \fB\-\-no\-net\fR
-Skip the registry version check and the pyp2spec comparison
+Skip service lookup, registry check and pyp2spec comparison
 .TP
 \fB\-\-post\fR
 Post to Bugzilla: comment, review flag, claim

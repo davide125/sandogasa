@@ -108,7 +108,7 @@ struct RunArgs {
 
 #[derive(Args)]
 struct DigestArgs {
-    /// fedora-review result dir, or a bug id under --reviews-dir
+    /// Result directory or bug id (local first, then Fedora review service)
     #[arg(value_name = "DIR-OR-BUGID")]
     input: Option<String>,
 
@@ -128,7 +128,7 @@ struct DigestOpts {
     #[arg(long, value_name = "CMD")]
     diff_tool: Option<String>,
 
-    /// Skip the registry version check and the pyp2spec comparison
+    /// Skip service lookup, registry check and pyp2spec comparison
     #[arg(long)]
     no_net: bool,
 
@@ -149,14 +149,14 @@ fn main() -> ExitCode {
     let cli = sandogasa_cli::parse_with_defaults::<Cli>(env!("CARGO_PKG_NAME"));
     let result = match cli.command {
         Some(Command::Config(args)) => cmd_config(&args),
-        Some(Command::Digest(args)) => run(&args).map(|text| print!("{text}")),
+        Some(Command::Digest(args)) => run(&args, true).map(|text| print!("{text}")),
         Some(Command::Run(args)) => cmd_run(&args),
         None => {
             // The bare form, kept until the next breaking release (#162).
             if let Some(input) = &cli.digest.input {
                 warn_bare_form(input, &cli.digest.opts);
             }
-            run(&cli.digest).map(|text| print!("{text}"))
+            run(&cli.digest, true).map(|text| print!("{text}"))
         }
     };
     match result {
@@ -389,29 +389,38 @@ fn cmd_run(args: &RunArgs) -> Result<(), String> {
             post: args.opts.post,
         },
     };
-    run(&digest).map(|text| print!("{text}"))
+    run(&digest, false).map(|text| print!("{text}"))
 }
 
-fn run(cli: &DigestArgs) -> Result<String, String> {
+fn run(cli: &DigestArgs, allow_service: bool) -> Result<String, String> {
     let input = cli
         .input
         .as_deref()
         .ok_or("provide a fedora-review result directory or a bug id")?;
-    let dir = match resolve_input(input, &cli.opts.reviews_dir) {
-        Ok(dir) => dir,
-        // A bug with no result yet: fedora-review has not run for it.
+    let (dir, mut review) = match resolve_input(input, &cli.opts.reviews_dir) {
+        Ok(dir) => {
+            let review = Review::from_dir(&dir)?;
+            (dir, review)
+        }
         Err(e)
             if looks_like_bug_id(input)
                 && review_dirs(&cli.opts.reviews_dir, input).is_ok_and(|d| d.is_empty()) =>
         {
-            return Err(format!(
-                "{e}\nTo run fedora-review for it first, then digest the result:\n  {}",
-                command_hint("run", input, &cli.opts)
-            ));
+            let hint = command_hint("run", input, &cli.opts);
+            if !allow_service || cli.opts.no_net {
+                return Err(format!(
+                    "{e}\nTo run fedora-review for it first, then digest the result:\n  {hint}"
+                ));
+            }
+            let bug = input
+                .parse()
+                .map_err(|_| format!("invalid bug id: {input}"))?;
+            let review = fedora_review_digest::service::fetch(bug)
+                .map_err(|why| format!("{e}\n{why}\nTo review locally:\n  {hint}"))?;
+            (PathBuf::from(input), review)
         }
         Err(e) => return Err(e),
     };
-    let review = Review::from_dir(&dir)?;
     match review.spec.generator {
         Generator::Rust2Rpm | Generator::CabalRpm => {}
         Generator::Pyp2Spec => return run_python(cli, input, &dir, &review),
@@ -432,6 +441,9 @@ fn run(cli: &DigestArgs) -> Result<String, String> {
     } else {
         let looked_up = match review.spec.generator {
             Generator::CabalRpm => hackage::fetch_latest_version(&review.upstream_name),
+            Generator::Rust2Rpm if review.from_service && review.upstream_license.is_none() => {
+                cratesio::fetch_service_metadata(&mut review)
+            }
             _ => cratesio::fetch_max_stable_version(&review.upstream_name),
         };
         match looked_up {

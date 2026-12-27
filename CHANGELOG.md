@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### `fedora-review-digest digest` reads Fedora review service results
+
+Reviewers had to run `fedora-review` locally even when the service
+had already built the package. With no matching local directory,
+`fedora-review-digest digest BUGID` now reads the Copr result linked
+by the latest service comment. For Rust packages it checks the license
+in `Cargo.toml` from the linked SRPM, falling back to crates.io.
+Use `--no-net` to skip the lookup.
+
 ### dbranch fixup tells the Debian branch from a rebuild branch
 
 `dbranch fixup debian/latest`, run while a rebuild branch such as

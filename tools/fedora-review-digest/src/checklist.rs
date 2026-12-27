@@ -198,7 +198,7 @@ fn rust_checklist(r: &Review, crate_latest: Option<&str>) -> Vec<Item> {
         builds_item(r),
         tests_item(r),
         version_item(&r.spec.version, crate_latest, "crate", "crates.io"),
-        license_item(r, "Cargo.toml"),
+        license_item(r, r.rust_license_source),
     ];
     // A shipped binary statically links its dependencies, so its
     // License: must fold in all of their licenses — an extra check.
@@ -594,7 +594,11 @@ fn license_item(r: &Review, manifest: &str) -> Item {
         },
         None => Item {
             label: label.into(),
-            mark: Mark::Pass,
+            mark: if r.from_service {
+                Mark::Caveat
+            } else {
+                Mark::Pass
+            },
             note: Some(format!("spec: {spec}; {manifest}: not found")),
         },
     }
@@ -935,6 +939,8 @@ mod tests {
             },
             upstream_name: "foo".to_string(),
             upstream_license: Some("MIT".to_string()),
+            from_service: false,
+            rust_license_source: "Cargo.toml",
             upstream_has_tests: None,
             build_ok,
             rpmlint_clean: true,

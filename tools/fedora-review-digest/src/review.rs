@@ -82,6 +82,10 @@ pub struct Review {
     /// file's `license` (read from the source tarball) — for the
     /// license evidence; `None` if not found.
     pub upstream_license: Option<String>,
+    /// Whether the evidence came from Copr instead of a local review.
+    pub from_service: bool,
+    /// Source of the Rust license shown in the checklist.
+    pub rust_license_source: &'static str,
     /// Whether upstream ships a test suite, when the manifest says
     /// (a `.cabal` `test-suite` stanza); `None` when unknown.
     pub upstream_has_tests: Option<bool>,
@@ -225,6 +229,8 @@ impl Review {
             spec_text,
             upstream_name,
             upstream_license,
+            from_service: false,
+            rust_license_source: "Cargo.toml",
             upstream_has_tests,
             build_ok,
             rpmlint_clean,
