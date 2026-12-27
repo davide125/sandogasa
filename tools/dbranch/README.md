@@ -197,14 +197,14 @@ dbranch rebuild [<branch>...] [--stage <list>] [-C <dir>]
     [--refresh-chroot | --no-refresh-chroot] [--urgency <level>]
     [--ppa <name> | --upload-target <host> | --debusine <name>]
     [--debusine-project <project>] [--with-binaries]
-    [--yes] [--include-eol]
+    [--skip-new-check] [--yes] [--include-eol]
     [--dry-run] [--explain] [--quiet]
 dbranch update [<branch>] [--stage <list>] [-C <dir>]
     [--build-suite <suite>] [--remote <name>] [--upstream-remote <name>]
     [--upstream-version <v>] [--nowait] [--yes]
     [--upload-target <host> | --debusine <name>]
     [--debusine-project <project>] [--delayed <days>|none]
-    [--with-binaries]
+    [--with-binaries] [--skip-new-check]
     [--refresh-chroot | --no-refresh-chroot] [--urgency <level>]
     [--dry-run] [--explain] [--quiet]
 dbranch watch-ci [<branch>] [-C <dir>] [--dry-run] [--explain] [--yes]
@@ -1013,6 +1013,17 @@ Like `rpmbuild`'s build stages, `--stage` selects what to run
   run or an earlier one from the same commit; a missing or older
   `.changes` stops the upload with a message naming the stage.
 
+  Before an upload that goes through NEW, and before the `push` stage in
+  the same run, `dbranch` runs the checks of `dbranch check` on the
+  packages that upload carries and on `debian/copyright`. That includes
+  running each program they install, on this machine, with `--help`:
+
+  - Warnings and notes are shown, and the run continues.
+  - A blocker, such as an installed program that fails to run, is asked
+    about at a terminal (default **no**). Without a terminal it stops the
+    run, and `--yes` doesn't answer it.
+  - `--skip-new-check` leaves the checks out.
+
   `update` recognizes a **non-maintainer upload**: one whose top
   changelog entry is signed by someone in neither `Maintainer` nor
   `Uploaders` of `debian/control`, unless the entry starts "Team
@@ -1086,7 +1097,9 @@ Like `rpmbuild`'s build stages, `--stage` selects what to run
   `--with-binaries` includes the binaries when the check finds nothing
   new, or can't run: without `rmadison`, when it fails or prints
   something other than archive rows, and under `--dry-run`, which shows
-  the check without running it.
+  the check without running it. When the check can't run, an upload with
+  this flag is taken to go through NEW, so its packages are checked as
+  above.
 
   > **dput over sftp:** with a `"method": "sftp"` dput profile,
   > dput-ng uploads via paramiko, which prompts to trust the host's SSH

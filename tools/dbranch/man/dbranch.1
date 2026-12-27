@@ -309,7 +309,7 @@ Print help
 [\fIBRANCH\fR]
 Branch(es) to fix up (default: the current branch)
 .SS dbranch rebuild
-\fBdbranch rebuild\fR [\fB\-\-include\-eol\fR] [\fB\-C\fR|\fB\-\-repo\fR] [\fB\-\-stage\fR] [\fB\-\-no\-refresh\-chroot\fR] [\fB\-\-nowait\fR] [\fB\-\-refresh\-chroot\fR] [\fB\-\-remote\fR] [\fB\-\-source\fR] [\fB\-\-urgency\fR] [\fB\-\-debusine\fR] [\fB\-\-debusine\-project\fR] [\fB\-\-ppa\fR] [\fB\-\-upload\-target\fR] [\fB\-\-with\-binaries\fR] [\fB\-\-dry\-run\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-explain\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIBRANCH\fR]
+\fBdbranch rebuild\fR [\fB\-\-include\-eol\fR] [\fB\-C\fR|\fB\-\-repo\fR] [\fB\-\-stage\fR] [\fB\-\-no\-refresh\-chroot\fR] [\fB\-\-nowait\fR] [\fB\-\-refresh\-chroot\fR] [\fB\-\-remote\fR] [\fB\-\-source\fR] [\fB\-\-urgency\fR] [\fB\-\-debusine\fR] [\fB\-\-debusine\-project\fR] [\fB\-\-ppa\fR] [\fB\-\-skip\-new\-check\fR] [\fB\-\-upload\-target\fR] [\fB\-\-with\-binaries\fR] [\fB\-\-dry\-run\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-explain\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIBRANCH\fR]
 .PP
 Rebuild a Debian package across its Ubuntu/PPA branches
 .TP
@@ -392,6 +392,14 @@ names its project here. Requires \-\-debusine.
 \fB\-\-ppa\fR \fI<PPA>\fR
 Upload stage: target PPA (e.g. user/name; ppa: optional)
 .TP
+\fB\-\-skip\-new\-check\fR
+Upload stage: don\*(Aqt check the packages before an upload that goes
+through NEW. Without this flag, such an upload first runs the checks of
+\*(Aqdbranch check\*(Aq on the packages it carries and on debian/copyright,
+which run each program the packages install on this machine, with
+\-\-help. A blocker is asked about at a terminal, defaulting to no, and
+stops the run without one, whatever \-\-yes says.
+.TP
 \fB\-\-upload\-target\fR \fI<TARGET>\fR
 Upload stage: dput target host (e.g. mentors, ftp\-master)
 .TP
@@ -418,7 +426,7 @@ Run, but narrate each step + command first (follow along)
 \fB\-q\fR, \fB\-\-quiet\fR
 Suppress tool output, showing it only when a step fails
 .SS dbranch update
-\fBdbranch update\fR [\fB\-C\fR|\fB\-\-repo\fR] [\fB\-\-stage\fR] [\fB\-\-build\-suite\fR] [\fB\-\-no\-refresh\-chroot\fR] [\fB\-\-nowait\fR] [\fB\-\-refresh\-chroot\fR] [\fB\-\-remote\fR] [\fB\-\-upstream\-remote\fR] [\fB\-\-upstream\-version\fR] [\fB\-\-urgency\fR] [\fB\-\-debusine\fR] [\fB\-\-debusine\-project\fR] [\fB\-\-delayed\fR] [\fB\-\-upload\-target\fR] [\fB\-\-with\-binaries\fR] [\fB\-\-dry\-run\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-explain\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIBRANCH\fR]
+\fBdbranch update\fR [\fB\-C\fR|\fB\-\-repo\fR] [\fB\-\-stage\fR] [\fB\-\-build\-suite\fR] [\fB\-\-no\-refresh\-chroot\fR] [\fB\-\-nowait\fR] [\fB\-\-refresh\-chroot\fR] [\fB\-\-remote\fR] [\fB\-\-upstream\-remote\fR] [\fB\-\-upstream\-version\fR] [\fB\-\-urgency\fR] [\fB\-\-debusine\fR] [\fB\-\-debusine\-project\fR] [\fB\-\-delayed\fR] [\fB\-\-skip\-new\-check\fR] [\fB\-\-upload\-target\fR] [\fB\-\-with\-binaries\fR] [\fB\-\-dry\-run\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-explain\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIBRANCH\fR]
 .PP
 Update the Debian branch to a new upstream release
 .TP
@@ -511,6 +519,14 @@ this flag unless the run can ask at a terminal, so an NMU never goes
 out with no delay by accident. The run prints the delay the
 Developer\*(Aqs Reference recommends for the bugs it closes, and offers it
 where DAYS differs.
+.TP
+\fB\-\-skip\-new\-check\fR
+Upload stage: don\*(Aqt check the packages before an upload that goes
+through NEW. Without this flag, such an upload first runs the checks of
+\*(Aqdbranch check\*(Aq on the packages it carries and on debian/copyright,
+which run each program the packages install on this machine, with
+\-\-help. A blocker is asked about at a terminal, defaulting to no, and
+stops the run without one, whatever \-\-yes says.
 .TP
 \fB\-\-upload\-target\fR \fI<TARGET>\fR
 Upload stage: dput target (default: dput\*(Aqs own; e.g. mentors)

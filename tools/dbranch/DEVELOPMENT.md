@@ -677,6 +677,20 @@ is safe whether or not the check could tell:
   directory; missing, older than `HEAD`, or without the orig a new
   source needs, it is an error naming `--stage build,upload`, unlike the
   source package, whose rebuild is cheap and offered.
+- **`dbranch check`'s checks run before a NEW upload**
+  (`check_before_new`), since a rejection costs another wait in that
+  queue. They come after the build and lint and before the push, so
+  nothing has left the machine when they find a blocker. Its prompt
+  defaults to no and `--yes` doesn't answer it: `--yes` accepts steps
+  `dbranch` would take anyway, and this one goes past a problem found.
+  `--skip-new-check` is the way around it for a run without a terminal.
+  - Other uploads aren't checked: they don't wait for a review, and a
+    fix is one more upload.
+  - `--with-binaries` when `rmadison` can't answer counts as NEW
+    (`Binaries::New`), because the messages say to pass it for such an
+    upload.
+  - The packages are the ones the `.changes` lists, so what is checked
+    is what is sent. `-dbgsym` packages are left out.
 - **Since August 2025 nothing follows acceptance for unstable**: dak
   throws away the maintainer-built binaries of a NEW upload targeting
   unstable and the buildds rebuild them, so no source-only upload is

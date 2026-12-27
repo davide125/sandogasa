@@ -160,6 +160,19 @@ fn with_binaries_a_backport_uploads_the_build_stages_changes() {
 }
 
 #[test]
+fn a_backport_new_to_its_suite_is_checked_unless_told_not_to() {
+    let branch = "debian/trixie-backports";
+    let dir = fixture(branch, "0.3.2-1~bpo13+1", "trixie-backports");
+    let (ok, out) = upload(&dir, branch, &["--with-binaries"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("$ dbranch check --deb"), "{out}");
+    assert!(out.contains("pbuilder/backports/trixie_result"), "{out}");
+    let (ok, out) = upload(&dir, branch, &["--with-binaries", "--skip-new-check"]);
+    assert!(ok, "{out}");
+    assert!(!out.contains("dbranch check"), "{out}");
+}
+
+#[test]
 fn with_binaries_is_refused_for_a_ppa_target() {
     let dir = fixture("noble", "0.3.2-1~noble+1", "noble");
     let (ok, out) = upload(&dir, "noble", &["--with-binaries"]);

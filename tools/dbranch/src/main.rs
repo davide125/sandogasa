@@ -488,6 +488,20 @@ names its project here. Requires --debusine."
         )]
         ppa: Option<String>,
 
+        /// Upload stage: skip the checks an upload through NEW gets.
+        #[arg(
+            long,
+            help_heading = "Upload",
+            long_help = "\
+Upload stage: don't check the packages before an upload that goes
+through NEW. Without this flag, such an upload first runs the checks of
+'dbranch check' on the packages it carries and on debian/copyright,
+which run each program the packages install on this machine, with
+--help. A blocker is asked about at a terminal, defaulting to no, and
+stops the run without one, whatever --yes says."
+        )]
+        skip_new_check: bool,
+
         /// Upload stage: dput target host (e.g. mentors, ftp-master).
         #[arg(long, value_name = "TARGET", help_heading = "Upload")]
         upload_target: Option<String>,
@@ -665,6 +679,20 @@ Developer's Reference recommends for the bugs it closes, and offers it
 where DAYS differs."
         )]
         delayed: Option<dbranch::nmu::Delay>,
+
+        /// Upload stage: skip the checks an upload through NEW gets.
+        #[arg(
+            long,
+            help_heading = "Upload",
+            long_help = "\
+Upload stage: don't check the packages before an upload that goes
+through NEW. Without this flag, such an upload first runs the checks of
+'dbranch check' on the packages it carries and on debian/copyright,
+which run each program the packages install on this machine, with
+--help. A blocker is asked about at a terminal, defaulting to no, and
+stops the run without one, whatever --yes says."
+        )]
+        skip_new_check: bool,
 
         /// Upload stage: dput target (default: dput's own; e.g. mentors).
         #[arg(long, value_name = "TARGET", help_heading = "Upload")]
@@ -906,6 +934,7 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             include_eol,
             ppa,
             upload_target,
+            skip_new_check,
             with_binaries,
             debusine,
             debusine_project,
@@ -941,6 +970,7 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 assume_yes: yes,
                 include_eol,
                 urgency,
+                skip_new_check,
                 with_binaries,
             };
             rebuild::run(&ui, &repo, &opts)
@@ -1004,6 +1034,7 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             debusine,
             debusine_project,
             delayed,
+            skip_new_check,
             with_binaries,
             dry_run,
             explain,
@@ -1036,6 +1067,7 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 chroot_refresh,
                 urgency,
                 assume_yes: yes,
+                skip_new_check,
                 with_binaries,
                 delayed,
             };

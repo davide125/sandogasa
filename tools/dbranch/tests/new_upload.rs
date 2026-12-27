@@ -454,3 +454,232 @@ fn a_dput_default_other_than_the_archive_is_not_checked() {
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     assert!(text.contains("rmadison"), "{text}");
 }
+
+/// A `.changes` listing the orig and one built package, which the
+/// result directory holds when `built` is set.
+fn with_deb(dir: &tempfile::TempDir, built: bool) -> PathBuf {
+    let changes = PathBuf::from(binary_changes(dir));
+    let name = format!("fnlfmt_{VERSION}_all.deb");
+    std::fs::write(
+        &changes,
+        format!(
+            "Files:\n 1 1 devel optional {name}\n 1 1 devel optional fnlfmt_0.3.2.orig.tar.gz\n"
+        ),
+    )
+    .unwrap();
+    let deb = changes.with_file_name(name);
+    if built {
+        std::fs::write(&deb, "").unwrap();
+    }
+    deb
+}
+
+/// Make the source state another version than the changelog, which
+/// `dbranch check` calls a blocker.
+fn add_blocker(dir: &tempfile::TempDir) {
+    std::fs::write(
+        dir.path().join("fnlfmt/Cargo.toml"),
+        "[package]\nversion = \"9.9.9\"\n",
+    )
+    .unwrap();
+}
+
+const CHECK: &str = "Checking the built packages and debian/copyright";
+
+#[test]
+fn a_blocker_stops_a_new_upload_before_the_push_even_with_yes() {
+    let dir = fixture(Some(ORIG));
+    add_blocker(&dir);
+    let git = |cwd: PathBuf, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let remote = dir.path().join("remote.git");
+    git(
+        dir.path().to_path_buf(),
+        &["init", "-q", "--bare", "remote.git"],
+    );
+    git(
+        dir.path().join("fnlfmt"),
+        &["remote", "add", "origin", "../remote.git"],
+    );
+    let (ok, out, calls) = upload(&dir, "", 0, &["--stage", "push", "--nowait", "--yes"]);
+    assert!(!ok, "{out}");
+    assert!(out.contains(CHECK), "{out}");
+    assert!(out.contains("the source is 9.9.9"), "{out}");
+    assert!(
+        out.contains("found a blocker, so fnlfmt 0.3.2-1 was not uploaded"),
+        "{out}"
+    );
+    assert!(out.contains("--skip-new-check"), "{out}");
+    assert!(!calls.contains("dput"), "{calls}");
+    assert!(!calls.contains("debsign"), "{calls}");
+    assert_eq!(git(remote, &["branch"]), "", "{out}");
+}
+
+#[test]
+fn skip_new_check_uploads_despite_a_blocker() {
+    let dir = fixture(Some(ORIG));
+    add_blocker(&dir);
+    let (ok, out, calls) = upload(&dir, "", 0, &["--skip-new-check"]);
+    assert!(ok, "{out}");
+    assert!(!out.contains(CHECK), "{out}");
+    assert!(calls.contains("dput ftp-master /"), "{calls}");
+}
+
+#[test]
+fn an_upload_that_skips_new_is_not_checked() {
+    let dir = fixture(Some(ORIG));
+    add_blocker(&dir);
+    for extra in [&[][..], &["--with-binaries"]] {
+        let (ok, out, calls) = upload(&dir, KNOWN, 0, extra);
+        assert!(ok, "{out}");
+        assert!(!out.contains(CHECK), "{out}");
+        assert!(calls.contains("dput ftp-master"), "{calls}");
+    }
+}
+
+#[test]
+fn with_binaries_stands_for_new_when_the_archive_cannot_be_asked() {
+    let dir = fixture(Some(ORIG));
+    add_blocker(&dir);
+    let (ok, out, calls) = upload(&dir, "", 1, &["--with-binaries"]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("found a blocker"), "{out}");
+    assert!(!calls.contains("dput"), "{calls}");
+}
+
+#[test]
+fn the_packages_the_changes_lists_are_checked() {
+    // One it lists is gone, so what would be uploaded can't be checked.
+    let dir = fixture(Some(ORIG));
+    let deb = with_deb(&dir, false);
+    let (ok, out, calls) = upload(&dir, "", 0, &[]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("could not be checked before NEW"), "{out}");
+    assert!(
+        out.contains(&format!("{}: no such file", deb.display())),
+        "{out}"
+    );
+    assert!(!calls.contains("dput"), "{calls}");
+}
+
+/// Upload a new package that depends on libfoo and installs the shell
+/// script `program`, on a host whose `dpkg-query` prints `installed` and
+/// whose `dpkg --compare-versions` exits with `compare`.
+fn upload_program(
+    dir: &tempfile::TempDir,
+    program: &str,
+    installed: &str,
+    compare: i32,
+) -> (bool, String, String) {
+    with_deb(dir, true);
+    let bin = stubs(dir.path(), "", 0);
+    let calls = dir.path().join("calls");
+    let source = dir.path().join("program");
+    sandogasa_config::test_support::install_stand_in(&source, &format!("#!/bin/sh\n{program}\n"));
+    let stub = |name: &str, body: String| {
+        sandogasa_config::test_support::install_stand_in(
+            &bin.path().join(name),
+            &format!("#!/bin/sh\n{body}\n"),
+        );
+    };
+    stub(
+        "dpkg-deb",
+        format!(
+            "echo \"dpkg-deb $*\" >> {}\ncase \"$1 $3\" in\n\
+             '-f Version') echo {VERSION} ;;\n\
+             '-f Source') echo 'Package: fnlfmt' ;;\n\
+             '-f Package') echo fnlfmt ;;\n\
+             '-f Depends') echo 'libfoo (>= 2.0) | libbar' ;;\n\
+             '-c ') echo '-rwxr-xr-x root/root 1 2026-06-17 17:28 ./usr/bin/fnlfmt' ;;\n\
+             '-x '*) mkdir -p \"$3/usr/bin\" && cp -p {} \"$3/usr/bin/fnlfmt\" ;;\n\
+             esac",
+            calls.display(),
+            source.display()
+        ),
+    );
+    stub("dpkg-query", format!("printf '{installed}'"));
+    stub("dpkg", format!("exit {compare}"));
+    for tool in ["cp", "env", "mkdir", "timeout"] {
+        std::os::unix::fs::symlink(which(tool), bin.path().join(tool)).unwrap();
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_dbranch"))
+        .args(["--no-defaults", "update", "--stage", "upload"])
+        .args(["--upload-target", "ftp-master"])
+        .current_dir(dir.path().join("fnlfmt"))
+        .env("PATH", bin.path())
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    let calls = std::fs::read_to_string(calls).unwrap();
+    (out.status.success(), text, calls)
+}
+
+#[test]
+fn a_new_uploads_warnings_are_shown_and_it_goes_on() {
+    let dir = fixture(Some(ORIG));
+    std::fs::write(
+        dir.path().join("fnlfmt/debian/copyright"),
+        "License: TODO\n",
+    )
+    .unwrap();
+    // The program runs, away from the user's own files.
+    let (ok, out, calls) = upload_program(&dir, "echo x > \"$HOME/written\"", "", 0);
+    assert!(ok, "{out}");
+    assert!(out.contains("TODO"), "{out}");
+    assert!(!dir.path().join("written").exists(), "{out}");
+    let deb = with_deb(&dir, true);
+    assert!(
+        calls.contains(&format!("dpkg-deb -c {}", deb.display())),
+        "{calls}"
+    );
+    assert!(calls.contains("dput ftp-master /"), "{calls}");
+}
+
+#[test]
+fn a_program_that_fails_stops_a_new_upload_unless_the_host_lacks_something() {
+    let fails = "echo 'no module' >&2; exit 1";
+    let has = "libfoo|install ok installed|2.1|\\n";
+    let dir = fixture(Some(ORIG));
+    let (ok, out, calls) = upload_program(&dir, fails, has, 0);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("/usr/bin/fnlfmt --help exited 1: no module"),
+        "{out}"
+    );
+    assert!(!calls.contains("dput"), "{calls}");
+
+    // Too old here, then not here at all.
+    for (installed, compare) in [(has, 1), ("", 0)] {
+        let dir = fixture(Some(ORIG));
+        let (ok, out, calls) = upload_program(&dir, fails, installed, compare);
+        assert!(ok, "{out}");
+        let words = out.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            words.contains("libfoo (>= 2.0) | libbar is not installed here"),
+            "{out}"
+        );
+        assert!(calls.contains("dput ftp-master /"), "{calls}");
+    }
+}
+
+#[test]
+fn a_dry_run_shows_the_new_check_as_a_command() {
+    let dir = fixture(None);
+    let (ok, out, _) = upload(&dir, "", 0, &["--dry-run", "--with-binaries"]);
+    assert!(ok, "{out}");
+    let check = out.find("$ dbranch check --deb").expect(&out);
+    assert!(out.contains("<package>_0.3.2-1_<arch>.deb"), "{out}");
+    assert!(check < out.find("$ dput").unwrap(), "{out}");
+}

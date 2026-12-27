@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### dbranch checks the packages before an upload that goes through NEW
+
+`dbranch update` and `rebuild` built a package new to the archive and
+offered its upload without checking what ftp-master reviews. An `fnlfmt`
+upload went out with a program whose `--help` failed, as a file it needs
+wasn't installed, and a rejection means waiting in the NEW queue again.
+`dbranch check` finds such problems, but had to be run by hand.
+
+Both now run its checks on the packages they are about to upload, and on
+`debian/copyright`, before pushing or uploading. Warnings are shown and
+the run continues. A blocker is asked about at a terminal, defaulting to
+no, and stops the run without one, even with `--yes`, so a scripted
+upload that went through before can now stop. `--skip-new-check` leaves
+the checks out. Uploads that don't go through NEW are not checked
+(Resolves #357).
+
 ### dbranch check reports fewer false blockers
 
 `dbranch check --deb` called a program broken when it failed only for

@@ -236,6 +236,9 @@ pub struct Options {
     /// Upload the binaries the build stage makes along with the source,
     /// even when nothing in the upload is new to its suite.
     pub with_binaries: bool,
+    /// Don't check the packages and `debian/copyright` before an upload
+    /// that goes through NEW.
+    pub skip_new_check: bool,
 }
 
 /// Inputs for an `update` run (new-upstream import of the Debian
@@ -281,6 +284,9 @@ pub struct UpdateOptions {
     /// Upload the binaries the build stage makes along with the source,
     /// even when nothing in the upload is new to the archive.
     pub with_binaries: bool,
+    /// Don't check the packages and `debian/copyright` before an upload
+    /// that goes through NEW.
+    pub skip_new_check: bool,
     /// Upload to the DELAYED queue (`dput --delayed <days>`), or say outright
     /// that an NMU goes with no delay; `None` when not given, which an
     /// NMU asks about.
@@ -471,6 +477,7 @@ pub fn run(ui: &Ui, repo: &Path, opts: &Options) -> Result<(), Box<dyn std::erro
             &opts.urgency,
             opts.assume_yes,
             opts.with_binaries,
+            opts.skip_new_check,
         );
         match done {
             Ok(Some(e)) => tag_failed.push((target.clone(), e)),
@@ -937,8 +944,10 @@ pub fn update(
                 rebuilt: None,
             },
         )?,
-        false => false,
+        false => Binaries::No,
     };
+    let check_new = binaries == Binaries::New && !opts.skip_new_check;
+    let binaries = binaries.included();
     let days = match delay {
         crate::nmu::Delay::Days(days) => Some(days),
         crate::nmu::Delay::None => None,
@@ -968,6 +977,7 @@ pub fn update(
         &upload,
         days,
         binaries,
+        check_new,
         // The Debian branch uploads to unstable, which already holds
         // the package's history — unless it is being sent somewhere
         // else (mentors, Debusine).
@@ -1469,6 +1479,7 @@ fn rebuild_one(
     urgency: &str,
     assume_yes: bool,
     with_binaries: bool,
+    skip_new_check: bool,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     let codename = target_codename(target);
     let target_type = classify_target_type(target, &codename)?;
@@ -1524,7 +1535,7 @@ fn rebuild_one(
     // only an upload to the Debian archive is checked.
     let binaries = match (stages.upload, target_type) {
         // `run` refuses --with-binaries for a PPA, which takes sources only.
-        (true, TargetType::Ppa) => false,
+        (true, TargetType::Ppa) => Binaries::No,
         (true, _) => {
             let version = rebuilt_version
                 .clone()
@@ -1548,7 +1559,7 @@ fn rebuild_one(
                 },
             )?
         }
-        (false, _) => false,
+        (false, _) => Binaries::No,
     };
     build_pipeline(
         ui,
@@ -1564,7 +1575,8 @@ fn rebuild_one(
         &upload,
         // DELAYED uploads are for update's NMUs (#324).
         None,
-        binaries,
+        binaries.included(),
+        binaries == Binaries::New && !skip_new_check,
         orig_required(Some(target_type), uploads_to_archive(&upload)),
         chroot_refresh,
         assume_yes,
@@ -2962,7 +2974,9 @@ fn backport_since(
 /// (merge or import) and is on `target`. `build_suite` is the
 /// `pbuilder-dist` distribution (the codename for Ubuntu, testing/
 /// unstable for Debian); `rebuilt_version` is the version the merge
-/// stage produced, else the changelog top is read.
+/// stage produced, else the changelog top is read. `check_new` runs
+/// [`check_before_new`] once the packages are built, before anything
+/// leaves the machine.
 #[allow(clippy::too_many_arguments)]
 fn build_pipeline(
     ui: &Ui,
@@ -2978,6 +2992,7 @@ fn build_pipeline(
     upload: &UploadDest,
     delay_days: Option<u8>,
     binaries: bool,
+    check_new: bool,
     include_orig: bool,
     chroot_refresh: ChrootRefresh,
     assume_yes: bool,
@@ -3065,6 +3080,9 @@ fn build_pipeline(
     if stages.lint {
         let (package, version) = pkg_ver.as_ref().unwrap();
         lint_stage(ui, repo, build_suite, package, version)?;
+    }
+    if check_new && let Some((package, version)) = &pkg_ver {
+        check_before_new(ui, repo, build_suite, package, version)?;
     }
     if stages.push {
         push_stage(
@@ -4595,6 +4613,24 @@ struct NewCheck<'a> {
     rebuilt: Option<(&'a str, &'a str)>,
 }
 
+/// Whether an upload includes binaries, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Binaries {
+    /// A source-only upload.
+    No,
+    /// `--with-binaries` asked for them, and the upload doesn't go
+    /// through NEW.
+    Asked,
+    /// The upload goes through NEW, which needs them.
+    New,
+}
+
+impl Binaries {
+    fn included(self) -> bool {
+        self != Binaries::No
+    }
+}
+
 /// Decide whether the upload includes binaries: when something in it
 /// is new to the suites `check` names, which NEW needs, or when
 /// `--with-binaries` asks for them. The check is one `rmadison` query;
@@ -4611,11 +4647,20 @@ fn binary_upload(
     dest: &UploadDest,
     with_binaries: bool,
     check: &NewCheck,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    let asked = with_binaries;
+) -> Result<Binaries, Box<dyn std::error::Error>> {
+    let asked = match with_binaries {
+        true => Binaries::Asked,
+        false => Binaries::No,
+    };
     if !uploads_to_archive(dest) {
         return Ok(asked);
     }
+    // When the query can't tell, the messages below say to pass the flag
+    // for an upload that brings something new, so it stands for one.
+    let unknown = match with_binaries {
+        true => Binaries::New,
+        false => Binaries::No,
+    };
     let text = std::fs::read_to_string(repo.join("debian/changelog"))?;
     let header = changelog::stanza_headers(&text)
         .into_iter()
@@ -4635,7 +4680,7 @@ fn binary_upload(
              was not checked; pass --with-binaries if it is",
             header.package, check.place
         );
-        return Ok(asked);
+        return Ok(unknown);
     }
     ui.step(&format!(
         "Check whether {} brings anything new to {} (NEW needs binaries)",
@@ -4651,7 +4696,7 @@ fn binary_upload(
                  through NEW"
             );
         }
-        return Ok(asked);
+        return Ok(unknown);
     }
     if code != 0 {
         eprintln!(
@@ -4659,7 +4704,7 @@ fn binary_upload(
              is unknown; pass --with-binaries if it is",
             header.package, check.place
         );
-        return Ok(asked);
+        return Ok(unknown);
     }
     let Some(new) = crate::newqueue::new_names(&header.package, &binaries, &out) else {
         eprintln!(
@@ -4667,7 +4712,7 @@ fn binary_upload(
              is new to {} is unknown; pass --with-binaries if it is",
             header.package, check.place
         );
-        return Ok(asked);
+        return Ok(unknown);
     };
     if !new.any() {
         if with_binaries {
@@ -4690,21 +4735,21 @@ fn binary_upload(
     if !ui.dry_run {
         sandogasa_cli::require_tools(&[("debsign", "devscripts", None)])?;
     }
-    Ok(true)
+    Ok(Binaries::New)
 }
 
-/// The binary-including `.changes` to upload, signed: the one the
-/// build stage's pbuilder run left in its result directory, checked to
-/// be built from the current commit and to offer the orig tarball. A
-/// missing or outdated one is an error naming the build stage, since
-/// rebuilding binaries is not a step to take unasked.
-fn binary_changes_for_upload(
+/// The binary-including `.changes` the build stage's pbuilder run left
+/// in its result directory, checked to be built from the current commit
+/// and to offer the orig tarball. A missing or outdated one is an error
+/// naming the build stage, since rebuilding binaries is not a step to
+/// take unasked.
+fn built_binary_changes(
     ui: &Ui,
     repo: &Path,
     build_suite: &str,
     package: &str,
     version: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let dir = plan::pbuilder_result_dir(build_suite).ok_or("$HOME is unset")?;
     let ver = plan::version_no_epoch(version);
     let changes = if ui.dry_run {
@@ -4743,6 +4788,97 @@ fn binary_changes_for_upload(
         }
         found
     };
+    Ok(changes)
+}
+
+/// Before an upload that goes through NEW: run [`crate::check`]'s checks
+/// on the packages it carries and on `debian/copyright`, which
+/// ftp-master reviews. A rejection costs another wait in that queue, so
+/// a blocker is asked about at a terminal (default no) and stops the
+/// run without one. `--yes` doesn't answer it; `--skip-new-check`
+/// leaves the checks out.
+fn check_before_new(
+    ui: &Ui,
+    repo: &Path,
+    build_suite: &str,
+    package: &str,
+    version: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let changes = built_binary_changes(ui, repo, build_suite, package, version)?;
+    let dir = changes.parent().unwrap_or(Path::new("."));
+    ui.step(
+        "Check the built packages and debian/copyright, which ftp-master reviews \
+         in NEW (--skip-new-check leaves this out)",
+    );
+    if ui.dry_run {
+        // The names are known only once the packages are built.
+        let ver = plan::version_no_epoch(version);
+        let deb = dir.join(format!("<package>_{ver}_<arch>.deb"));
+        ui.show_command(&check_argv(&[deb]));
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&changes)
+        .map_err(|e| format!("could not read {}: {e}", changes.display()))?;
+    let debs: Vec<PathBuf> = crate::newqueue::debs_in_changes(&text)
+        .iter()
+        .map(|name| dir.join(name))
+        .collect();
+    println!(
+        "Checking the built packages and debian/copyright before {package} goes through \
+         NEW; this runs each program they install here, with --help"
+    );
+    ui.show_command(&check_argv(&debs));
+    let opts = crate::check::CheckOptions {
+        archive: false,
+        repo: repo.to_path_buf(),
+        debs,
+        json: false,
+        policy_checklist: None,
+    };
+    let findings = crate::check::run(&opts, ui).map_err(|e| {
+        format!(
+            "{package} {version} could not be checked before NEW, so it was not \
+             uploaded: {e}\n(--skip-new-check uploads without the checks)"
+        )
+    })?;
+    if !crate::check::has_blocker(&findings) {
+        return Ok(());
+    }
+    if std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && ui.confirm_default_no(&format!(
+            "The checks found a blocker. Send {package} {version} to NEW anyway?"
+        ))
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "the checks before NEW found a blocker, so {package} {version} was not \
+         uploaded: fix it and build again, or pass --skip-new-check"
+    )
+    .into())
+}
+
+/// The `dbranch check` run that does what [`check_before_new`] does, for
+/// the narration.
+fn check_argv(debs: &[PathBuf]) -> Vec<String> {
+    let mut argv = vec!["dbranch".to_string(), "check".to_string()];
+    for deb in debs {
+        argv.push("--deb".to_string());
+        argv.push(deb.display().to_string());
+    }
+    argv
+}
+
+/// The binary-including `.changes` to upload
+/// ([`built_binary_changes`]), signed.
+fn binary_changes_for_upload(
+    ui: &Ui,
+    repo: &Path,
+    build_suite: &str,
+    package: &str,
+    version: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let changes = built_binary_changes(ui, repo, build_suite, package, version)?;
     let changes = changes.display().to_string();
     ui.step("Sign the binary-including .changes (pbuilder leaves it unsigned)");
     ui.run_required(&plan::debsign_argv(&changes), repo)?;
@@ -6727,6 +6863,7 @@ mod tests {
             chroot_refresh: ChrootRefresh::Auto,
             urgency: "medium".to_string(),
             assume_yes: false,
+            skip_new_check: false,
             with_binaries: false,
             delayed: None,
         };
@@ -6749,6 +6886,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
@@ -6770,6 +6908,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
@@ -6792,6 +6931,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
@@ -6813,6 +6953,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         assert!(run(&ui_dry(), dir.path(), &opts).is_err());
@@ -6951,6 +7092,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         run(&ui_dry(), p, &opts).unwrap();
@@ -6986,6 +7128,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         run(&ui_dry(), p, &opts).unwrap();
@@ -7296,6 +7439,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         assert!(run(&ui_dry(), dir.path(), &opts).is_err());
@@ -7317,6 +7461,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
@@ -7342,6 +7487,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         run(&ui_dry(), p, &opts).unwrap();
@@ -7369,6 +7515,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
@@ -7393,6 +7540,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         assert!(run(&ui_dry(), dir.path(), &opts).is_err());
@@ -7485,6 +7633,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         let err = run(&ui_dry(), dir.path(), &opts).unwrap_err().to_string();
@@ -7512,6 +7661,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         let err = run(&ui_dry(), dir.path(), &opts).unwrap_err().to_string();
@@ -7540,6 +7690,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
@@ -7573,6 +7724,7 @@ mod tests {
             chroot_refresh: ChrootRefresh::Auto,
             urgency: "medium".to_string(),
             assume_yes: false,
+            skip_new_check: false,
             with_binaries: false,
             delayed: None,
         };
@@ -7602,6 +7754,7 @@ mod tests {
             chroot_refresh: ChrootRefresh::Auto,
             urgency: "medium".to_string(),
             assume_yes: false,
+            skip_new_check: false,
             with_binaries: false,
             delayed: None,
         };
@@ -7788,6 +7941,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
@@ -7812,6 +7966,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
@@ -7836,6 +7991,7 @@ mod tests {
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
@@ -8168,6 +8324,7 @@ E: damo: an-error\n";
             urgency: "medium".to_string(),
             assume_yes: true,
             include_eol: true,
+            skip_new_check: false,
             with_binaries: false,
         };
         assert!(run(&ui_dry(), dir.path(), &opts).is_err());
@@ -8231,6 +8388,7 @@ E: damo: an-error\n";
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         assert!(run(&ui_dry(), dir.path(), &opts).is_err());
@@ -8254,6 +8412,7 @@ E: damo: an-error\n";
             urgency: "medium".to_string(),
             assume_yes: false,
             include_eol: false,
+            skip_new_check: false,
             with_binaries: false,
         };
         run(&ui_dry(), dir.path(), &opts).unwrap();
@@ -8315,6 +8474,7 @@ E: damo: an-error\n";
             chroot_refresh: ChrootRefresh::Auto,
             urgency: "medium".to_string(),
             assume_yes: false,
+            skip_new_check: false,
             with_binaries: false,
             delayed: None,
         };
@@ -8430,6 +8590,7 @@ E: damo: an-error\n";
             chroot_refresh: ChrootRefresh::Auto,
             urgency: "medium".to_string(),
             assume_yes: false,
+            skip_new_check: false,
             with_binaries: false,
             delayed: None,
         };

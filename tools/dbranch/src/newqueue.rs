@@ -190,6 +190,20 @@ pub fn binary_changes(
     found.into_iter().next()
 }
 
+/// The `.deb` files a `.changes` lists, by name, without the `-dbgsym`
+/// packages, which hold only debug symbols.
+pub fn debs_in_changes(changes: &str) -> Vec<String> {
+    changes
+        .lines()
+        .skip_while(|l| !l.to_ascii_lowercase().starts_with("files:"))
+        .skip(1)
+        .take_while(|l| l.starts_with([' ', '\t']))
+        .filter_map(|l| l.split_whitespace().last())
+        .filter(|name| name.ends_with(".deb") && !name.contains("-dbgsym_"))
+        .map(str::to_string)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,5 +366,25 @@ liblua5.4-0 | 5.4.9-2  | unstable | amd64, arm64
             binary_changes(&dir.path().join("missing"), "foo", "1.0-1"),
             None
         );
+    }
+
+    #[test]
+    fn debs_in_changes_lists_each_package_once_without_debug_symbols() {
+        let changes = "\
+Checksums-Sha256:
+ abc 100 foo_1.0-1_amd64.deb
+Files:
+ abc 10 devel optional foo_1.0-1.dsc
+ abc 100 devel optional foo_1.0-1_amd64.deb
+ abc 100 debug optional foo-dbgsym_1.0-1_amd64.deb
+ abc 100 doc optional foo-doc_1.0-1_all.deb
+ abc 100 debian-installer optional foo-udeb_1.0-1_amd64.udeb
+Description: not_a_1_file.deb
+";
+        assert_eq!(
+            debs_in_changes(changes),
+            names(&["foo_1.0-1_amd64.deb", "foo-doc_1.0-1_all.deb"])
+        );
+        assert!(debs_in_changes("Source: foo\n").is_empty());
     }
 }
