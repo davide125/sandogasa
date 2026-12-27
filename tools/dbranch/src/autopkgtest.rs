@@ -266,11 +266,10 @@ fn probe(root: &Path, program: &str, ui: &crate::ui::Ui) -> Option<String> {
     HELP_VERBS
         .iter()
         .find(|verb| {
-            let argv: Vec<String> = ["timeout", "10", &path.display().to_string(), verb]
-                .iter()
-                .map(|s| s.to_string())
-                .collect();
-            matches!(crate::check::run_harmless(ui, &argv, root), Ok((0, _)))
+            matches!(
+                crate::check::ask_for_help(ui, root, &path, verb),
+                Ok((0, _))
+            )
         })
         .map(|verb| verb.to_string())
 }

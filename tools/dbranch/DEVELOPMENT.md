@@ -1687,9 +1687,19 @@ The two commands have to agree on what "responds to help" means, or
 one quoted, since `--help` is the convention and its complaint is the
 most meaningful.
 
-And exit 127 is answered with the names of the dependencies the host
-lacks, read from the package's own `Depends` and checked with
-`dpkg-query`. Extraction installs nothing, so an interpreted program
+And exit 127 is answered with the dependencies the host lacks
+(`depends.rs`), read from the `Depends` of the package that ships the
+program and checked with `dpkg-query`, and with `dpkg --compare-versions`
+where it asks for a version. A missing one excuses a failure, so the list
+has to be right: a name another package provides isn't missing, nor is a
+package of the same build, which is extracted beside it, and what
+another package of the build lacks doesn't count. Any other failure
+is the host's too while one is missing: a Python script without its
+module exits 1, and so does a program built against unstable's libc on
+stable. A program stopped by `timeout` (exit 124, or 137 when it had to
+be killed) may be a daemon that ignores `--help`. Exit 126 for a program
+with its execute bit set is the host's as well, such as a `/tmp` mounted
+`noexec`. Extraction installs nothing, so an interpreted program
 only finds its runtime by luck; naming `fennel, lua5.4` says plainly
 that the verdict is about this machine and not about the package, and
 points at autopkgtest, which installs them in a testbed. The probe is
@@ -1707,6 +1717,18 @@ would satisfy it and the bug would hide. The consequence to remember
 is that a host which already has the package installed can mask the
 finding, so a clean machine or a container is the honest place to run
 it.
+
+The programs run as the user, so `ask_for_help_argv` gives them the
+extraction for a home and unsets the `XDG_*_HOME` variables. That keeps a
+program that writes its configuration on starting away from the user's;
+it is not a sandbox. `autopkgtest` runs them the same way.
+
+### The source's version is compared as Debian would spell it
+
+`stale-changelog-version` is a blocker, so `same_release` accepts what
+Debian does to a version: a repack or snapshot suffix, `+really`, and
+`~rc1` for `-rc.1`. A directory's name counts as a version only outside
+a git clone, since `postgresql-17` is a package's name.
 
 
 ## Checks cite their sources

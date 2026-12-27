@@ -145,6 +145,45 @@ pub fn upstream_version(version: &str) -> &str {
     }
 }
 
+/// Whether the source's own version and the upstream part of a Debian
+/// one name the same release, spelled as each has to be.
+///
+/// Debian marks a repack (`1.2.3+dfsg`), a snapshot (`1.2.3~git2026`)
+/// or a backport of a native package in the version, and writes a
+/// pre-release with a `~`, so that `1.0.0-rc.1` is `1.0.0~rc1` there.
+/// `0~git2026` states no release at all.
+fn same_release(source: &str, packaged: &str) -> bool {
+    /// Whether a part after the release marks something else than a
+    /// pre-release: a repack, a snapshot (`20260101`, `1.gbp0a1b2c`) or
+    /// another suite's build.
+    fn is_mark(part: &str) -> bool {
+        ["bpo", "deb", "dev", "dfsg", "ds", "git", "repack", "ubuntu"]
+            .iter()
+            .any(|p| part.starts_with(p))
+            || part.contains(".gbp")
+            || (part.len() >= 6 && part.starts_with(|c: char| c.is_ascii_digit()))
+    }
+    /// The release, and its pre-release tag without separators.
+    fn parts(version: &str) -> (&str, String) {
+        let version = version.split('+').next().unwrap_or(version);
+        let mut parts = version.split(['-', '~']);
+        let release = parts.next().unwrap_or(version);
+        let tag = parts
+            .filter(|part| !is_mark(part))
+            .flat_map(str::chars)
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        (release, tag)
+    }
+    // `2.0+really1.9` is release 1.9.
+    let packaged = packaged.split_once("+really").map_or(packaged, |(_, v)| v);
+    let no_release = packaged
+        .split_once('~')
+        .is_some_and(|(release, rest)| matches!(release, "0" | "0.0" | "0.0.0") && is_mark(rest));
+    no_release || source == packaged || parts(source) == parts(packaged)
+}
+
 /// A dotted version as comparable numbers, non-numeric parts dropped.
 ///
 /// Deliberately crude: it exists to answer "is this mention older
@@ -199,7 +238,7 @@ pub fn version_findings(
     let mut found = Vec::new();
     let packaged = upstream_version(changelog_version);
     match source_version {
-        Some(source) if source != packaged => found.push(
+        Some(source) if !same_release(source, packaged) => found.push(
             Finding::new(
                 "stale-changelog-version",
                 Severity::Blocker,
@@ -1052,6 +1091,9 @@ pub fn uninstalled_assets(assets: &[SourceAsset], packaged: &BTreeSet<String>) -
         .collect()
 }
 
+/// How long an installed program gets to answer.
+const HELP_SECONDS: u32 = 10;
+
 /// How running an installed program went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Smoke {
@@ -1061,22 +1103,6 @@ pub enum Smoke {
     Failed { code: i32, output: String },
     /// It could not be run at all.
     NotRun(String),
-}
-
-/// The packages a `Depends:` field names, bare of versions and
-/// alternatives.
-///
-/// Only the names are wanted, to ask dpkg whether each is installed.
-/// An alternative (`a | b`) is satisfied by any of its branches, so
-/// each is reported separately and the caller says which are absent.
-pub fn depends_names(field: &str) -> Vec<String> {
-    field
-        .split(',')
-        .flat_map(|dep| dep.split('|'))
-        .filter_map(|dep| dep.split_whitespace().next())
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 /// Why a program could not be run here, naming the dependencies that
@@ -1198,13 +1224,24 @@ pub enum Attempt {
 /// The whole judgment of the smoke test lives here: 127 means the
 /// host is missing something rather than the package being broken,
 /// and an ordinary failure is only the package's fault when the run
-/// could be believed in the first place.
+/// could be believed in the first place. It can't be with a dependency
+/// missing, or too old as on a host older than the build chroot, and a
+/// program that never answers may be a daemon that ignores `--help`.
 pub fn attempt_verdict(code: i32, output: &str, conclusive: bool, missing: &[String]) -> Attempt {
     match code {
         0 => Attempt::Answered,
         // "command not found": the interpreter or a dependency is
         // absent here, so every verb will fail the same way.
         127 => Attempt::Hopeless(Smoke::NotRun(missing_dependency_note(
+            first_line(output),
+            missing,
+        ))),
+        // `timeout` stopped the program, or had to kill it. Each verb
+        // would cost as long again.
+        124 | 137 => Attempt::Hopeless(Smoke::NotRun(format!(
+            "it gave no answer in {HELP_SECONDS} seconds"
+        ))),
+        _ if !missing.is_empty() => Attempt::Refused(Smoke::NotRun(missing_dependency_note(
             first_line(output),
             missing,
         ))),
@@ -1832,6 +1869,11 @@ fn source_version(repo: &std::path::Path) -> Option<String> {
     {
         return Some(v);
     }
+    // A clone is named by whoever made it: `postgresql-17` is a package's
+    // name, not version 17 of one.
+    if repo.join(".git").exists() {
+        return None;
+    }
     repo.file_name()
         .and_then(|n| n.to_str())
         .and_then(dir_version)
@@ -2291,7 +2333,9 @@ fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<SourceAsset
             continue;
         };
         if path.is_dir() {
-            if !SKIP.contains(&name.as_str()) {
+            // A link to a directory can lead out of the tree or back
+            // into it, without end.
+            if !path.is_symlink() && !SKIP.contains(&name.as_str()) {
                 walk(root, &path, out);
             }
             continue;
@@ -2362,37 +2406,42 @@ fn deb_field(deb: &std::path::Path, field: &str, ui: &crate::ui::Ui) -> Option<S
     }
 }
 
-/// Which of `names` dpkg does not report as installed.
+/// The dependencies this machine lacks of the package that ships
+/// `program` ([`crate::depends::missing`]).
 ///
-/// Best effort: a package dpkg cannot be asked about is treated as
-/// present, because this exists to explain a failure rather than to
-/// be another check, and guessing absent would invent one.
-fn not_installed(names: &[String], ui: &crate::ui::Ui) -> Vec<String> {
-    let mut missing = Vec::new();
-    for name in names {
-        let argv: Vec<String> = ["dpkg-query", "-W", "-f=${Status}", name]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let installed = matches!(
-            run_harmless(ui, &argv, std::path::Path::new(".")),
-            Ok((0, status)) if dpkg_reports_installed(&status)
-        );
-        if !installed && !missing.contains(name) {
-            missing.push(name.clone());
+/// Best effort: when dpkg cannot be asked, nothing is listed, because
+/// this exists to explain a failure rather than to be another check.
+fn missing_for(program: &str, debs: &[std::path::PathBuf], ui: &crate::ui::Ui) -> Vec<String> {
+    let here = std::path::Path::new(".");
+    let mut built = Vec::new();
+    let mut ships = None;
+    for deb in debs {
+        let Some(name) = deb_field(deb, "Package", ui) else {
+            continue;
+        };
+        let name = name.trim().to_string();
+        let packaged = deb_contents(deb, ui, here).unwrap_or_default();
+        if installed_programs(&packaged).iter().any(|p| p == program) {
+            ships = Some(name.clone());
         }
+        built.push(crate::depends::Built {
+            name,
+            depends: deb_field(deb, "Depends", ui).unwrap_or_default(),
+        });
     }
-    missing
-}
-
-/// Dependencies of these packages that are not installed here.
-fn uninstalled_dependencies(debs: &[std::path::PathBuf], ui: &crate::ui::Ui) -> Vec<String> {
-    let names: Vec<String> = debs
-        .iter()
-        .filter_map(|deb| deb_field(deb, "Depends", ui))
-        .flat_map(|field| depends_names(&field))
-        .collect();
-    not_installed(&names, ui)
+    let (Some(name), Ok((0, listing, _))) = (
+        ships,
+        query_harmless(ui, &crate::depends::installed_argv(), here),
+    ) else {
+        return Vec::new();
+    };
+    let host = crate::depends::Host::parse(&listing);
+    let compare = |have: &str, relation: &str, wanted: &str| {
+        let argv = ["dpkg", "--compare-versions", have, relation, wanted].map(String::from);
+        // 1 is "no"; anything else leaves the question open.
+        !matches!(run_harmless(ui, &argv, here), Ok((1, _)))
+    };
+    crate::depends::missing(&name, &built, &host, &compare)
 }
 
 /// Whether these packages ship anything a program might need while
@@ -2528,6 +2577,86 @@ pub(crate) fn extract_all(
     Ok(root)
 }
 
+/// The command that asks the program at `path`, extracted under `root`,
+/// for help with `verb`.
+///
+/// `timeout` so a program that never ends cannot hang the check, with
+/// `-k` for one that ignores being asked to.
+/// The program runs as the user, so it gets `root` for a home, and what
+/// it writes there on starting goes away with the extracted packages.
+fn ask_for_help_argv(root: &std::path::Path, path: &std::path::Path, verb: &str) -> Vec<String> {
+    let mut argv = vec!["env".to_string()];
+    for dir in ["CACHE", "CONFIG", "DATA", "STATE"] {
+        argv.extend(["-u".to_string(), format!("XDG_{dir}_HOME")]);
+    }
+    argv.extend([
+        format!("HOME={}", root.display()),
+        "timeout".to_string(),
+        "-k".to_string(),
+        "2".to_string(),
+        HELP_SECONDS.to_string(),
+        path.display().to_string(),
+        verb.to_string(),
+    ]);
+    argv
+}
+
+/// Run [`ask_for_help_argv`]: the exit code, as a shell reports it, and
+/// what the program printed.
+///
+/// Its output goes to a file. A program that leaves a daemon behind
+/// would keep a pipe open, and reading that would never end.
+pub(crate) fn ask_for_help(
+    ui: &crate::ui::Ui,
+    root: &std::path::Path,
+    path: &std::path::Path,
+    verb: &str,
+) -> std::io::Result<(i32, String)> {
+    use std::io::{Read, Seek};
+    use std::os::unix::process::ExitStatusExt;
+    let argv = ask_for_help_argv(root, path, verb);
+    ui.show_command(&argv);
+    if !ui.dry_run {
+        ui.pause_if_explain();
+    }
+    let mut printed = tempfile::tempfile()?;
+    let status = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(printed.try_clone()?)
+        .stderr(printed.try_clone()?)
+        .status()?;
+    let mut output = Vec::new();
+    printed.rewind()?;
+    printed.read_to_end(&mut output)?;
+    let code = status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(1));
+    Ok((code, String::from_utf8_lossy(&output).into_owned()))
+}
+
+/// What it means that a program is there and can't be executed (exit
+/// 126): the host's doing, such as a `/tmp` mounted `noexec`, or, for one
+/// packaged without its execute bit, the same wherever it is installed.
+fn cannot_execute(executable: bool, output: &str) -> Smoke {
+    match executable {
+        true => Smoke::NotRun(first_line(output).to_string()),
+        false => Smoke::Failed {
+            code: 126,
+            output: output.to_string(),
+        },
+    }
+}
+
+/// Whether the file at `path` has an execute bit.
+fn is_executable(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+}
+
+/// Run each program these packages install, from an extracted copy.
 fn smoke_test(
     debs: &[std::path::PathBuf],
     packaged: &BTreeSet<String>,
@@ -2537,8 +2666,6 @@ fn smoke_test(
     if programs.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let missing = uninstalled_dependencies(debs, ui);
-    let missing = &missing;
     let root = extract_all(debs, ui)?;
     // Whether a failure here can be believed. The installed copy has
     // to be *this* package, compared by contents rather than by
@@ -2558,16 +2685,19 @@ fn smoke_test(
         // probes them. Trying only `--help` reported a working
         // subcommand-style program as broken, which is the kind of
         // confident wrong answer that gets a checker ignored.
-        // `timeout` so a program that waits for input cannot hang
-        // the check, and because it stays a runnable command.
         let mut outcome = None;
+        // Asked only once the program fails.
+        let missing = std::cell::OnceCell::new();
         for verb in crate::autopkgtest::HELP_VERBS {
-            let argv: Vec<String> = ["timeout", "10", &path.display().to_string(), verb]
-                .iter()
-                .map(|s| s.to_string())
-                .collect();
-            let attempt = match run_harmless(ui, &argv, root.path()) {
-                Ok((code, output)) => attempt_verdict(code, output.trim(), conclusive, missing),
+            let attempt = match ask_for_help(ui, root.path(), &path, verb) {
+                Ok((0, _)) => Attempt::Answered,
+                Ok((126, output)) => {
+                    Attempt::Hopeless(cannot_execute(is_executable(&path), output.trim()))
+                }
+                Ok((code, output)) => {
+                    let missing = missing.get_or_init(|| missing_for(&program, debs, ui));
+                    attempt_verdict(code, output.trim(), conclusive, missing)
+                }
                 Err(e) => Attempt::Refused(Smoke::NotRun(e.to_string())),
             };
             match attempt {
@@ -4061,17 +4191,124 @@ mod tests {
     }
 
     #[test]
-    fn a_depends_field_yields_bare_package_names() {
-        assert_eq!(depends_names("fennel, lua5.4"), ["fennel", "lua5.4"]);
-        // Versions and architecture qualifiers are not part of a name.
-        assert_eq!(
-            depends_names("libc6 (>= 2.34), python3:any"),
-            ["libc6", "python3:any"]
+    fn a_debian_spelling_of_the_sources_version_is_not_another_release() {
+        for (source, packaged) in [
+            ("1.2.3", "1.2.3"),
+            ("1.2.3", "1.2.3+dfsg"),
+            ("1.2.3", "1.2.3+ds1"),
+            ("1.2.3", "1.2.3~git20260101"),
+            ("1.2.3", "1.2.3~bpo13+1"),
+            ("1.2.3", "1.2.3~dfsg"),
+            ("1.2.3", "1.2.3~20260101"),
+            ("1.2.3", "1.2.3~1.gbp0a1b2c"),
+            ("0.2.0-dev", "0.2.0~git20260101"),
+            ("0.2.0", "0.0~git20260101.0a1b2c3"),
+            ("1.9", "2.0+really1.9"),
+            ("1.0.0-rc.1", "1.0.0~rc.1"),
+            ("1.0.0-rc.1", "1.0.0~rc1"),
+            ("1.0.0-RC1", "1.0.0~rc1+dfsg"),
+        ] {
+            assert!(same_release(source, packaged), "{source} {packaged}");
+        }
+        for (source, packaged) in [
+            ("1.2.3", "1.2.2"),
+            ("1.2.3", "1.2.2+dfsg"),
+            ("1.0.0", "1.0.0~rc1"),
+            ("1.0.0-rc.2", "1.0.0~rc1"),
+            ("2.0", "2.0+really1.9"),
+            ("11.0", "1.1.0"),
+        ] {
+            assert!(!same_release(source, packaged), "{source} {packaged}");
+        }
+    }
+
+    #[test]
+    fn a_clones_directory_name_is_not_a_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("postgresql-17");
+        std::fs::create_dir(&repo).unwrap();
+        assert_eq!(source_version(&repo).as_deref(), Some("17"));
+        std::fs::create_dir(repo.join(".git")).unwrap();
+        assert_eq!(source_version(&repo), None);
+    }
+
+    #[test]
+    fn directory_links_are_not_followed_when_collecting_assets() {
+        let dir = tempfile::tempdir().unwrap();
+        let loops = dir.path().join("fixtures");
+        std::fs::create_dir(&loops).unwrap();
+        // Two links back up double the paths at every level.
+        std::os::unix::fs::symlink("..", loops.join("a")).unwrap();
+        std::os::unix::fs::symlink("..", loops.join("b")).unwrap();
+        std::fs::write(loops.join("foo.1"), "").unwrap();
+        let assets = collect_assets(dir.path());
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0].path, "fixtures/foo.1");
+    }
+
+    #[test]
+    fn a_failure_with_a_dependency_missing_is_not_the_packages() {
+        let missing = ["libc6 (>= 2.99)".to_string()];
+        let Attempt::Refused(Smoke::NotRun(why)) =
+            attempt_verdict(1, "GLIBC_2.99 not found", true, &missing)
+        else {
+            panic!("the host may be what fails here");
+        };
+        assert!(why.contains("libc6 (>= 2.99) is not installed"), "{why}");
+    }
+
+    #[test]
+    fn a_program_that_never_answers_is_not_called_broken() {
+        let Attempt::Hopeless(Smoke::NotRun(why)) = attempt_verdict(124, "", true, &[]) else {
+            panic!("a daemon may ignore --help");
+        };
+        assert!(why.contains("no answer in 10 seconds"), "{why}");
+        assert!(matches!(
+            attempt_verdict(137, "", true, &[]),
+            Attempt::Hopeless(Smoke::NotRun(_))
+        ));
+    }
+
+    #[test]
+    fn a_program_without_its_execute_bit_is_broken_everywhere() {
+        let denied = "timeout: failed to run command: Permission denied";
+        assert_eq!(cannot_execute(true, denied), Smoke::NotRun(denied.into()));
+        assert!(matches!(
+            cannot_execute(false, denied),
+            Smoke::Failed { code: 126, .. }
+        ));
+    }
+
+    #[test]
+    fn a_daemon_left_behind_does_not_hold_up_the_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("food");
+        sandogasa_config::test_support::install_stand_in(
+            &program,
+            "#!/bin/sh\necho started\nsleep 5 &\n",
         );
-        // Either branch of an alternative can satisfy it, so both are
-        // worth asking dpkg about.
-        assert_eq!(depends_names("lua5.4 | lua5.3"), ["lua5.4", "lua5.3"]);
-        assert!(depends_names("").is_empty());
+        let ui = crate::ui::Ui {
+            explain: false,
+            dry_run: false,
+            quiet: false,
+        };
+        let start = std::time::Instant::now();
+        let (code, out) = ask_for_help(&ui, dir.path(), &program, "--help").unwrap();
+        assert_eq!((code, out.as_str()), (0, "started\n"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(4));
+        assert!(is_executable(&program));
+        assert!(!is_executable(&dir.path().join("absent")));
+    }
+
+    #[test]
+    fn a_program_is_run_away_from_the_users_home() {
+        let root = std::path::Path::new("/tmp/x");
+        let argv = ask_for_help_argv(root, &root.join("usr/bin/foo"), "--help");
+        assert_eq!(
+            argv.join(" "),
+            "env -u XDG_CACHE_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME \
+             HOME=/tmp/x timeout -k 2 10 /tmp/x/usr/bin/foo --help"
+        );
     }
 
     #[test]

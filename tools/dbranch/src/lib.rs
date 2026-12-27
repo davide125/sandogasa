@@ -16,6 +16,7 @@ pub mod cite;
 pub mod control;
 pub mod copyright;
 pub mod dep3;
+pub mod depends;
 pub mod details;
 pub mod distroinfo;
 pub mod gbpconf;

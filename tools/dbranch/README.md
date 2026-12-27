@@ -262,7 +262,10 @@ whether the programs it installs actually run. That last one is the
 check a build can never do, because a build does not run the program:
 it extracts each package and invokes every `/usr/bin` entry with
 `--help`, which is how a missing support file turns into a visible
-failure rather than a user's first impression.
+failure rather than a user's first impression. The programs run as you,
+with a temporary directory as their home. One that fails while a package
+it depends on is missing here, or older than it asks for, gets a note
+rather than a blocker, as does one that gives no answer in 10 seconds.
 
 It also checks `debian/copyright` with the tools the `copyright` stage
 of `update` uses, but only reports: it doesn't edit the file or offer

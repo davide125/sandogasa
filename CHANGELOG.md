@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### dbranch check reports fewer false blockers
+
+`dbranch check --deb` called a program broken when it failed only for
+want of a package that wasn't installed on the machine, such as a Python
+module, or because the machine's libc was older than the one it was
+built with. It did the same for a daemon that ignores `--help`. These are
+now notes, naming the missing dependencies.
+
+It also called the changelog stale when Debian spells the version
+differently: `1.2.3+dfsg` for `1.2.3`, `1.0.0~rc1` for `1.0.0-rc.1`, or a
+clone in a directory such as `postgresql-17`.
+
+With `--deb`, it no longer follows links to directories in the source,
+which could go round without end. The programs that `dbranch check` and
+`dbranch autopkgtest` run now get a temporary home directory instead of
+the user's.
+
 ### dbranch check validates debian/copyright and compares licenses
 
 `dbranch check` named the copyright holders that `debian/copyright`

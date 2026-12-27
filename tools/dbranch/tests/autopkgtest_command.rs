@@ -37,7 +37,9 @@ esac
 "#
         ),
     );
-    std::os::unix::fs::symlink(which("timeout"), dir.path().join("timeout")).unwrap();
+    for tool in ["env", "timeout"] {
+        std::os::unix::fs::symlink(which(tool), dir.path().join(tool)).unwrap();
+    }
     dir
 }
 
@@ -147,7 +149,9 @@ case "$1" in
 esac
 "#,
     );
-    std::os::unix::fs::symlink(which("timeout"), bin.path().join("timeout")).unwrap();
+    for tool in ["env", "timeout"] {
+        std::os::unix::fs::symlink(which(tool), bin.path().join(tool)).unwrap();
+    }
     let top = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(top.path().join("hello/debian")).unwrap();
     std::fs::write(top.path().join("hello_1.0-1_all.deb"), "").unwrap();
