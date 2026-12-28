@@ -656,6 +656,12 @@ SIG's merge request was opened, they are listed and none is chosen.
 Reading comments needs a GitLab token; without one, a warning says the
 replacement could not be looked for.
 
+With `--refresh`, the RHEL issues named by the stock commit that names
+the change, and that you cannot read, are listed with an estimate of when
+each was filed: `RHEL-300046 (restricted, filed between 2026-11-03 17:21
+and 18:58 UTC)`. RHEL issues are numbered in the order they are created,
+so these are the dates of the nearest ones you can read on each side.
+
 Each RHEL issue is judged by what its resolution says, not by having
 one: **fixed** is a resolution meaning fixed (`Done`, …) with a fix
 version, or `Done-Errata`, which names the erratum; **unverified** is
@@ -810,7 +816,9 @@ after that commit (or after the MR merged); else, for an MR closed with
 a link to the one that replaces it (see `status`), the build made from
 that one once it merged. Each row says which. A
 change none of that settles says so, and how to record what you
-establish. `--csv` has the spreadsheet's columns plus the spans;
+establish. The RHEL issues those stock commits name that you cannot read
+are listed with the time each was filed, estimated as in
+`status --refresh`. `--csv` has the spreadsheet's columns plus the spans;
 `--json` everything.
 
 ### `untag`

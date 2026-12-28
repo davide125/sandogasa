@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### cpu-sig-tracker estimates when a restricted RHEL issue was filed
+
+A fix in CentOS Stream often names RHEL issues that are restricted, such
+as `Resolves: RHEL-300046`, so `cpu-sig-tracker` couldn't show how long
+the fix had been in progress out of sight.
+
+RHEL issues are numbered in the order they are created, so the nearest
+public ones on each side bracket the date. `cpu-sig-tracker timeline` and
+`status --refresh` now list the restricted issues named by the stock
+commits they found for a change: `RHEL-300046 (restricted, filed between
+2026-11-03 17:21 and 18:58 UTC)`. `--json` has them under `restricted`.
+In `sandogasa-jira`, `JiraClient::filed_between` looks up the bracket
+(Refs #184).
+
 ### cpu-sig-tracker follows a closed merge request to its replacement
 
 `cpu-sig-tracker timeline` reported no stock fix for `git` on c10s,

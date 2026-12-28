@@ -98,6 +98,14 @@ impl Issue {
         Self::date_of(self.fields.created.as_deref())
     }
 
+    /// When the issue was filed.
+    pub fn created_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        // `2026-11-03T17:21:00.491+0000`: RFC 3339 but for the offset.
+        chrono::DateTime::parse_from_str(self.fields.created.as_deref()?, "%Y-%m-%dT%H:%M:%S%.f%z")
+            .ok()
+            .map(|t| t.to_utc())
+    }
+
     fn date_of(ts: Option<&str>) -> Option<chrono::NaiveDate> {
         let date_part = ts?.split(['T', ' ']).next()?;
         chrono::NaiveDate::parse_from_str(date_part, "%Y-%m-%d").ok()
@@ -324,6 +332,47 @@ pub struct CreatedIssue {
     pub key: String,
 }
 
+/// When an issue that cannot be read was filed, by the dates of the
+/// nearest ones that can: after one, before the other, or both. Its
+/// width depends on how many neighbors are public.
+///
+/// Displayed as `between 2026-11-03 17:21 and 18:58 UTC`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FiledBetween {
+    pub after: Option<chrono::DateTime<chrono::Utc>>,
+    pub before: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl FiledBetween {
+    /// `None` when neither side is known.
+    pub fn new(
+        after: Option<chrono::DateTime<chrono::Utc>>,
+        before: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Option<Self> {
+        (after.is_some() || before.is_some()).then_some(Self { after, before })
+    }
+}
+
+impl std::fmt::Display for FiledBetween {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let full = "%Y-%m-%d %H:%M";
+        match (self.after, self.before) {
+            (Some(a), Some(b)) => {
+                let end = if a.date_naive() == b.date_naive() {
+                    "%H:%M"
+                } else {
+                    full
+                };
+                write!(f, "between {} and {} UTC", a.format(full), b.format(end))
+            }
+            (Some(a), None) => write!(f, "after {} UTC", a.format(full)),
+            (None, Some(b)) => write!(f, "before {} UTC", b.format(full)),
+            (None, None) => write!(f, "at an unknown time"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,5 +426,20 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(open.security_level(), None);
+    }
+
+    #[test]
+    fn a_filing_bracket_may_have_one_side() {
+        let at = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .ok()
+                .map(|t| t.to_utc())
+        };
+        let b = at("2026-11-03T17:21:00Z");
+        assert_eq!(
+            FiledBetween::new(None, b).unwrap().to_string(),
+            "before 2026-11-03 17:21 UTC"
+        );
+        assert_eq!(FiledBetween::new(None, None), None);
     }
 }

@@ -125,6 +125,10 @@ pub struct Row {
     /// untag and retire judge it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub landed: Option<String>,
+    /// The restricted RHEL issues named by the stock commit that names
+    /// the change, and when each was filed; looked up by `--refresh`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub restricted: Vec<crate::jira::Restricted>,
     /// Whether something says the change is in stock, as `untag` judges
     /// it: what lets the report suggest `untag` (#301). The JSON has
     /// `suggestion` and `landed` for it.
@@ -154,6 +158,19 @@ fn landed_suggestion(l: &crate::landed::Landed, stock_past: bool) -> Option<&'st
         (None, Some(_)) if l.patches.is_some() => Some("not-in-stock"),
         (None, _) => None,
     }
+}
+
+/// What says a row's change is in stock, with the restricted RHEL issues
+/// the stock commit names, one per line.
+fn landed_lines(r: &Row) -> Option<String> {
+    let mut text = format!("{} {}: {}", r.release, r.package, r.landed.as_ref()?);
+    if !r.restricted.is_empty() {
+        text.push_str("\n  the stock commit names:");
+        for issue in &r.restricted {
+            text.push_str(&format!("\n    {issue}"));
+        }
+    }
+    Some(text)
 }
 
 /// The rows, and the builds left in `-testing` once released.
@@ -447,6 +464,12 @@ pub(crate) fn build_report(args: &StatusArgs) -> Result<Report, Box<dyn std::err
             let suggestion = shipped
                 .and_then(|l| landed_suggestion(l, stock_past))
                 .unwrap_or(suggestion);
+            // A refresh also dates the restricted RHEL issues the stock
+            // commit names, a few more queries each (#184).
+            let restricted = match shipped {
+                Some(l) if args.refresh => crate::jira::restricted(&l.stock_keys, args.verbose),
+                _ => Vec::new(),
+            };
             let landed_note = shipped.and_then(|l| l.by.clone().or(l.doubt.clone()));
             // The day it was fixed: what the issue records, else what the
             // evidence shows, else when Jira settled it, which can be
@@ -721,6 +744,7 @@ pub(crate) fn build_report(args: &StatusArgs) -> Result<Report, Box<dyn std::err
                 stream_nvr,
                 suggestion,
                 landed: landed_note,
+                restricted,
                 in_stock: shipped.is_some_and(|l| l.by.is_some()),
                 unbuilt: found.found,
                 unbuilt_recent: found.recent,
@@ -2212,14 +2236,7 @@ fn print_table(rows: &[Row]) {
             r.issue_url,
         );
     }
-    let notes: Vec<String> = rows
-        .iter()
-        .filter_map(|r| {
-            r.landed
-                .as_ref()
-                .map(|l| format!("{} {}: {l}", r.release, r.package))
-        })
-        .collect();
+    let notes: Vec<String> = rows.iter().filter_map(landed_lines).collect();
     if !notes.is_empty() {
         println!();
         for n in notes {
@@ -2286,6 +2303,7 @@ mod tests {
             stream_nvr: None,
             suggestion: "in-progress",
             landed: None,
+            restricted: vec![],
             in_stock: false,
             unbuilt: Vec::new(),
             unbuilt_recent: Vec::new(),
@@ -3050,6 +3068,23 @@ mod tests {
     }
 
     #[test]
+    fn restricted_issues_are_listed_under_what_says_it_landed() {
+        let mut r = next_row("c10s", "rsync", "closed", "untag-candidate", true, &[]);
+        assert_eq!(landed_lines(&r), None);
+        r.landed = Some("stock commit 57b4872e names CVE-2026-119741".into());
+        assert_eq!(
+            landed_lines(&r).unwrap(),
+            "c10s rsync: stock commit 57b4872e names CVE-2026-119741"
+        );
+        r.restricted = vec![crate::jira::Restricted::new("RHEL-300046".into(), None)];
+        assert_eq!(
+            landed_lines(&r).unwrap(),
+            "c10s rsync: stock commit 57b4872e names CVE-2026-119741\n  \
+             the stock commit names:\n    RHEL-300046 (restricted)"
+        );
+    }
+
+    #[test]
     fn an_update_is_settled_by_its_issues_verdicts() {
         let info = |verdict: Verdict, day: u32| JiraInfo {
             priority: None,
@@ -3218,6 +3253,7 @@ mod tests {
             stream_nvr: None,
             suggestion: "in-testing",
             landed: None,
+            restricted: vec![],
             in_stock: false,
             unbuilt: Vec::new(),
             unbuilt_recent: Vec::new(),
@@ -3274,6 +3310,7 @@ mod tests {
             stream_nvr: None,
             suggestion: "untag-candidate",
             landed: None,
+            restricted: vec![],
             in_stock: false,
             unbuilt: Vec::new(),
             unbuilt_recent: Vec::new(),
@@ -3304,6 +3341,7 @@ mod tests {
             stream_nvr: None,
             suggestion,
             landed: None,
+            restricted: vec![],
             in_stock,
             unbuilt: Vec::new(),
             unbuilt_recent: Vec::new(),
@@ -3399,6 +3437,7 @@ mod tests {
             stream_nvr: None,
             suggestion: "in-progress",
             landed: None,
+            restricted: vec![],
             in_stock: false,
             unbuilt: Vec::new(),
             unbuilt_recent: Vec::new(),
@@ -3430,6 +3469,7 @@ mod tests {
             stream_nvr: None,
             suggestion: "—",
             landed: None,
+            restricted: vec![],
             in_stock: false,
             unbuilt: Vec::new(),
             unbuilt_recent: Vec::new(),
@@ -3453,6 +3493,7 @@ mod tests {
             stream_nvr: None,
             suggestion: "no-jira",
             landed: None,
+            restricted: vec![],
             in_stock: false,
             unbuilt: Vec::new(),
             unbuilt_recent: Vec::new(),

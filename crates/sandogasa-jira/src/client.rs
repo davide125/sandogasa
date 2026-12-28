@@ -2,7 +2,14 @@
 
 use reqwest::Client;
 
-use crate::models::{Comment, CreatedIssue, FieldMeta, Issue, Myself, NewIssue, Version};
+use crate::models::{
+    Comment, CreatedIssue, FieldMeta, FiledBetween, Issue, Myself, NewIssue, Version,
+};
+
+/// The windows [`JiraClient::filed_between`] looks for neighbors in, as
+/// how far to either side of the key and in what steps: at most 81 keys
+/// a query, sampled more thinly the wider it gets.
+const NEIGHBOR_WINDOWS: [(u64, u64); 4] = [(25, 1), (150, 4), (600, 15), (1500, 40)];
 
 /// Minimal JIRA REST v2 client.
 ///
@@ -193,6 +200,60 @@ impl JiraClient {
         }
         out.truncate(limit);
         Ok(out)
+    }
+
+    /// When the issue `key` was filed, for one these credentials cannot
+    /// read: between its readable neighbors, as a project's keys are
+    /// numbered in the order its issues are created. An issue moved in
+    /// from another project is numbered when it moved but keeps its
+    /// older date, so the latest date below the key is taken, and an
+    /// issue above it dated earlier than that is passed over. One just
+    /// above can still make the end too early, so this is an estimate.
+    ///
+    /// The search widens until the neighbors on both sides are within a
+    /// day of each other, one query per window. `None` when there is
+    /// none on either, or `key` is not `<PROJECT>-<number>`.
+    pub async fn filed_between(&self, key: &str) -> Result<Option<FiledBetween>, reqwest::Error> {
+        let Some((project, number)) = key
+            .rsplit_once('-')
+            .and_then(|(p, n)| Some((p, n.parse::<u64>().ok()?)))
+        else {
+            return Ok(None);
+        };
+        let mut neighbors = std::collections::BTreeMap::new();
+        let mut found = None;
+        for (reach, step) in NEIGHBOR_WINDOWS {
+            let keys: Vec<String> = (1..=reach / step)
+                .flat_map(|i| [number.checked_sub(i * step), number.checked_add(i * step)])
+                .flatten()
+                .filter(|n| *n > 0)
+                .map(|n| format!("{project}-{n}"))
+                .collect();
+            let jql = format!("key in ({}) ORDER BY key ASC", keys.join(", "));
+            let fields = ["created", "status", "summary"];
+            for issue in self.search(&jql, &fields, keys.len()).await? {
+                // One since moved away answers under its new key.
+                if let Some((p, n)) = issue.key.rsplit_once('-')
+                    && p == project
+                    && let Ok(n) = n.parse::<u64>()
+                    && let Some(at) = issue.created_at()
+                {
+                    neighbors.insert(n, at);
+                }
+            }
+            let after = neighbors.range(..number).map(|(_, at)| *at).max();
+            let before = neighbors
+                .range(number + 1..)
+                .map(|(_, at)| *at)
+                .find(|at| after.is_none_or(|a| *at >= a));
+            found = FiledBetween::new(after, before);
+            if let (Some(a), Some(b)) = (after, before)
+                && b - a <= chrono::Duration::days(1)
+            {
+                break;
+            }
+        }
+        Ok(found)
     }
 
     /// A project's versions, released and archived ones included:
@@ -876,6 +937,97 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["CentOS Stream 9", "rhel-9.5"]
         );
+    }
+
+    /// Answers a `key in (…)` search with those of `public` it asks for.
+    struct Neighbors(Vec<(u64, &'static str)>);
+
+    impl wiremock::Respond for Neighbors {
+        fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+            let jql = request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "jql")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let asked: Vec<&str> = jql.split(['(', ')', ',']).map(str::trim).collect();
+            let issues: Vec<serde_json::Value> = self
+                .0
+                .iter()
+                .filter(|(n, _)| asked.contains(&format!("RHEL-{n}").as_str()))
+                // One since moved to another project comes back too.
+                .chain(&[(0, "2026-12-01T00:00:00.000+0000")])
+                .map(|(n, at)| serde_json::json!({"key": if *n == 0 { "OTHER-12".into() } else { format!("RHEL-{n}") }, "fields": {"created": at, "status": {"name": ""}, "summary": ""}}))
+                .collect();
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"issues": issues, "isLast": true}))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restricted_issue_was_filed_between_its_public_neighbors() {
+        // Red Hat's keys and dates as of 2026-12-28, the last key
+        // moved onto one the widest window samples.
+        let near = [
+            (300036, "2026-11-03T17:20:00.000+0000"),
+            (300037, "2026-11-03T17:21:00.491+0000"),
+            (300068, "2026-11-03T18:58:24.991+0000"),
+        ];
+        let sparse = [
+            (300689, "2026-11-04T10:28:44.990+0000"),
+            (301444, "2026-11-05T00:35:48.077+0000"),
+        ];
+        for (key, public, queries, text) in [
+            (
+                "RHEL-300046",
+                near.to_vec(),
+                1,
+                Some("between 2026-11-03 17:21 and 18:58 UTC"),
+            ),
+            // One neighbor within 600, the other only within 1500: the
+            // nearer one found first is kept.
+            (
+                "RHEL-300764",
+                sparse.to_vec(),
+                4,
+                Some("between 2026-11-04 10:28 and 2026-11-05 00:35 UTC"),
+            ),
+            (
+                "RHEL-300764",
+                sparse[..1].to_vec(),
+                4,
+                Some("after 2026-11-04 10:28 UTC"),
+            ),
+            // Moved in from another project, with their older dates: the
+            // nearest on each side.
+            (
+                "RHEL-170492",
+                vec![
+                    (170480, "2026-03-04T17:33:00.000+0000"),
+                    (170452, "2026-04-22T15:02:00.000+0000"),
+                    (170495, "2026-02-01T09:00:00.000+0000"),
+                    (170500, "2026-04-22T17:51:00.000+0000"),
+                ],
+                2,
+                Some("between 2026-04-22 15:02 and 17:51 UTC"),
+            ),
+            ("RHEL-5", vec![], 4, None),
+            ("nonsense", vec![], 0, None),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/rest/api/2/search/jql"))
+                .and(query_param("fields", "created,status,summary"))
+                .respond_with(Neighbors(public))
+                .expect(queries)
+                .mount(&server)
+                .await;
+            let found = JiraClient::new(&server.uri())
+                .filed_between(key)
+                .await
+                .unwrap();
+            assert_eq!(found.map(|f| f.to_string()).as_deref(), text, "{key}");
+        }
     }
 
     #[tokio::test]

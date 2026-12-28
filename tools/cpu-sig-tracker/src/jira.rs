@@ -129,6 +129,132 @@ pub fn fetch_or_warn(key: &str, verbose: bool) -> Option<sandogasa_jira::Issue> 
     }
 }
 
+/// How many restricted issues' neighbors are looked for at once.
+const RESTRICTED_JOBS: usize = 4;
+
+/// A RHEL issue this account cannot read, and when it was filed, by the
+/// nearest issues it can ([`sandogasa_jira::JiraClient::filed_between`]).
+///
+/// Displayed as `RHEL-300046 (restricted, filed between 2026-11-03
+/// 17:21 and 18:58 UTC)`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Restricted {
+    pub key: String,
+    /// RFC 3339, UTC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filed_after: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filed_before: Option<String>,
+    #[serde(skip)]
+    filed: Option<sandogasa_jira::FiledBetween>,
+}
+
+impl Restricted {
+    pub fn new(key: String, filed: Option<sandogasa_jira::FiledBetween>) -> Self {
+        let text = |t: Option<chrono::DateTime<chrono::Utc>>| {
+            t.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        };
+        Restricted {
+            key,
+            filed_after: text(filed.and_then(|f| f.after)),
+            filed_before: text(filed.and_then(|f| f.before)),
+            filed,
+        }
+    }
+}
+
+impl std::fmt::Display for Restricted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.filed {
+            Some(when) => write!(f, "{} (restricted, filed {when})", self.key),
+            None => write!(f, "{} (restricted)", self.key),
+        }
+    }
+}
+
+/// The RHEL issues `text` names, each once, in order. One or two
+/// digits are a release (`RHEL-10`, `RHEL-9.6`), not an issue.
+pub fn rhel_keys(text: &str) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for (i, _) in text.match_indices("RHEL-") {
+        let digits: String = text[i + 5..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        let key = format!("RHEL-{digits}");
+        if digits.len() > 2 && !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+/// Those of `keys` this account cannot read, with when each was filed.
+/// One query finds those that can be read; the others are asked for one
+/// by one, as an issue moved to another project answers the query under
+/// its new key. None, with a warning, when Jira cannot be asked.
+pub fn restricted(keys: &[String], verbose: bool) -> Vec<Restricted> {
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    if verbose {
+        eprintln!(
+            "[cpu-sig-tracker] looking for restricted issues among {}",
+            keys.join(", ")
+        );
+    }
+    sandogasa_cli::block_on(find_restricted(keys.to_vec()))
+        .and_then(|r| r)
+        .unwrap_or_else(|e| {
+            eprintln!("warning: cannot tell which RHEL issues are restricted: {e}");
+            Vec::new()
+        })
+}
+
+async fn find_restricted(keys: Vec<String>) -> Result<Vec<Restricted>, String> {
+    let client = std::sync::Arc::new(client().await?);
+    let readable: Vec<String> = client
+        .search(
+            &format!("key in ({})", keys.join(", ")),
+            &["status", "summary"],
+            keys.len(),
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|i| i.key)
+        .collect();
+    let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(RESTRICTED_JOBS));
+    let tasks: Vec<_> = keys
+        .into_iter()
+        .filter(|k| !readable.contains(k))
+        .map(|key| {
+            let (client, permits) = (client.clone(), permits.clone());
+            tokio::spawn(async move {
+                let _permit = permits.acquire_owned().await;
+                match client.issue(&key).await {
+                    Ok(None) => {}
+                    Ok(Some(_)) => return None,
+                    Err(e) => {
+                        eprintln!("warning: cannot tell whether {key} is restricted: {e}");
+                        return None;
+                    }
+                }
+                let filed = client.filed_between(&key).await.unwrap_or_else(|e| {
+                    eprintln!("warning: cannot estimate when {key} was filed: {e}");
+                    None
+                });
+                Some(Restricted::new(key, filed))
+            })
+        })
+        .collect();
+    let mut out = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        out.extend(task.await.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
 /// Outcome of the JIRA-resolved precondition check, plus details
 /// extracted from the fetch for use downstream (resolution name
 /// → GitLab status, resolution date → due_date).
@@ -615,5 +741,101 @@ mod tests {
         });
         let err = whoami(None, "pat".into()).unwrap_err();
         assert!(err.contains("rejected the credentials (401"), "{err}");
+    }
+
+    #[test]
+    fn rhel_issues_are_read_from_a_commit_message() {
+        assert_eq!(
+            rhel_keys(
+                "update\n\nResolves: RHEL-327702, RHEL-313534,RHEL-327702\nRHEL-x, RHEL-10, RHEL-9.6"
+            ),
+            ["RHEL-327702", "RHEL-313534"]
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_restricted_issue_is_dated_by_the_issues_around_it() {
+        use wiremock::matchers::{method, query_param, query_param_contains};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(MockServer::start());
+        let issue = |key: &str, created: &str| {
+            serde_json::json!({"key": key, "fields":
+                {"summary": "", "status": {"name": ""}, "created": created}})
+        };
+        let answer = |issues: Vec<serde_json::Value>| {
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"issues": issues, "isLast": true}))
+        };
+        rt.block_on(async {
+            Mock::given(method("GET"))
+                .and(query_param("jql", "key in (RHEL-300037, RHEL-300046)"))
+                .respond_with(answer(vec![issue("RHEL-300037", "")]))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(query_param_contains("jql", "RHEL-300045"))
+                .respond_with(answer(vec![
+                    issue("RHEL-300037", "2026-11-03T17:21:00.491+0000"),
+                    issue("RHEL-300068", "2026-11-03T18:58:24.991+0000"),
+                ]))
+                .expect(1)
+                .mount(&server)
+                .await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let _env = crate::test_support::EnvGuard::new(&[
+            ("CPU_SIG_TRACKER_JIRA_BASE", &server.uri()),
+            ("XDG_CONFIG_HOME", &dir.path().to_string_lossy()),
+            ("JIRA_EMAIL", ""),
+            ("JIRA_TOKEN", ""),
+        ]);
+        let keys = |k: &[&str]| k.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        let found = restricted(&keys(&["RHEL-300037", "RHEL-300046"]), true);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].to_string(),
+            "RHEL-300046 (restricted, filed between 2026-11-03 17:21 and 18:58 UTC)"
+        );
+        assert_eq!(
+            serde_json::to_value(&found[0]).unwrap(),
+            serde_json::json!({"key": "RHEL-300046",
+                "filed_after": "2026-11-03T17:21:00Z", "filed_before": "2026-11-03T18:58:24Z"})
+        );
+        assert_eq!(
+            Restricted::new("RHEL-1".into(), None).to_string(),
+            "RHEL-1 (restricted)"
+        );
+        // One moved away can be read, one whose neighbors cannot be
+        // asked for is listed undated, and one Jira fails on is not.
+        rt.block_on(async {
+            for (key, answer) in [
+                (
+                    "RHEL-400",
+                    ResponseTemplate::new(200).set_body_json(issue("OTHER-1", "")),
+                ),
+                ("RHEL-600", ResponseTemplate::new(400)),
+            ] {
+                Mock::given(method("GET"))
+                    .and(wiremock::matchers::path(format!("/rest/api/2/issue/{key}")))
+                    .respond_with(answer)
+                    .mount(&server)
+                    .await;
+            }
+            Mock::given(method("GET"))
+                .and(query_param("jql", "key in (RHEL-400, RHEL-500, RHEL-600)"))
+                .respond_with(answer(vec![issue("OTHER-1", "")]))
+                .mount(&server)
+                .await;
+        });
+        assert_eq!(
+            restricted(&keys(&["RHEL-400", "RHEL-500", "RHEL-600"]), true),
+            [Restricted::new("RHEL-500".into(), None)]
+        );
+        // Nothing to ask, and a query Jira refuses.
+        assert!(restricted(&[], true).is_empty());
+        assert!(restricted(&keys(&["RHEL-9"]), true).is_empty());
     }
 }

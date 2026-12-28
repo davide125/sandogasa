@@ -61,6 +61,23 @@ let versions = client.project_versions("RHEL").await?;
 # }
 ```
 
+An issue the credentials cannot read still has a rough filing date:
+`filed_between(key)` brackets it by the nearest issues that can be read,
+since a project's keys are numbered in the order they are created. It
+asks one query per window, widening until those on each side are within a
+day of each other:
+
+```rust
+# use sandogasa_jira::JiraClient;
+# async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+let client = JiraClient::new("https://redhat.atlassian.net");
+if let Some(when) = client.filed_between("RHEL-300046").await? {
+    println!("filed {when}"); // between 2026-11-03 17:21 and 18:58 UTC
+}
+# Ok(())
+# }
+```
+
 Filing needs credentials that may create issues in the project.
 `create_metadata(project, issue_type)` lists the fields that issue
 type takes, which are required, and what a choice field accepts;

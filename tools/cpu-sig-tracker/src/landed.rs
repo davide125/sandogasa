@@ -47,6 +47,8 @@ pub struct Landed {
     /// link is a person's statement, so it is a doubt to settle, never
     /// what the change landed by.
     pub replacing: Replacing,
+    /// The RHEL issues named by the stock commit that names the change.
+    pub stock_keys: Vec<String>,
 }
 
 /// What [`landed_by`] decided: what says the change is in stock, what
@@ -309,6 +311,7 @@ pub fn landed(
             Err(_) => {}
         }
     }
+    let mut stock_keys = Vec::new();
     let (stock_commit, stock_commit_dated) = if mr_state.as_deref() == Some("merged") {
         (None, None)
     } else {
@@ -317,6 +320,7 @@ pub fn landed(
             Ok(commits) => match find_evidence_commit(&commits, &tokens) {
                 Some((c, token)) => {
                     let short = &c.id[..c.id.len().min(8)];
+                    stock_keys = crate::jira::rhel_keys(&c.message);
                     (
                         Some(format!(
                             "stock commit {short} ({}) names {token}",
@@ -384,6 +388,7 @@ pub fn landed(
         on: d.on,
         summary: d.summary,
         replacing,
+        stock_keys,
     }
 }
 
@@ -780,6 +785,7 @@ mod tests {
         );
         assert_eq!(l.mr_state.as_deref(), Some("opened"));
         assert_eq!(l.mr_title.as_deref(), Some("Fix RHEL-1234"));
+        assert_eq!(l.stock_keys, ["RHEL-1234"]);
         let patches = l.patches.as_ref().unwrap();
         assert!(patches.all_carried(), "{patches:?}");
         assert_eq!(patches.matched[0].1, "x-fix.patch");

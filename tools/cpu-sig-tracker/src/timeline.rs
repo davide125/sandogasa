@@ -110,6 +110,10 @@ pub struct Row {
     /// How the stock fix was identified.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stock_fix_by: Option<String>,
+    /// The restricted RHEL issues named by the stock commits the fix was
+    /// found by, and when each was filed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub restricted: Vec<crate::jira::Restricted>,
     pub rhel_advisory: Option<String>,
     pub rhel_available: Option<String>,
     /// A stock build past the SIG's went compose-bound while the SIG
@@ -186,6 +190,8 @@ pub struct Sources {
     /// of the one that replaced it.
     pub replacing: Replacing,
     pub replacing_commits: Vec<String>,
+    /// The restricted RHEL issues those commits name.
+    pub restricted: Vec<crate::jira::Restricted>,
     pub jira_created: Option<String>,
     pub jira_resolved: Option<String>,
     pub rhel: Option<(String, String)>,
@@ -315,11 +321,13 @@ fn gather(issue: &gitlab::Issue, package: &str, release: &str, verbose: bool) ->
     }
     // The commit naming the change, and the stock builds' sources.
     let tokens = evidence_tokens(&body, &issue.title, &mr_title, &mr_branch);
+    let mut stock_keys = Vec::new();
     if let Ok(commits) = gitlab::client(&base, &format!("redhat/centos-stream/rpms/{package}"))
         .and_then(|c| c.branch_commits(release))
         && let Some((c, t)) = find_evidence_commit(&commits, &tokens)
     {
         s.evidence = Some((c.id.clone(), t.to_string(), c.committed_date.clone()));
+        stock_keys = crate::jira::rhel_keys(&c.message);
         s.stock_sources = sources_until_built(
             &s.stream,
             release,
@@ -335,7 +343,11 @@ fn gather(issue: &gitlab::Issue, package: &str, release: &str, verbose: bool) ->
         s.replacing = crate::replacing::find(client, project, mr, None);
         if let Some(new) = s.replacing.merged() {
             match client.merge_request_commits(new.iid) {
-                Ok(commits) => s.replacing_commits = commits.into_iter().map(|c| c.id).collect(),
+                Ok(commits) => {
+                    let messages: Vec<&str> = commits.iter().map(|c| c.message.as_str()).collect();
+                    stock_keys = crate::jira::rhel_keys(&messages.join("\n"));
+                    s.replacing_commits = commits.into_iter().map(|c| c.id).collect();
+                }
                 Err(e) if verbose => {
                     eprintln!("[timeline] cannot read {}'s commits: {e}", new.reference)
                 }
@@ -349,6 +361,7 @@ fn gather(issue: &gitlab::Issue, package: &str, release: &str, verbose: bool) ->
             );
         }
     }
+    s.restricted = crate::jira::restricted(&stock_keys, verbose);
     // Red Hat's advisory for the CVE, for this RHEL major.
     s.cve = tokens.iter().find(|t| t.starts_with("CVE-")).cloned();
     if let Some(cve) = &s.cve {
@@ -437,6 +450,7 @@ pub fn assemble(issue: &gitlab::Issue, package: &str, release: &str, s: &Sources
             .find(|l| TYPE_LABELS.contains(&l.as_str()))
             .cloned(),
         reason: s.cve.clone(),
+        restricted: s.restricted.clone(),
         issue_url: issue.web_url.clone(),
         issue_filed: s.issue_created.as_deref().and_then(rfc3339_day),
         issue_closed: s.issue_closed.as_deref().and_then(rfc3339_day),
@@ -730,6 +744,10 @@ pub fn render(rows: &[Row]) -> String {
                 .map(|b| format!(" ({b})"))
                 .unwrap_or_default()
         ));
+        if !r.restricted.is_empty() {
+            out.push("    the stock commit names:".to_string());
+            out.extend(r.restricted.iter().map(|i| format!("      {i}")));
+        }
         out.push(format!(
             "    RHEL: {} {}",
             dash(&r.rhel_advisory),
@@ -1356,6 +1374,7 @@ esac
         sandogasa_koji::set_stand_in(Some(script));
         let _env = crate::test_support::EnvGuard::new(&[
             ("CPU_SIG_TRACKER_GITLAB_BASE", &server.uri()),
+            ("CPU_SIG_TRACKER_JIRA_BASE", &server.uri()),
             ("GITLAB_TOKEN", "test-token"),
             ("XDG_CONFIG_HOME", &dir.path().to_string_lossy()),
         ]);
@@ -1421,7 +1440,8 @@ esac
             ),
             (
                 "merge_requests/54/commits",
-                serde_json::json!([{"id": "c90406d8aa", "title": "update to 2.56.1"}]),
+                serde_json::json!([{"id": "c90406d8aa", "title": "update to 2.56.1",
+                    "message": "update to 2.56.1\n\nResolves: RHEL-327702, RHEL-313534"}]),
             ),
             (
                 "repository/commits",
@@ -1435,6 +1455,21 @@ esac
                     .mount(&server),
             );
         }
+        // RHEL-313534 can be read; the other is dated by its neighbors.
+        rt.block_on(
+            Mock::given(method("GET"))
+                .and(path("/rest/api/2/search/jql"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "isLast": true,
+                    "issues": [
+                        {"key": "RHEL-313534", "fields": {"summary": "", "status": {"name": ""},
+                            "created": "2026-11-24T09:00:00.000+0000"}},
+                        {"key": "RHEL-327703", "fields": {"summary": "", "status": {"name": ""},
+                            "created": "2026-12-11T09:00:00.000+0000"}}
+                    ]
+                })))
+                .mount(&server),
+        );
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("koji.sh");
         std::fs::write(
@@ -1455,6 +1490,7 @@ esac
         sandogasa_koji::set_stand_in(Some(script));
         let _env = crate::test_support::EnvGuard::new(&[
             ("CPU_SIG_TRACKER_GITLAB_BASE", &server.uri()),
+            ("CPU_SIG_TRACKER_JIRA_BASE", &server.uri()),
             ("GITLAB_TOKEN", "test-token"),
             ("XDG_CONFIG_HOME", &dir.path().to_string_lossy()),
         ]);
@@ -1464,6 +1500,14 @@ esac
         let r = row(&s);
         assert_eq!(r.stock_fix.as_deref(), Some("git-2.56.1-1.el10"));
         assert_eq!(r.stock_available.as_deref(), Some("2026-12-17"));
+        assert!(
+            render(std::slice::from_ref(&r)).contains(
+                "    the stock commit names:\n      RHEL-327702 (restricted, filed between \
+                 2026-11-24 09:00 and 2026-12-11 09:00 UTC)\n    RHEL:"
+            ),
+            "{}",
+            render(&[r])
+        );
         assert_eq!(
             r.stock_fix_by.as_deref(),
             Some("built from git!54, linked when git!32 was closed")

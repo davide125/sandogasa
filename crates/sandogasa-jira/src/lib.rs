@@ -13,6 +13,6 @@ pub mod models;
 
 pub use client::{JiraClient, cloud_id, gateway_url};
 pub use models::{
-    Comment, CommentAuthor, CreatedIssue, FieldMeta, Issue, IssueLink, LinkedIssue, Myself,
-    NewIssue, Version,
+    Comment, CommentAuthor, CreatedIssue, FieldMeta, FiledBetween, Issue, IssueLink, LinkedIssue,
+    Myself, NewIssue, Version,
 };
