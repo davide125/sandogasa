@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### fedora-cve-triage compares epochs for EPEL Next (breaking)
+
+`fedora-cve-triage` judges an `[epel-all]` bug on EPEL Next only when
+EPEL Next's build of the package outranks EPEL's, as `dnf` would choose
+between them. It compared version and release but not the epoch, so with
+`foo-1:1.0-1.el9` in EPEL 9 and `foo-2.0-1.el9.next` in EPEL 9 Next, it
+judged the bug by a build that nobody gets: `dnf` installs EPEL's.
+
+The epochs Koji's hub gives are now compared first. When the hub cannot
+be reached and the `koji` command is asked instead, which prints no
+epoch, versions and releases are compared as before.
+
+Breaking for users of `sandogasa-kojihub`: `LatestBuild` has a new
+field, `epoch`, and is now `#[non_exhaustive]`, so code outside the
+crate can no longer build one with a struct literal, or match it without
+`..`. Reading its fields works as before (Fixes #136).
+
 ### dbranch's help and man page describe the whole tool
 
 `dbranch --help` and the man page said only that `dbranch` propagates a

@@ -40,8 +40,8 @@ credentials and no `koji` CLI required (contrast with
     dependency, comparison included (`libfoo >= 1.2`), for a
     dependency solver.
   - `latest_builds(tag, packages)` — each package's newest build in a
-    tag (NVR and completion time), following inheritance, through one
-    `multiCall` of `getLatestBuilds`.
+    tag (NVR, epoch and completion time), following inheritance,
+    through one `multiCall` of `getLatestBuilds`.
   - `tag_created(tag)` — when a tag was created, from its
     configuration history (`queryHistory`).
   - `packages_first_listed(packages)` — when each package was first

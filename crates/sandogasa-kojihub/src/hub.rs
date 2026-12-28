@@ -382,6 +382,7 @@ impl HubClient {
                     let b = v.as_array()?.first()?;
                     Some(LatestBuild {
                         nvr: b.get("nvr")?.as_str()?.to_string(),
+                        epoch: b.get("epoch").and_then(Value::as_int),
                         completion_ts: b
                             .get("completion_time")
                             .and_then(Value::as_str)
@@ -754,8 +755,12 @@ fn task_from_value(v: &Value) -> Result<HubTask, Error> {
 
 /// A tag's newest build of a package.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct LatestBuild {
     pub nvr: String,
+    /// The build's epoch, which its NVR does not show; `None` for a
+    /// build without one, which RPM compares as epoch 0.
+    pub epoch: Option<i64>,
     /// When the build finished, as a unix time, if the hub said.
     pub completion_ts: Option<f64>,
 }
@@ -1265,10 +1270,15 @@ mod tests {
         let body = response(
             "<value><array><data><value><array><data><value><struct>\
              <member><name>nvr</name><value><string>asterisk-24.0.0-3.fc46</string></value></member>\
+             <member><name>epoch</name><value><nil/></value></member>\
              <member><name>completion_time</name>\
              <value><string>2026-11-06 10:00:00.500000+00:00</string></value></member>\
              </struct></value></data></array></value></data></array></value>\
-             <value><array><data><value><array><data></data></array></value></data></array></value>",
+             <value><array><data><value><array><data></data></array></value></data></array></value>\
+             <value><array><data><value><array><data><value><struct>\
+             <member><name>nvr</name><value><string>bind-9.18.41-1.fc46</string></value></member>\
+             <member><name>epoch</name><value><int>32</int></value></member>\
+             </struct></value></data></array></value></data></array></value>",
         );
         block_on(
             Mock::given(method("POST"))
@@ -1280,22 +1290,37 @@ mod tests {
         );
         let hub = HubClient::new(&server.uri());
         let got = hub
-            .latest_builds("f46-updates-candidate", &["asterisk".into(), "ical".into()])
+            .latest_builds(
+                "f46-updates-candidate",
+                &["asterisk".into(), "ical".into(), "bind".into()],
+            )
             .unwrap();
         assert_eq!(
             got[0].as_ref().unwrap(),
             &Some(LatestBuild {
                 nvr: "asterisk-24.0.0-3.fc46".into(),
+                epoch: None,
                 // 2026-11-06 10:00:00.5 UTC.
                 completion_ts: Some(1_793_959_200.5),
             })
         );
         assert_eq!(got[1].as_ref().unwrap(), &None);
+        assert_eq!(
+            got[2].as_ref().unwrap(),
+            &Some(LatestBuild {
+                nvr: "bind-9.18.41-1.fc46".into(),
+                epoch: Some(32),
+                completion_ts: None,
+            })
+        );
         // Nothing asked, nothing sent.
         assert!(hub.latest_builds("t", &[]).unwrap().is_empty());
         // The same call, one package across tags.
         let got = hub
-            .latest_in_tags(&["a-release".into(), "b-release".into()], "asterisk")
+            .latest_in_tags(
+                &["a-release".into(), "b-release".into(), "c-release".into()],
+                "asterisk",
+            )
             .unwrap();
         assert_eq!(
             got[0].as_ref().unwrap().as_ref().unwrap().nvr,
@@ -1559,5 +1584,101 @@ mod tests {
         let hub = HubClient::new(&server.uri());
         let hosts = hub.list_hosts().unwrap();
         assert_eq!(hosts, vec![(643, "buildvm-ppc64le-01.iad2".to_string())]);
+    }
+
+    #[test]
+    fn hosts_come_back_with_the_arches_the_hub_reports() {
+        use wiremock::matchers::{body_string_contains, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = block_on(MockServer::start());
+        // The second has no id to file it under, the third no arches.
+        let body = "<?xml version='1.0'?><methodResponse><params><param>\
+             <value><array><data>\
+             <value><struct>\
+             <member><name>id</name><value><int>643</int></value></member>\
+             <member><name>name</name><value><string>builder-a</string></value></member>\
+             <member><name>arches</name><value><string>x86_64 i386</string></value></member>\
+             </struct></value>\
+             <value><struct>\
+             <member><name>name</name><value><string>builder-b</string></value></member>\
+             </struct></value>\
+             <value><struct>\
+             <member><name>id</name><value><int>7</int></value></member>\
+             <member><name>name</name><value><string>builder-c</string></value></member>\
+             </struct></value>\
+             </data></array></value></param></params></methodResponse>";
+        block_on(
+            Mock::given(method("POST"))
+                .and(body_string_contains("listHosts"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .mount(&server),
+        );
+        assert_eq!(
+            HubClient::new(&server.uri())
+                .list_hosts_with_arches()
+                .unwrap(),
+            [
+                (643, "builder-a".to_string(), "x86_64 i386".to_string()),
+                (7, "builder-c".to_string(), String::new()),
+            ]
+        );
+    }
+
+    #[test]
+    fn host_configurations_are_read_oldest_first_without_undated_ones() {
+        use wiremock::matchers::{body_string_contains, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = block_on(MockServer::start());
+        let row = |fields: &str| format!("<value><struct>{fields}</struct></value>");
+        let field = |name: &str, value: &str| {
+            format!("<member><name>{name}</name><value>{value}</value></member>")
+        };
+        let rows = [
+            // Current: an int timestamp and capacity, never revoked.
+            row(&[
+                field("host_id", "<int>7</int>"),
+                field("host.name", "<string>builder-a</string>"),
+                field("arches", "<string>s390x</string>"),
+                field("enabled", "<boolean>1</boolean>"),
+                field("capacity", "<int>6</int>"),
+                field("create_ts", "<int>2000</int>"),
+                field("revoke_ts", "<nil/>"),
+            ]
+            .concat()),
+            // Its earlier revision, as doubles.
+            row(&[
+                field("host_id", "<int>7</int>"),
+                field("enabled", "<boolean>0</boolean>"),
+                field("capacity", "<double>2.5</double>"),
+                field("create_ts", "<double>1000.5</double>"),
+                field("revoke_ts", "<double>2000.0</double>"),
+            ]
+            .concat()),
+            // No creation time, and no host: neither can be placed.
+            row(&field("host_id", "<int>8</int>")),
+            row(&field("create_ts", "<int>1</int>")),
+        ]
+        .concat();
+        let body = format!(
+            "<?xml version='1.0'?><methodResponse><params><param><value><struct>\
+             <member><name>host_config</name><value><array><data>{rows}</data></array></value>\
+             </member></struct></value></param></params></methodResponse>"
+        );
+        block_on(
+            Mock::given(method("POST"))
+                .and(body_string_contains("queryHistory"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .mount(&server),
+        );
+        let got = HubClient::new(&server.uri()).host_config_history().unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].create_ts, got[0].revoke_ts), (1000.5, Some(2000.0)));
+        assert_eq!((got[0].enabled, got[0].capacity), (false, Some(2.5)));
+        assert_eq!((got[1].create_ts, got[1].revoke_ts), (2000.0, None));
+        assert_eq!((got[1].enabled, got[1].capacity), (true, Some(6.0)));
+        assert_eq!(got[1].name.as_deref(), Some("builder-a"));
+        assert_eq!(got[1].arches.as_deref(), Some("s390x"));
     }
 }
