@@ -55,6 +55,26 @@ version prints `INFO:` lines about its own model for a valid file too,
 and `dbranch` took any output for a problem. It now leaves those lines
 out, and lists the problems under the warning.
 
+### fedora-cve-triage finds a library NVD names with hyphens
+
+`fedora-cve-triage run` skipped bug 2382340 (CVE-2025-53816, a 7-Zip
+flaw filed against `p7zip` in EPEL 8) with "Fedora has no package named
+like 7-zip": NVD's CPE data spells the library `7-zip`, while Fedora and
+EPEL package it as `7zip`.
+
+When NVD's name finds no package, the `bundled-library` check now also
+looks for it without the hyphens. A library found only that way is
+claimed only when the component links it; otherwise the check notes the
+bug for a person to review, since the component may be a fork or port
+of the library. `p7zip` is a port of 7-Zip that neither bundles nor
+links Fedora's `7zip`, so its bug gets that note rather than an offer
+to close it. A suffix rule (a component named like the library plus a
+short prefix) was weighed and left out: over Fedora rawhide, EPEL 10
+and EPEL 8 it matched 294 pairs, nearly all unrelated, such as `gzip`
+and `zip` or `cmake` and `make`. Only 4 packaged names become another
+packaged name without their hyphens, and those are found under their
+own spelling first (Fixes #310).
+
 ### dbranch checks for dput-ng before a Debusine upload
 
 `dbranch update --debusine` and `rebuild --debusine` built and linted the
