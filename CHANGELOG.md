@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### cpu-sig-tracker follows a closed merge request to its replacement
+
+`cpu-sig-tracker timeline` reported no stock fix for `git` on c10s,
+although the CVE fixes had reached stock. The SIG's merge request was
+closed with a comment linking the maintainer's own, a rebase to 2.56.1
+that merged on 2026-12-16 and names none of the CVEs or RHEL issues, so
+no commit in stock could be matched to the change.
+
+When the SIG's merge request was closed without merging and nothing else
+says the change is in stock, the comments made at closing are now
+searched for a link to another merge request of the same project and
+branch. `timeline` takes the build made from it as the stock fix and says
+so. `ping`, `retire`, `status` and `untag` show the link but don't count
+it as proof: `retire` and `untag` still need a person's word or
+`--force`, and `status` suggests `check-replacement`, a new value, once
+the replacement has merged and stock's build is past the SIG's
+(Resolves #423).
+
 ### dbranch checks the packages before an upload that goes through NEW
 
 `dbranch update` and `rebuild` built a package new to the archive and

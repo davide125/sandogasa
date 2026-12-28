@@ -15,6 +15,7 @@
 use crate::gitlab;
 use crate::patches::{Comparison, PatchFile};
 use crate::ping::{evidence_tokens, find_evidence_commit};
+use crate::replacing::Replacing;
 use crate::status::{parse_mr_line, scan_mr_url_in_body};
 
 /// What is known about whether the change reached stock, and the MR it
@@ -41,6 +42,11 @@ pub struct Landed {
     /// merge, or Jira's resolution when only Jira decided.
     pub on: Option<chrono::NaiveDate>,
     pub summary: Option<String>,
+    /// The merge requests linked when the MR was closed unmerged,
+    /// looked for only when nothing says the change is in stock. A
+    /// link is a person's statement, so it is a doubt to settle, never
+    /// what the change landed by.
+    pub replacing: Replacing,
 }
 
 /// What [`landed_by`] decided: what says the change is in stock, what
@@ -272,6 +278,8 @@ pub fn landed(
     let mut mr_branch = String::new();
     let mut merged_on = None;
     let mut patches = None;
+    let mut upstream = None;
+    let mut source = None;
     if let Some(url) = &mr_url {
         match gitlab::parse_mr_url(url) {
             Ok((_, project, iid)) => match gitlab::reader(&base, &project) {
@@ -285,12 +293,14 @@ pub fn landed(
                                 .merged_at
                                 .as_deref()
                                 .and_then(crate::utils::parse_iso_date);
+                            upstream = Some(mr);
                         }
                         Err(e) if verbose => eprintln!("[cpu-sig-tracker] cannot read {url}: {e}"),
                         Err(_) => {}
                     }
                     patches =
                         compare_patches(&client, iid, &base, &stock_project, release, verbose);
+                    source = Some((client, project));
                 }
                 Err(e) if verbose => eprintln!("[cpu-sig-tracker] cannot read {url}: {e}"),
                 Err(_) => {}
@@ -358,16 +368,39 @@ pub fn landed(
         jira_fixed,
         jira_on,
     });
+    let replacing = match (&upstream, &source) {
+        (Some(mr), Some((client, project))) if d.by.is_none() => {
+            crate::replacing::find(client, project, mr, None)
+        }
+        _ => Replacing::default(),
+    };
     Landed {
         mr_url,
         mr_title: (!mr_title.is_empty()).then_some(mr_title),
         mr_state,
         by: d.by,
-        doubt: d.doubt,
+        doubt: with_replacing(d.doubt, &replacing),
         patches,
         on: d.on,
         summary: d.summary,
+        replacing,
     }
+}
+
+/// `doubt` with what was linked when the MR was closed, for a person to
+/// check.
+fn with_replacing(doubt: Option<String>, replacing: &Replacing) -> Option<String> {
+    let Some(linked) = replacing.describe() else {
+        return doubt;
+    };
+    let linked = match replacing.merged() {
+        Some(_) => format!("{linked}: check that it carries the change"),
+        None => linked,
+    };
+    Some(match doubt {
+        Some(d) => format!("{d}; {linked}"),
+        None => format!("nothing in stock names the change, but {linked}"),
+    })
 }
 
 /// The patches merge request `iid` adds against those on stock's
@@ -752,5 +785,103 @@ mod tests {
         assert_eq!(patches.matched[0].1, "x-fix.patch");
         assert!(l.by.is_some(), "{l:?}");
         assert!(l.on.is_some(), "{l:?}");
+    }
+
+    #[test]
+    fn a_link_from_the_closed_mr_is_a_doubt_to_settle_never_evidence() {
+        let linked = |state: &str| Replacing {
+            closed: "git!32".into(),
+            opened_at: None,
+            linked: vec![crate::replacing::LinkedMr {
+                iid: 54,
+                reference: "git!54".into(),
+                url: String::new(),
+                title: "Update to 2.56.1".into(),
+                state: state.into(),
+                merged_at: None,
+            }],
+        };
+        let alone = with_replacing(None, &linked("merged")).unwrap();
+        assert!(
+            alone.starts_with("nothing in stock names the change, but git!54")
+                && alone.ends_with("check that it carries the change"),
+            "{alone}"
+        );
+        let open = with_replacing(None, &linked("opened")).unwrap();
+        assert!(open.ends_with("linked when git!32 was closed"), "{open}");
+        let missing = Some("stock does not carry fix.patch".to_string());
+        assert!(
+            with_replacing(missing.clone(), &linked("merged"))
+                .unwrap()
+                .starts_with("stock does not carry fix.patch; git!54")
+        );
+        assert_eq!(
+            with_replacing(missing.clone(), &Replacing::default()),
+            missing
+        );
+        // Shown, and neither `untag` nor `retire` passes on it.
+        let l = Landed {
+            doubt: Some(alone.clone()),
+            ..Default::default()
+        };
+        assert!(matches!(crate::untag::precondition(&l), Check::Fail(why) if why == alone));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_closed_mr_s_replacement_is_read_from_gitlab() {
+        use crate::replacing::tests::{closing_note, git_32, git_54};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(MockServer::start());
+        let stock = "/api/v4/projects/redhat%2Fcentos-stream%2Frpms%2Fgit";
+        for (at, body) in [
+            ("merge_requests/32", git_32()),
+            ("merge_requests/32/diffs", serde_json::json!([])),
+            (
+                "merge_requests/32/notes",
+                serde_json::json!([closing_note()]),
+            ),
+            (
+                "merge_requests",
+                serde_json::json!([git_54("merged", "c10s")]),
+            ),
+            (
+                "repository/commits",
+                serde_json::json!([{"id": "c90406d8", "title": "update to 2.56.1"}]),
+            ),
+        ] {
+            rt.block_on(
+                Mock::given(method("GET"))
+                    .and(path(format!("{stock}/{at}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                    .mount(&server),
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let _env = crate::test_support::EnvGuard::new(&[
+            ("CPU_SIG_TRACKER_GITLAB_BASE", &server.uri()),
+            ("GITLAB_TOKEN", "test-token"),
+            ("XDG_CONFIG_HOME", &dir.path().to_string_lossy()),
+        ]);
+        let issue: gitlab::Issue = serde_json::from_value(serde_json::json!({
+            "iid": 1, "title": "git: 2.47.3 → 2.52.1", "state": "opened",
+            "description": "- **MR**: [Update](https://gitlab.com/redhat/centos-stream/rpms/git/-/merge_requests/32)\n\
+                            - **JIRA**: [RHEL-306261](https://issues.redhat.com/browse/RHEL-306261)\n",
+            "web_url": "https://gitlab.com/CentOS/proposed_updates/rpms/git/-/issues/1",
+            "labels": ["c10s"], "assignees": []
+        }))
+        .unwrap();
+        let ask = |fixed| {
+            let jira = JiraFacts { fixed, on: None };
+            landed(&issue, "git", "c10s", None, None, jira, true)
+        };
+        let l = ask(None);
+        assert_eq!(l.by, None);
+        assert!(l.doubt.as_deref().unwrap().contains("git!54"), "{l:?}");
+        assert_eq!(l.replacing.merged().map(|m| m.iid), Some(54));
+        // Settled by Jira, it is not looked for.
+        assert!(ask(Some("RHEL-306261 — Done-Errata")).replacing.is_empty());
     }
 }

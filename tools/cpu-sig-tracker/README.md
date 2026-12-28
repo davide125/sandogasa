@@ -624,7 +624,7 @@ one, or its `-testing` one, marked `(testing)`, when there is no
 Stream NVR, and a suggested next action (`in-progress`, `in-testing`
 for a build only in `-testing`, `rebase`, `untag-candidate`,
 `retire-issue`, `not-yet-tagged`, `awaiting-stock`, `not-in-stock`,
-`jira-declined`, `jira-unverified`, `no-jira`, or `—` once closed with
+`check-replacement`, `jira-declined`, `jira-unverified`, `no-jira`, or `—` once closed with
 no build tagged). A fix taken from another distribution (a
 `- **Source**:` line in place of the MR) needs no RHEL issue, so it is
 never `no-jira`, and is judged by its build and by stock's commits
@@ -642,6 +642,19 @@ the SIG's is `awaiting-stock`; any missing is `not-in-stock`, whatever
 Jira or stock's commit messages say. The evidence is printed under the
 table and in `--json` (`landed`). An update adding no patches (a
 spec-only change) is judged by its RHEL issues and stock's history.
+
+When none of that says the change is in stock and the merge request was
+closed without merging, the comments people made within a day of the
+closing are searched for the merge request that replaces it: one in the
+same project and for the same branch. The link is a person's statement,
+not proof that the change is in, so `status`, `ping`, `retire` and
+`untag` show it and leave the decision to you. Once the replacement has
+merged and stock's build is past the SIG's, the suggestion is
+`check-replacement`: look whether it carries the change, then `untag`
+or rebase. When several are linked, or the one linked merged before the
+SIG's merge request was opened, they are listed and none is chosen.
+Reading comments needs a GitLab token; without one, a warning says the
+replacement could not be looked for.
 
 Each RHEL issue is judged by what its resolution says, not by having
 one: **fixed** is a resolution meaning fixed (`Done`, …) with a fix
@@ -793,7 +806,9 @@ recorded on the issue (`retire --reason landed --stock-fix`, or a
 `- **Stock fix**: <nvr>` line written by hand on an older issue); else
 the build made from the stock commit that names the change, the way
 `ping` and `retire` read evidence; else the first compose-bound build
-after that commit (or after the MR merged). Each row says which. A
+after that commit (or after the MR merged); else, for an MR closed with
+a link to the one that replaces it (see `status`), the build made from
+that one once it merged. Each row says which. A
 change none of that settles says so, and how to record what you
 establish. `--csv` has the spreadsheet's columns plus the spans;
 `--json` everything.

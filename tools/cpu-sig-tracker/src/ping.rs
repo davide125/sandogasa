@@ -276,6 +276,9 @@ pub struct Row {
     /// When the MR was merged or closed (RFC 3339).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mr_closed_at: Option<String>,
+    /// The merge requests linked when the MR was closed unmerged.
+    #[serde(skip_serializing_if = "crate::replacing::Replacing::is_empty")]
+    pub mr_replacing: crate::replacing::Replacing,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_nvr: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -777,6 +780,12 @@ fn scan(args: &PingArgs) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
                         None
                     }
                 };
+            let mr_replacing = match (mr, &project) {
+                (Some(m), Some(p)) if landed_evidence.is_none() => {
+                    crate::replacing::find(&gitlab::client(&base, p)?, p, m, Some(mr_notes))
+                }
+                _ => Default::default(),
+            };
             let facts = Facts {
                 mr_state: mr.map_or("none", |m| m.state.as_str()),
                 has_conflicts: mr.and_then(|m| m.has_conflicts).unwrap_or(false),
@@ -904,6 +913,7 @@ fn scan(args: &PingArgs) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
                         .map(|u| u.username.clone())
                 }),
                 mr_closed_at: mr.and_then(|m| m.merged_at.clone().or(m.closed_at.clone())),
+                mr_replacing,
                 release_nvr: facts.release_nvr.map(str::to_string),
                 testing_nvr: facts.testing_nvr.map(str::to_string),
                 stream_nvr: facts.stream_nvr.map(str::to_string),
@@ -1124,7 +1134,12 @@ fn closed_line(r: &Row) -> String {
             r.release
         ),
     };
-    format!("{}{who}{when} — {verdict}", r.mr_state)
+    let linked = r
+        .mr_replacing
+        .describe()
+        .map(|d| format!("; {d}"))
+        .unwrap_or_default();
+    format!("{}{who}{when}{linked} — {verdict}", r.mr_state)
 }
 
 /// One block per change: the action and whose it is, the builds, and
@@ -1778,6 +1793,7 @@ mod tests {
                 mr_merge_status: None,
                 mr_closed_by: None,
                 mr_closed_at: None,
+                mr_replacing: Default::default(),
                 release_nvr: Some(PU.into()),
                 testing_nvr: None,
                 stream_nvr: Some(stream.into()),
@@ -1997,6 +2013,7 @@ mod tests {
             mr_merge_status: Some("mergeable".into()),
             mr_closed_by: None,
             mr_closed_at: None,
+            mr_replacing: Default::default(),
             release_nvr: Some(PU.into()),
             testing_nvr: Some(PU.into()),
             stream_nvr: Some("PackageKit-1.2.8-9.el10".into()),
@@ -2069,6 +2086,7 @@ mod tests {
                 mr_merge_status: None,
                 mr_closed_by: Some("hughsie".into()),
                 mr_closed_at: Some("2026-04-27T10:00:00Z".into()),
+                mr_replacing: Default::default(),
                 release_nvr: f.release_nvr.map(str::to_string),
                 testing_nvr: None,
                 stream_nvr: stream_nvr.map(str::to_string),
@@ -2098,6 +2116,28 @@ mod tests {
         );
         let out = render(&[row(None)]);
         assert!(out.contains("no build to compare"), "{out}");
+        // Closed for another MR, which is named and proves nothing.
+        let mut replaced = row(Some("PackageKit-1.2.8-10.el10"));
+        replaced.mr_replacing = crate::replacing::Replacing {
+            closed: "PackageKit!13".into(),
+            opened_at: None,
+            linked: vec![crate::replacing::LinkedMr {
+                iid: 14,
+                reference: "PackageKit!14".into(),
+                url: String::new(),
+                title: "Rebase".into(),
+                state: "opened".into(),
+                merged_at: None,
+            }],
+        };
+        let out = render(&[replaced]);
+        assert!(
+            out.contains(
+                "on 2026-04-27; PackageKit!14 (\"Rebase\", still open), linked when \
+                 PackageKit!13 was closed — stock"
+            ),
+            "{out}"
+        );
     }
 
     #[test]
@@ -2116,6 +2156,7 @@ mod tests {
             mr_merge_status: Some(f.merge_status.to_string()),
             mr_closed_by: None,
             mr_closed_at: None,
+            mr_replacing: Default::default(),
             release_nvr: f.release_nvr.map(str::to_string),
             testing_nvr: f.testing_nvr.map(str::to_string),
             stream_nvr: f.stream_nvr.map(str::to_string),

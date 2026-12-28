@@ -19,6 +19,7 @@ mod list_issues;
 mod mr;
 mod patches;
 mod ping;
+mod replacing;
 mod retire;
 mod secrets;
 mod status;

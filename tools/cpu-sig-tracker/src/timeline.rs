@@ -19,7 +19,9 @@
 //! The "expected fix" a tracking issue names is a guess and is not
 //! used; the stock fix is the build made from the commit that names
 //! the change (the way `ping` and `retire` read evidence), or the
-//! first compose-bound stock build after that commit.
+//! first compose-bound stock build after that commit. When no commit
+//! names it and the SIG's MR was closed for another, the build made
+//! from that one is the fix ([`crate::replacing`]).
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -31,6 +33,7 @@ use sandogasa_rpmvercmp::compare_evr;
 use crate::dump_inventory::proposed_updates_tag;
 use crate::gitlab;
 use crate::ping::{evidence_tokens, find_evidence_commit};
+use crate::replacing::Replacing;
 use crate::status::{parse_mr_line, scan_mr_url_in_body};
 use crate::utils::gitlab_base;
 
@@ -178,6 +181,11 @@ pub struct Sources {
     pub evidence: Option<(String, String, Option<String>)>,
     /// Source commit of each stock build looked at, sha by NVR.
     pub stock_sources: BTreeMap<String, String>,
+    /// The merge requests linked when the MR was closed unmerged,
+    /// looked for only when no commit names the change, and the commits
+    /// of the one that replaced it.
+    pub replacing: Replacing,
+    pub replacing_commits: Vec<String>,
     pub jira_created: Option<String>,
     pub jira_resolved: Option<String>,
     pub rhel: Option<(String, String)>,
@@ -264,15 +272,17 @@ fn gather(issue: &gitlab::Issue, package: &str, release: &str, verbose: bool) ->
         .or_else(|| scan_mr_url_in_body(&body));
     let mut mr_title = String::new();
     let mut mr_branch = String::new();
+    let mut upstream = None;
     if let Some(url) = &mr_url
         && let Ok((_, project, iid)) = gitlab::parse_mr_url(url)
     {
-        match gitlab::client(&base, &project).and_then(|c| c.merge_request(iid)) {
-            Ok(mr) => {
+        match gitlab::client(&base, &project).and_then(|c| Ok((c.merge_request(iid)?, c))) {
+            Ok((mr, client)) => {
                 s.mr_created = mr.created_at.clone();
                 s.mr_merged = mr.merged_at.clone();
                 mr_title = mr.title.clone();
                 mr_branch = mr.source_branch.clone();
+                upstream = Some((mr, client, project));
             }
             Err(e) if verbose => eprintln!("[timeline] cannot read {url}: {e}"),
             Err(_) => {}
@@ -310,23 +320,33 @@ fn gather(issue: &gitlab::Issue, package: &str, release: &str, verbose: bool) ->
         && let Some((c, t)) = find_evidence_commit(&commits, &tokens)
     {
         s.evidence = Some((c.id.clone(), t.to_string(), c.committed_date.clone()));
-        // Which stock build was made from it: ask the hub for the
-        // source of each compose-bound build after the commit, newest
-        // last, and stop at the first match.
-        let after = c.committed_date.as_deref().and_then(rfc3339_to_naive);
-        for nvr in compose_bound(&s.stream, release)
-            .into_iter()
-            .filter(|(_, at)| after.is_none_or(|a| *at >= a))
-            .map(|(nvr, _)| nvr)
-            .take(6)
-        {
-            if let Ok(Some(sha)) = build_source_commit(&nvr, Some(STREAM_PROFILE)) {
-                let hit = sha.starts_with(&c.id) || c.id.starts_with(&sha);
-                s.stock_sources.insert(nvr, sha);
-                if hit {
-                    break;
+        s.stock_sources = sources_until_built(
+            &s.stream,
+            release,
+            std::slice::from_ref(&c.id),
+            c.committed_date.as_deref(),
+        );
+    }
+    // No commit names it: the MR it was closed for may carry it.
+    if s.evidence.is_none()
+        && s.recorded_fix.is_none()
+        && let Some((mr, client, project)) = &upstream
+    {
+        s.replacing = crate::replacing::find(client, project, mr, None);
+        if let Some(new) = s.replacing.merged() {
+            match client.merge_request_commits(new.iid) {
+                Ok(commits) => s.replacing_commits = commits.into_iter().map(|c| c.id).collect(),
+                Err(e) if verbose => {
+                    eprintln!("[timeline] cannot read {}'s commits: {e}", new.reference)
                 }
+                Err(_) => {}
             }
+            s.stock_sources = sources_until_built(
+                &s.stream,
+                release,
+                &s.replacing_commits,
+                new.merged_at.as_deref(),
+            );
         }
     }
     // Red Hat's advisory for the CVE, for this RHEL major.
@@ -335,6 +355,42 @@ fn gather(issue: &gitlab::Issue, package: &str, release: &str, verbose: bool) ->
         s.rhel = rhel_advisory(cve, stream_major(release), verbose);
     }
     s
+}
+
+/// Which stock build was made from one of `commits`: the source commit
+/// of each compose-bound build since `after` (RFC 3339), oldest first,
+/// asked of the hub up to the first match.
+fn sources_until_built(
+    stream: &[TagEvent],
+    release: &str,
+    commits: &[String],
+    after: Option<&str>,
+) -> BTreeMap<String, String> {
+    let after = after.and_then(rfc3339_to_naive);
+    let mut sources = BTreeMap::new();
+    if commits.is_empty() {
+        return sources;
+    }
+    for nvr in compose_bound(stream, release)
+        .into_iter()
+        .filter(|(_, at)| after.is_none_or(|a| *at >= a))
+        .map(|(nvr, _)| nvr)
+        .take(6)
+    {
+        if let Ok(Some(sha)) = build_source_commit(&nvr, Some(STREAM_PROFILE)) {
+            let hit = commits.iter().any(|c| same_commit(c, &sha));
+            sources.insert(nvr, sha);
+            if hit {
+                break;
+            }
+        }
+    }
+    sources
+}
+
+/// Whether two hashes name one commit, either being abbreviated.
+fn same_commit(a: &str, b: &str) -> bool {
+    a.starts_with(b) || b.starts_with(a)
 }
 
 /// The compose-bound stock builds of a release, `(nvr, when)` oldest
@@ -446,7 +502,7 @@ pub fn assemble(issue: &gitlab::Issue, package: &str, release: &str, s: &Sources
         if let Some((nvr, _)) = s
             .stock_sources
             .iter()
-            .find(|(_, src)| src.starts_with(sha) || sha.starts_with(src.as_str()))
+            .find(|(_, src)| same_commit(src, sha))
         {
             stock_fix = bound.iter().find(|(n, _)| n == nvr).cloned();
             row.stock_fix_by = Some(format!(
@@ -469,6 +525,25 @@ pub fn assemble(issue: &gitlab::Issue, package: &str, release: &str, s: &Sources
     {
         stock_fix = Some(first.clone());
         row.stock_fix_by = Some("first compose-bound stock build after the MR merged".to_string());
+    } else if let Some(new) = s.replacing.merged() {
+        let linked = format!("linked when {} was closed", s.replacing.closed);
+        let built = s
+            .stock_sources
+            .iter()
+            .find(|(_, src)| s.replacing_commits.iter().any(|c| same_commit(src, c)))
+            .and_then(|(nvr, _)| bound.iter().find(|(n, _)| n == nvr));
+        if let Some(build) = built {
+            stock_fix = Some(build.clone());
+            row.stock_fix_by = Some(format!("built from {}, {linked}", new.reference));
+        } else if let Some(after) = new.merged_at.as_deref().and_then(rfc3339_to_naive)
+            && let Some(first) = bound.iter().find(|(_, at)| *at >= after)
+        {
+            stock_fix = Some(first.clone());
+            row.stock_fix_by = Some(format!(
+                "first compose-bound stock build after {} merged, {linked}",
+                new.reference
+            ));
+        }
     }
     if let Some((nvr, at)) = &stock_fix {
         row.stock_fix = Some(nvr.clone());
@@ -481,11 +556,15 @@ pub fn assemble(issue: &gitlab::Issue, package: &str, release: &str, s: &Sources
             row.stream_vs_rhel_days = Some((at.date() - r).num_days());
         }
     } else if s.evidence.is_none() && s.mr_merged.is_none() && s.recorded_fix.is_none() {
-        row.notes.push(
-            "no stock fix found: MR not merged, no stock commit names the change; \
+        let linked = s
+            .replacing
+            .describe()
+            .map(|d| format!("; {d}"))
+            .unwrap_or_default();
+        row.notes.push(format!(
+            "no stock fix found: MR not merged, no stock commit names the change{linked}; \
              `retire --reason landed --stock-fix <nvr>` records what you establish"
-                .to_string(),
-        );
+        ));
     }
 
     // The shadow: a compose-bound stock build past the SIG's, tagged
@@ -1311,6 +1390,102 @@ esac
         assert_eq!(
             print_rows(&timeline_args(false, false), Err("no GitLab".into())),
             ExitCode::FAILURE
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_closed_mr_s_replacement_is_followed_to_the_build_made_from_it() {
+        use crate::replacing::tests::{closing_note, git_32, git_54};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(MockServer::start());
+        let issue: gitlab::Issue = serde_json::from_value(serde_json::json!({
+            "iid": 1, "title": "git: 2.47.3 → 2.52.1", "state": "opened",
+            "description": "- **MR**: [Update](https://gitlab.com/redhat/centos-stream/rpms/git/-/merge_requests/32)\n",
+            "web_url": "https://gitlab.com/CentOS/proposed_updates/rpms/git/-/issues/1",
+            "labels": ["c10s"], "assignees": [], "created_at": "2026-11-13T12:00:00Z"
+        }))
+        .unwrap();
+        let stock = "/api/v4/projects/redhat%2Fcentos-stream%2Frpms%2Fgit";
+        for (at, body) in [
+            ("merge_requests/32", git_32()),
+            (
+                "merge_requests/32/notes",
+                serde_json::json!([closing_note()]),
+            ),
+            (
+                "merge_requests",
+                serde_json::json!([git_54("merged", "c10s")]),
+            ),
+            (
+                "merge_requests/54/commits",
+                serde_json::json!([{"id": "c90406d8aa", "title": "update to 2.56.1"}]),
+            ),
+            (
+                "repository/commits",
+                serde_json::json!([{"id": "c90406d8aa", "title": "update to 2.56.1"}]),
+            ),
+        ] {
+            rt.block_on(
+                Mock::given(method("GET"))
+                    .and(path(format!("{stock}/{at}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                    .mount(&server),
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("koji.sh");
+        std::fs::write(
+            &script,
+            r#"case "$*" in
+*"--profile cbs list-history"*)
+  echo "Fri Nov 13 10:00:00 2026 git-2.52.1-1~proposed.el10 tagged into proposed_updates10s-packages-main-release by me" ;;
+*"--profile stream list-history"*)
+  echo "Wed Dec 16 16:00:00 2026 git-2.56.1-1.el10 tagged into c10s-candidate by bot"
+  echo "Thu Dec 17 10:00:00 2026 git-2.56.1-1.el10 tagged into c10s-pending-signed by bot" ;;
+*"buildinfo -- git-2.56.1-1.el10"*)
+  echo "Source: git+https://gitlab.com/redhat/centos-stream/rpms/git#c90406d8aa" ;;
+*) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        sandogasa_koji::set_stand_in(Some(script));
+        let _env = crate::test_support::EnvGuard::new(&[
+            ("CPU_SIG_TRACKER_GITLAB_BASE", &server.uri()),
+            ("GITLAB_TOKEN", "test-token"),
+            ("XDG_CONFIG_HOME", &dir.path().to_string_lossy()),
+        ]);
+        let mut s = gather(&issue, "git", "c10s", true);
+        sandogasa_koji::set_stand_in(None);
+        let row = |s: &Sources| assemble(&issue, "git", "c10s", s);
+        let r = row(&s);
+        assert_eq!(r.stock_fix.as_deref(), Some("git-2.56.1-1.el10"));
+        assert_eq!(r.stock_available.as_deref(), Some("2026-12-17"));
+        assert_eq!(
+            r.stock_fix_by.as_deref(),
+            Some("built from git!54, linked when git!32 was closed")
+        );
+        // Built from a merge commit, which the MR does not list.
+        s.stock_sources.clear();
+        assert_eq!(
+            row(&s).stock_fix_by.as_deref(),
+            Some(
+                "first compose-bound stock build after git!54 merged, linked when git!32 was closed"
+            )
+        );
+        // Not merged: no fix yet, but it is named.
+        s.replacing.linked[0].state = "opened".into();
+        let r = row(&s);
+        assert_eq!(r.stock_fix, None);
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("no stock fix found") && n.contains("git!54")),
+            "{:?}",
+            r.notes
         );
     }
 

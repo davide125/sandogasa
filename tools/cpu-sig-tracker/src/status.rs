@@ -140,16 +140,19 @@ pub struct Row {
 
 /// The suggestion stock's evidence makes, which outranks Jira's: an
 /// untag once the change is in stock, a wait while stock carries the
-/// patches without having built past the SIG, and `not-in-stock` when
-/// stock lacks one of them. `None` when there is nothing to go on.
-fn landed_suggestion(l: &crate::landed::Landed) -> Option<&'static str> {
+/// patches without having built past the SIG, a look at the merge
+/// request that replaced the SIG's once that merged and stock's build is
+/// past the SIG's (`stock_past`; a rebase past it settles that), and
+/// `not-in-stock` when stock lacks one of the patches. `None` when there is nothing to go on.
+fn landed_suggestion(l: &crate::landed::Landed, stock_past: bool) -> Option<&'static str> {
     match (&l.by, &l.doubt) {
         (Some(_), _) => Some("untag-candidate"),
         (None, Some(_)) if l.patches.as_ref().is_some_and(|c| c.all_carried()) => {
             Some("awaiting-stock")
         }
-        (None, Some(_)) => Some("not-in-stock"),
-        (None, None) => None,
+        (None, _) if stock_past && l.replacing.merged().is_some() => Some("check-replacement"),
+        (None, Some(_)) if l.patches.is_some() => Some("not-in-stock"),
+        (None, _) => None,
     }
 }
 
@@ -440,7 +443,10 @@ pub(crate) fn build_report(args: &StatusArgs) -> Result<Report, Box<dyn std::err
                 )
             });
             let shipped = landed.as_ref().filter(|_| sig_nvr.is_some());
-            let suggestion = shipped.and_then(landed_suggestion).unwrap_or(suggestion);
+            let stock_past = stream_newer_than_proposed(sig_nvr.as_deref(), stream_nvr.as_deref());
+            let suggestion = shipped
+                .and_then(|l| landed_suggestion(l, stock_past))
+                .unwrap_or(suggestion);
             let landed_note = shipped.and_then(|l| l.by.clone().or(l.doubt.clone()));
             // The day it was fixed: what the issue records, else what the
             // evidence shows, else when Jira settled it, which can be
@@ -3008,18 +3014,39 @@ mod tests {
         };
         // PackageKit c10s: Jira declined, stock carries the patch.
         assert_eq!(
-            landed_suggestion(&l(Some("stock carries it"), None, Some(carried.clone()))),
+            landed_suggestion(
+                &l(Some("stock carries it"), None, Some(carried.clone())),
+                true
+            ),
             Some("untag-candidate")
         );
         assert_eq!(
-            landed_suggestion(&l(None, Some("not yet past"), Some(carried))),
+            landed_suggestion(&l(None, Some("not yet past"), Some(carried)), true),
             Some("awaiting-stock")
         );
         assert_eq!(
-            landed_suggestion(&l(None, Some("stock does not carry a"), Some(missing))),
+            landed_suggestion(
+                &l(None, Some("stock does not carry a"), Some(missing)),
+                true
+            ),
             Some("not-in-stock")
         );
-        assert_eq!(landed_suggestion(&l(None, None, None)), None);
+        assert_eq!(landed_suggestion(&l(None, None, None), true), None);
+        // git c10s: closed for a rebase, which merged or has not yet.
+        let mut replaced = l(None, Some("git!54 was linked"), None);
+        for (state, suggestion) in [("merged", Some("check-replacement")), ("opened", None)] {
+            replaced.replacing.linked = vec![crate::replacing::LinkedMr {
+                iid: 54,
+                reference: "git!54".into(),
+                url: String::new(),
+                title: "Update to 2.56.1".into(),
+                state: state.into(),
+                merged_at: None,
+            }];
+            assert_eq!(landed_suggestion(&replaced, true), suggestion);
+            // The SIG has rebased past it, or stock has not built it.
+            assert_eq!(landed_suggestion(&replaced, false), None);
+        }
     }
 
     #[test]
