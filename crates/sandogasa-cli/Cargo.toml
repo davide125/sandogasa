@@ -57,3 +57,8 @@ http = ["tls", "dep:reqwest", "dep:serde", "dep:tokio"]
 # Off by default and enabled as a dev-dependency by the tools, so
 # shipped binaries do not carry the roff renderer.
 man = ["dep:clap_mangen"]
+
+# For tests only: `explain::hold_output`, which has `cargo test` show the
+# output of a command only for a test that fails. Enabled as a
+# dev-dependency by the tools whose tests run commands.
+test-support = []

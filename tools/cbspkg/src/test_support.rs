@@ -97,6 +97,7 @@ impl Fixture {
         remote: &str,
         files: &[(&str, &str)],
     ) -> Self {
+        sandogasa_cli::explain::hold_output();
         let tmp = tempfile::tempdir().unwrap();
         let bin = tmp.path().join("bin");
         let home = tmp.path().join("home");

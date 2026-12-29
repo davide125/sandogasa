@@ -957,6 +957,7 @@ mod tests {
     /// Point the tool at `server` (when given), with fake tools from
     /// `bin` first on PATH and git reading no developer config.
     fn guard(server: Option<&MockServer>, bin: &Path) -> EnvGuard {
+        sandogasa_cli::explain::hold_output();
         let path = format!(
             "{}:{}",
             bin.display(),

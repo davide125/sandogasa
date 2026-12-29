@@ -16,7 +16,8 @@
 //! as the model; see `tools/dbranch/CLAUDE.md` for the contract.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anstyle::{AnsiColor, Style};
 
@@ -35,6 +36,9 @@ impl std::fmt::Display for StageFailure {
 }
 
 impl std::error::Error for StageFailure {}
+
+/// Whether [`hold_output`] was called.
+static HELD: AtomicBool = AtomicBool::new(false);
 
 /// Controls how steps are narrated and whether they execute.
 pub struct Ui {
@@ -178,16 +182,18 @@ impl Ui {
         let mut cmd = Command::new(&argv[0]);
         cmd.args(&argv[1..]).current_dir(cwd);
         if !self.quiet {
-            return Ok(cmd.status()?.code().unwrap_or(1));
+            if !HELD.load(Ordering::Relaxed) {
+                return Ok(cmd.status()?.code().unwrap_or(1));
+            }
+            // As `status` has it; `output` would give /dev/null.
+            cmd.stdin(Stdio::inherit());
         }
         // Quiet: swallow the tool's chatter, but replay it on failure
         // so a problem is still diagnosable.
         let out = cmd.output()?;
         let code = out.status.code().unwrap_or(1);
-        if code != 0 {
-            use std::io::Write;
-            let _ = std::io::stdout().write_all(&out.stdout);
-            let _ = std::io::stderr().write_all(&out.stderr);
+        if code != 0 || !self.quiet {
+            replay(&out);
         }
         Ok(code)
     }
@@ -396,6 +402,35 @@ pub fn print_command(argv: &[String]) {
 /// [`print_command`] to stderr, for a command in a note or a warning.
 pub fn eprint_command(argv: &[String]) {
     anstream::eprintln!("{}", styled_command(argv));
+}
+
+/// Print the output a command left. For a test that called
+/// [`hold_output`], it goes through the print macros. Otherwise it is
+/// written as it is, whatever its encoding, and a closed pipe is ignored,
+/// so the command's status is still reported.
+fn replay(out: &Output) {
+    use std::io::Write;
+    if HELD.load(Ordering::Relaxed) {
+        print!("{}", String::from_utf8_lossy(&out.stdout));
+        eprint!("{}", String::from_utf8_lossy(&out.stderr));
+    } else {
+        let _ = std::io::stdout().write_all(&out.stdout);
+        let _ = std::io::stderr().write_all(&out.stderr);
+    }
+}
+
+/// Have [`Ui::run_status`] print a command's output through the print
+/// macros once the command ends, for the rest of the process. `cargo test`
+/// then shows it only for a test that fails; what a command writes to the
+/// terminal itself is shown for every test.
+///
+/// A test's fixture calls this. It is a switch rather than a part of the
+/// `test-support` feature, because `cargo test` builds the tool's own
+/// binary with that feature too, and there a person has to see output and
+/// prompts as they come.
+#[cfg(any(test, feature = "test-support"))]
+pub fn hold_output() {
+    HELD.store(true, Ordering::Relaxed);
 }
 
 /// Quote an argument for display so the printed line is copy-paste
@@ -670,6 +705,47 @@ mod tests {
             3
         );
         assert!(ui.run(&["true".to_string()], Path::new(".")).unwrap());
+    }
+
+    /// Not a test of its own: the next one runs it in a process of its
+    /// own, since the switch stays on.
+    #[test]
+    #[ignore = "run by held_output_is_shown_only_for_a_failing_test"]
+    fn runs_a_command_with_output_held() {
+        hold_output();
+        for quiet in [false, true] {
+            let ui = Ui {
+                explain: false,
+                dry_run: false,
+                quiet,
+            };
+            let script = format!("echo out-{quiet}; echo err-{quiet} >&2; exit 3");
+            let argv = ["sh", "-c", &script].map(String::from);
+            assert_eq!(ui.run_status(&argv, Path::new(".")).unwrap(), 3);
+        }
+        assert!(std::env::var_os("SANDOGASA_TEST_FAIL").is_none());
+    }
+
+    #[test]
+    fn held_output_is_shown_only_for_a_failing_test() {
+        let run = |fail: bool| {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--ignored", "runs_a_command_with_output_held"]);
+            if fail {
+                cmd.env("SANDOGASA_TEST_FAIL", "1");
+            }
+            let out = cmd.output().unwrap();
+            let text = [out.stdout, out.stderr].concat();
+            (out.status.success(), String::from_utf8(text).unwrap())
+        };
+        let (passed, text) = run(false);
+        assert!(passed && text.contains("1 passed"), "{text}");
+        let (failed, shown) = run(true);
+        assert!(!failed, "{shown}");
+        for line in ["out-false", "err-false", "out-true", "err-true"] {
+            assert!(!text.contains(line), "{text}");
+            assert!(shown.contains(line), "{shown}");
+        }
     }
 
     #[test]
