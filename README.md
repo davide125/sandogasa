@@ -127,9 +127,14 @@ From source:
 cargo build --release
 ```
 
-Elsewhere — Debian and Ubuntu have no package — `dbranch` additionally
-ships prebuilt binaries with each release, since it is the tool aimed at
-those distributions:
+On Debian sid, unofficial `dbranch` packages for amd64 and arm64 are
+available from a [Debusine](https://debusine.debian.net/) repository:
+[`dbranch`'s README](tools/dbranch/README.md#from-debusine-as-a-debian-package)
+says how to add it to apt.
+
+Elsewhere — neither Debian nor Ubuntu has a package in its archive —
+`dbranch` additionally ships prebuilt binaries with each release, since
+it is the tool aimed at those distributions:
 
 ```
 cargo binstall dbranch
