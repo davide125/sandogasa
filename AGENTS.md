@@ -83,8 +83,14 @@ releases and the tracker to the maintainers.
 - **Before committing, check `git status` for untracked files that
   belong in the commit**, such as `Cargo.lock` after a dependency
   change.
-- **Keep temporary working files in `scratch/`**, which `.gitignore`
-  leaves out.
+- **Keep temporary working files in `scratch/`, which `.gitignore`
+  leaves out, and delete them once they have served their purpose.**
+  - A draft (commit message, issue, pull request) goes once it is
+    committed or posted; logs, scripts and test clones go when the work
+    they were for lands.
+  - `scratch/` exists only in that checkout, so keep a draft still
+    waiting for approval somewhere backed up or synced if you have such
+    a place.
 
 ## Landing
 - **A commit lands through a pull request when it closes an issue or
