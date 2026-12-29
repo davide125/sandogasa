@@ -107,6 +107,10 @@ pub struct Comment {
     pub id: u64,
     pub text: String,
     pub creator: String,
+    /// The account number of `creator`. It tells accounts apart where the
+    /// name can't: an anonymous reader gets the name without its domain.
+    #[serde(default)]
+    pub creator_id: Option<u64>,
     pub creation_time: DateTime<Utc>,
     pub is_private: bool,
 }

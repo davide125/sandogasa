@@ -8,8 +8,16 @@ Reviewers had to run `fedora-review` locally even when the service
 had already built the package. With no matching local directory,
 `fedora-review-digest digest BUGID` now reads the Copr result linked
 by the latest service comment. For Rust packages it checks the license
-in `Cargo.toml` from the linked SRPM, falling back to crates.io.
+in `Cargo.toml` from the SRPM Copr built, falling back to crates.io.
 Use `--no-net` to skip the lookup.
+
+The package may have changed since the service built it, so the digest
+asks whether the spec and SRPM on the bug are still the same, and does
+not approve the review until told so. With `-y` it is never approved,
+and `-y --post` stops without posting (Resolves #420).
+
+A pre-release crate is no longer called outdated because RPM spells its
+version another way (`7.0.0~rc.15` for `7.0.0-rc.15`).
 
 ### dbranch fixup tells the Debian branch from a rebuild branch
 

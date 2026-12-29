@@ -49,14 +49,21 @@ pub fn fetch_max_stable_version(name: &str) -> Result<Option<String>, String> {
 }
 
 /// Use the same response for the latest version and the license of
-/// the exact version built by Copr, which lacks an unpacked manifest.
+/// the exact version built by Copr, which lacks an unpacked manifest. The
+/// latest version is left out for a compat package, which packages an
+/// older one on purpose.
 pub fn fetch_service_metadata(
     review: &mut crate::review::Review,
 ) -> Result<Option<String>, String> {
-    let name = &review.upstream_name;
-    crate::registry::fetch(&crates_io_argv(name), "crates.io", name, |json| {
-        review.upstream_license = version_license(json, &review.spec.version);
-        parse_max_stable_version(json)
+    let (name, version) = crate::review::crate_id(
+        &review.spec_text,
+        &review.upstream_name,
+        &review.spec.version,
+    );
+    let compat = name != review.upstream_name;
+    crate::registry::fetch(&crates_io_argv(&name), "crates.io", &name, |json| {
+        review.upstream_license = version_license(json, &version);
+        parse_max_stable_version(json).filter(|_| !compat)
     })
 }
 

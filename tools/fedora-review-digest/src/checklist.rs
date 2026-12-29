@@ -189,6 +189,7 @@ pub fn python_checklist(r: &Review, e: &PythonEvidence<'_>) -> Vec<Item> {
 /// The Rust-SIG review criteria, with marks inferred from the review
 /// signals. The reviewer finalizes these; the inference just preselects.
 fn rust_checklist(r: &Review, crate_latest: Option<&str>) -> Vec<Item> {
+    let (_, version) = crate::review::crate_id(&r.spec_text, &r.upstream_name, &r.spec.version);
     let mut items = vec![
         Item::new(
             "package contains only permissible content",
@@ -197,7 +198,7 @@ fn rust_checklist(r: &Review, crate_latest: Option<&str>) -> Vec<Item> {
         ),
         builds_item(r),
         tests_item(r),
-        version_item(&r.spec.version, crate_latest, "crate", "crates.io"),
+        version_item(&version, crate_latest, "crate", "crates.io"),
         license_item(r, r.rust_license_source),
     ];
     // A shipped binary statically links its dependencies, so its
@@ -940,6 +941,7 @@ mod tests {
             upstream_name: "foo".to_string(),
             upstream_license: Some("MIT".to_string()),
             from_service: false,
+            service_date: None,
             rust_license_source: "Cargo.toml",
             upstream_has_tests: None,
             build_ok,
@@ -1355,6 +1357,17 @@ mod tests {
         assert!(
             block.contains("🫤 test suite is run and all unit tests pass (disabled — justify)")
         );
+    }
+
+    #[test]
+    fn a_pre_release_is_compared_as_crates_io_spells_it() {
+        let mut r = review(true, true, true, vec![]);
+        r.spec.version = "7.0.0~rc.15".to_string();
+        r.spec_text = "%global crate_version 7.0.0-rc.15\n".to_string();
+        let items = infer(&r, Some("7.0.0-rc.15"));
+        assert_eq!(items[3].mark, Mark::Pass);
+        let note = items[3].note.as_deref();
+        assert_eq!(note, Some("spec & crates.io: 7.0.0-rc.15"));
     }
 
     #[test]

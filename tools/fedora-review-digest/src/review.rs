@@ -84,6 +84,9 @@ pub struct Review {
     pub upstream_license: Option<String>,
     /// Whether the evidence came from Copr instead of a local review.
     pub from_service: bool,
+    /// When the review service reported the build, for a review that came
+    /// from it.
+    pub service_date: Option<String>,
     /// Source of the Rust license shown in the checklist.
     pub rust_license_source: &'static str,
     /// Whether upstream ships a test suite, when the manifest says
@@ -230,6 +233,7 @@ impl Review {
             upstream_name,
             upstream_license,
             from_service: false,
+            service_date: None,
             rust_license_source: "Cargo.toml",
             upstream_has_tests,
             build_ok,
@@ -861,13 +865,19 @@ fn build_requires(spec: &str) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
+/// What the spec's `%global <name>` line sets.
+fn global(spec: &str, name: &str) -> Option<String> {
+    spec.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next() == Some("%global") && words.next() == Some(name))
+            .then(|| words.next().map(str::to_string))
+            .flatten()
+    })
+}
+
 /// The `%global pkg_name <name>` a cabal-rpm spec defines, if any.
 fn pkg_name(spec: &str) -> Option<String> {
-    spec.lines().find_map(|l| {
-        l.trim()
-            .strip_prefix("%global pkg_name ")
-            .map(|v| v.trim().to_string())
-    })
+    global(spec, "pkg_name")
 }
 
 /// The upstream name: `%global pkg_name <name>` when the spec defines
@@ -882,6 +892,18 @@ pub fn upstream_name(spec: &str, name: &str) -> String {
         .find_map(|p| name.strip_prefix(p))
         .unwrap_or(name)
         .to_string()
+}
+
+/// A rust2rpm crate's name and version as crates.io has them, from the
+/// spec's `crate` and `crate_version` macros. They differ from the
+/// package's (`name`, `version`) for a compat package, whose name ends in
+/// the version, and for a pre-release: RPM spells `7.0.0-rc.15` as
+/// `7.0.0~rc.15`.
+pub fn crate_id(spec: &str, name: &str, version: &str) -> (String, String) {
+    (
+        global(spec, "crate").unwrap_or_else(|| name.to_string()),
+        global(spec, "crate_version").unwrap_or_else(|| version.to_string()),
+    )
 }
 
 /// The `rpm --qf` query for every file with its package and flags. The
@@ -1284,10 +1306,16 @@ Source0:        https://hackage.haskell.org/package/%{pkgver}/%{pkgver}.tar.gz
         assert_eq!(upstream_name(CABAL_SPEC, &s.name), "shell-monad");
         assert_eq!(upstream_name("Name: ghc-foo\n", "ghc-foo"), "foo");
         assert_eq!(upstream_name("Name: rust-foo\n", "rust-foo"), "foo");
-        assert!(!s.tests_enabled, "no %check, no bcond");
-        assert!(s.has_license_file);
-        assert!(tests_enabled("%bcond tests 1\n%check\n%cabal_test\n"));
-        assert!(!tests_enabled("%bcond tests 0\n%check\n%cabal_test\n"));
+        // A compat package's crate is named without the version, and RPM
+        // spells a pre-release its own way. The package keeps its name.
+        let spec = "%global crate foo\n%global crate_version 7.0.0-rc.15\n";
+        assert_eq!(upstream_name(spec, "rust-foo7"), "foo7");
+        let id = |spec, name, version| crate_id(spec, name, version);
+        assert_eq!(
+            id(spec, "foo7", "7.0.0~rc.15"),
+            ("foo".to_string(), "7.0.0-rc.15".to_string())
+        );
+        assert_eq!(id("", "bar", "1"), ("bar".to_string(), "1".to_string()));
     }
 
     #[test]

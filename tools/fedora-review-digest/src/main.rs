@@ -9,7 +9,7 @@ use sandogasa_config::{ConfigFile, identity};
 
 use fedora_review_digest::bugzilla::{self, Verdict};
 use fedora_review_digest::checklist::{self, Item, Mark, Resolution, ReviewedIssue};
-use fedora_review_digest::review::{Generator, Review};
+use fedora_review_digest::review::{Generator, Issue, Review};
 use fedora_review_digest::{config, cratesio, hackage, pyp2spec, pypi, runner};
 use sandogasa_bugzilla::BzClient;
 
@@ -392,6 +392,39 @@ fn cmd_run(args: &RunArgs) -> Result<(), String> {
     run(&digest, false).map(|text| print!("{text}"))
 }
 
+/// Whether the reviewer says that the package is still the one the review
+/// service built, which nothing checks. Not asked under `-y`, where it
+/// counts as no.
+fn still_current(review: &Review, opts: &DigestOpts) -> bool {
+    eprintln!(
+        "note: this is the review service's build of {} {}, reported {}. Compare its spec \
+         with the one linked on the bug.",
+        review.spec.name,
+        review.spec.version,
+        review.service_date.as_deref().unwrap_or("earlier")
+    );
+    !opts.yes
+        && sandogasa_cli::confirm(
+            "Are the spec and SRPM on the bug still the ones it built?",
+            false,
+        )
+        .unwrap_or(false)
+}
+
+/// The issue that keeps a review from the service from being approved
+/// until the reviewer has settled that it is current.
+fn stale_issue(review: &Review) -> Issue {
+    Issue {
+        name: "ServiceReviewCurrent".to_string(),
+        text: "The review covers the package's current files".to_string(),
+        note: Some(format!(
+            "reviewed from the Fedora review service's build reported {}; the spec and SRPM \
+             may have changed since",
+            review.service_date.as_deref().unwrap_or("earlier")
+        )),
+    }
+}
+
 fn run(cli: &DigestArgs, allow_service: bool) -> Result<String, String> {
     let input = cli
         .input
@@ -407,16 +440,32 @@ fn run(cli: &DigestArgs, allow_service: bool) -> Result<String, String> {
                 && review_dirs(&cli.opts.reviews_dir, input).is_ok_and(|d| d.is_empty()) =>
         {
             let hint = command_hint("run", input, &cli.opts);
+            if allow_service && !cli.opts.no_net && cli.opts.yes && cli.opts.post {
+                return Err(format!(
+                    "{e}\nThe Fedora review service may have a review, but -y does not post \
+                     from one, as nothing checks that the package has not changed since. Run \
+                     it without -y, or review locally:\n  {hint}"
+                ));
+            }
             if !allow_service || cli.opts.no_net {
                 return Err(format!(
                     "{e}\nTo run fedora-review for it first, then digest the result:\n  {hint}"
                 ));
             }
+            if !cli.opts.yes && !std::io::stdin().is_terminal() {
+                return Err(format!(
+                    "{e}\nNot a terminal, where the Fedora review service's result would be \
+                     confirmed: -y prints its digest, not approved. To review locally:\n  {hint}"
+                ));
+            }
             let bug = input
                 .parse()
                 .map_err(|_| format!("invalid bug id: {input}"))?;
-            let review = fedora_review_digest::service::fetch(bug)
+            let mut review = fedora_review_digest::service::fetch(bug)
                 .map_err(|why| format!("{e}\n{why}\nTo review locally:\n  {hint}"))?;
+            if !still_current(&review, &cli.opts) {
+                review.issues.insert(0, stale_issue(&review));
+            }
             (PathBuf::from(input), review)
         }
         Err(e) => return Err(e),
