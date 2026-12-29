@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What a program that runs `hs-intake` goes by: the exit status, and
-//! standard output that is empty when there is no result. `PATH` holds
-//! only a stand-in for `fedrq`.
+//! What a program that runs `hs-intake` goes by: the exit status,
+//! standard output that is empty when there is no result, and the
+//! `--json-file`. `PATH` holds only a stand-in for `fedrq`.
 
 use std::process::Command;
 
@@ -74,4 +74,67 @@ fn no_result_exits_with_2_and_prints_nothing_on_stdout() {
         assert_eq!(out, "", "{args:?}");
         assert!(err.contains(error), "{args:?}: {err}");
     }
+}
+
+#[test]
+fn json_file_holds_what_json_prints_and_the_report_is_still_printed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("out.json");
+    let path = file.to_str().unwrap();
+    for (srpm, status) in [("foo", 0), ("bar", 1)] {
+        let check = ["safe-to-backport", srpm, "c10s", "f44"];
+        let (_, report, _) = hs_intake(&check);
+        let (_, json, _) = hs_intake(&[&check[..], &["--json"]].concat());
+        // Longer than any result, so a file not replaced would show.
+        std::fs::write(&file, "x".repeat(1 << 16)).unwrap();
+        let (code, out, err) = hs_intake(&[&check[..], &["--json-file", path]].concat());
+        assert_eq!(code, Some(status), "{err}");
+        assert_eq!(out, report);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), json);
+    }
+
+    // No result: the older one stays, and the status says not to read it.
+    let older = std::fs::read_to_string(&file).unwrap();
+    let (code, out, err) = hs_intake(&[
+        "safe-to-backport",
+        "typo",
+        "c10s",
+        "f44",
+        "--json-file",
+        path,
+    ]);
+    assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), older);
+
+    // A path that can't be written fails before the branch is queried.
+    let (code, out, err) = hs_intake(&[
+        "safe-to-backport",
+        "foo",
+        "nosuch",
+        "f44",
+        "--json-file",
+        dir.path().join("missing/out.json").to_str().unwrap(),
+    ]);
+    assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
+    assert!(
+        err.contains("cannot write") && !err.contains("no such branch"),
+        "{err}"
+    );
+
+    // A full disk: no result, but the report is not lost.
+    let (_, report, _) = hs_intake(&["safe-to-backport", "bar", "c10s", "f44"]);
+    let full = [
+        "safe-to-backport",
+        "bar",
+        "c10s",
+        "f44",
+        "--json-file",
+        "/dev/full",
+    ];
+    let (code, out, err) = hs_intake(&full);
+    assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
+    assert!(
+        err.starts_with(&report) && err.contains("cannot write /dev/full"),
+        "{err}"
+    );
 }

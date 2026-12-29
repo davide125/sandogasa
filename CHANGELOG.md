@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### hs-intake safe-to-backport prints its report and writes JSON in one run
+
+A script that passes the report of `hs-intake safe-to-backport` on for
+people to read, and also acts on the verdict, had to run it twice, once
+with `--json`, or take the verdict from the report's text. The new
+`--json-file <PATH>` writes the JSON to a file while the report is
+printed as usual. It is to be read only when the exit status is 0 or 1:
+with 2, there is no result (Refs #427).
+
 ### hs-intake safe-to-backport reads all reverse dependencies at once
 
 `hs-intake safe-to-backport systemd hs.el10 rawhide --also-check c10s`

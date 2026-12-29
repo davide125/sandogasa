@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
 use clap::{Args, Parser, Subcommand};
 use hs_intake::{
     compare, compare_buildrequires, compare_provides, compare_requires, safe_to_backport,
@@ -21,8 +25,8 @@ struct Cli {
 /// Exit status of `safe-to-backport` for a report with concerns.
 const CONCERNS: i32 = 1;
 
-/// Exit status when there is no report, as a query failed or the package
-/// doesn't exist; clap exits with the same for a wrong command line.
+/// Exit status when there is no report, as a query failed, the package
+/// doesn't exist or the `--json-file` can't be written; clap exits with the same for a wrong command line.
 const NO_RESULT: i32 = 2;
 
 /// Positional arguments and flags shared by the three
@@ -66,9 +70,10 @@ enum Commands {
     /// Check if a source package is safe to backport between branches.
     ///
     /// The exit status is 0 when the backport is safe, 1 when there are
-    /// concerns, and 2 when there is no result, because a query failed or the
-    /// source branch doesn't have the package. With 2, nothing is printed on
-    /// standard output, only the error on standard error.
+    /// concerns, and 2 when there is no result, because a query failed, the
+    /// source branch doesn't have the package or the --json-file can't be
+    /// written. With 2, nothing is printed on standard output, only the error
+    /// on standard error.
     SafeToBackport {
         /// Source RPM name (e.g. "systemd").
         srpm: String,
@@ -82,7 +87,20 @@ enum Commands {
         /// Output as JSON.
         #[arg(long)]
         json: bool,
+        /// Also write the JSON to this file, replacing it.
+        ///
+        /// The report is still printed on standard output. Read the file only
+        /// when the exit status is 0 or 1: with 2, it can hold an older result
+        /// or nothing.
+        #[arg(long, value_name = "PATH")]
+        json_file: Option<PathBuf>,
     },
+}
+
+/// Say why there is no result, and exit.
+fn no_result(error: impl std::fmt::Display) -> ! {
+    eprintln!("Error: {error}");
+    std::process::exit(NO_RESULT);
 }
 
 /// Run one `compare-*` subcommand: `compare` produces the diff for
@@ -106,11 +124,27 @@ fn run_compare(
                 );
             }
         }
-        Err(e) => {
-            eprintln!("Error: {e}");
-            std::process::exit(NO_RESULT);
-        }
+        Err(e) => no_result(e),
     }
+}
+
+/// What went wrong with the `--json-file` at `path`.
+fn json_file_error(path: &Path, error: std::io::Error) -> String {
+    format!("cannot write {}: {error}", path.display())
+}
+
+/// Replace what `file` holds with `text`, leaving it empty rather than cut
+/// short when that fails. A pipe or a device has nothing to replace.
+fn replace_contents(file: &mut File, text: &str) -> std::io::Result<()> {
+    let regular = file.metadata()?.is_file();
+    if regular {
+        file.set_len(0)?;
+    }
+    let written = file.write_all(text.as_bytes());
+    if written.is_err() && regular {
+        let _ = file.set_len(0);
+    }
+    written
 }
 
 fn main() {
@@ -134,8 +168,17 @@ fn main() {
             target_branch,
             source_branch,
             json,
+            json_file,
             also_check,
         } => {
+            // Before the queries, so a path that can't be written fails at
+            // once; what the file holds is replaced only by a result.
+            let mut open = OpenOptions::new();
+            open.write(true).create(true).truncate(false);
+            let json_file = json_file.map(|path| match open.open(&path) {
+                Ok(file) => (path, file),
+                Err(e) => no_result(json_file_error(&path, e)),
+            });
             match safe_to_backport::safe_to_backport(
                 &srpm,
                 &target_branch,
@@ -143,6 +186,23 @@ fn main() {
                 &also_check,
             ) {
                 Ok(result) => {
+                    if let Some((path, mut file)) = json_file {
+                        let text = serde_json::to_string_pretty(&result).unwrap();
+                        if let Err(e) = replace_contents(&mut file, &format!("{text}\n")) {
+                            // The queries took a while: still show the report,
+                            // but not where only a result goes.
+                            eprint!(
+                                "{}",
+                                safe_to_backport::format_result(
+                                    &result,
+                                    &srpm,
+                                    &target_branch,
+                                    &source_branch,
+                                )
+                            );
+                            no_result(json_file_error(&path, e));
+                        }
+                    }
                     if json {
                         println!("{}", serde_json::to_string_pretty(&result).unwrap());
                     } else {
@@ -157,10 +217,7 @@ fn main() {
                         std::process::exit(CONCERNS);
                     }
                 }
-                Err(e) => {
-                    eprintln!("Error: {e}");
-                    std::process::exit(NO_RESULT);
-                }
+                Err(e) => no_result(e),
             }
         }
     }

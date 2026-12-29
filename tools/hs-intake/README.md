@@ -58,6 +58,9 @@ hs-intake safe-to-backport libbpf c9s f44 --also-check epel9,epel9-next
 
 # JSON output
 hs-intake safe-to-backport libbpf c9s f44 --json
+
+# The report on standard output, and the JSON in a file
+hs-intake safe-to-backport libbpf c9s f44 --json-file libbpf.json
 ```
 
 `safe-to-backport` exits with one of these:
@@ -65,8 +68,9 @@ hs-intake safe-to-backport libbpf c9s f44 --json
 - 0: safe to backport;
 - 1: there are concerns;
 - 2: no verdict, because a query failed, the source branch doesn't have
-  the package, or the command line was wrong. Nothing is printed on
-  standard output, only the error on standard error.
+  the package, the `--json-file` can't be written, or the command line
+  was wrong. Nothing is printed on standard output, only the error on
+  standard error.
 
 Concerns include:
 
@@ -85,12 +89,14 @@ attach it to a task, use the output as it is. A package that only the
 target branch lacks is checked as a new package.
 
 `--json` prints the same for a program to read, along with the unchanged
-entries. `srpm`, `target_branch` and `source_branch` name what was
-checked, and `safe` and `concerns` give the verdict. `build_requires`,
-`provides` and `requires` compare the target branch with the source
-branch, in that order: in an `upgraded` or `downgraded` entry,
-`source_version` is the target branch's version and `target_version` the
-source branch's.
+entries, and `--json-file` writes that to a file while the report is
+printed as usual. Read the file only when the exit status is 0 or 1:
+with 2, it can hold an older result or nothing. In the JSON, `srpm`,
+`target_branch` and `source_branch` name what was checked, and `safe`
+and `concerns` give the verdict. `build_requires`, `provides` and
+`requires` compare the target branch with the source branch, in that
+order: in an `upgraded` or `downgraded` entry, `source_version` is the
+target branch's version and `target_version` the source branch's.
 
 ## System-wide configuration
 

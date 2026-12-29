@@ -88,17 +88,22 @@ Branch to compare from (e.g. "rawhide")
 <\fITARGET_BRANCH\fR>
 Branch to compare to (e.g. "hs.el10")
 .SS hs-intake safe-to-backport
-\fBhs\-intake safe\-to\-backport\fR [\fB\-\-also\-check\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISRPM\fR> <\fITARGET_BRANCH\fR> <\fISOURCE_BRANCH\fR>
+\fBhs\-intake safe\-to\-backport\fR [\fB\-\-also\-check\fR] [\fB\-\-json\fR] [\fB\-\-json\-file\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISRPM\fR> <\fITARGET_BRANCH\fR> <\fISOURCE_BRANCH\fR>
 .PP
 Check if a source package is safe to backport between branches.
 .PP
-The exit status is 0 when the backport is safe, 1 when there are concerns, and 2 when there is no result, because a query failed or the source branch doesn\*(Aqt have the package. With 2, nothing is printed on standard output, only the error on standard error.
+The exit status is 0 when the backport is safe, 1 when there are concerns, and 2 when there is no result, because a query failed, the source branch doesn\*(Aqt have the package or the \-\-json\-file can\*(Aqt be written. With 2, nothing is printed on standard output, only the error on standard error.
 .TP
 \fB\-\-also\-check\fR \fI<ALSO_CHECK>\fR
 Additional branches to check for reverse dependencies (comma\-separated)
 .TP
 \fB\-\-json\fR
 Output as JSON
+.TP
+\fB\-\-json\-file\fR \fI<PATH>\fR
+Also write the JSON to this file, replacing it.
+
+The report is still printed on standard output. Read the file only when the exit status is 0 or 1: with 2, it can hold an older result or nothing.
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help (see a summary with \*(Aq\-h\*(Aq)

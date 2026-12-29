@@ -821,6 +821,7 @@ starts to recur.
 | `--dry-run` | Show what would be done, change nothing | each tool |
 | `--explain` | Narrate each step and show its command, pausing before each | each tool, run through `sandogasa_cli::explain::Ui` |
 | `--json` | Pretty-printed machine-readable output instead of text | each tool |
+| `--json-file PATH` | Also write the JSON to a file, with the text still on standard output; to be read only when the exit status says there is a result | `hs-intake` |
 | `--no-defaults` | Ignore the config file's `[defaults]` table | `sandogasa_cli::parse_with_defaults` |
 | `--notes TEXT`, `--notes-file PATH` | Free text added to what the command files; one or the other | `sandogasa_cli::NotesArgs` |
 | `-q`, `--quiet` | Suppress tool output, showing it only when a step fails | `dbranch` |
@@ -830,8 +831,9 @@ starts to recur.
 
 The rest of the convention:
 
-- A `-file` suffix reads the same value from a path: `--notes-file`
-  is `--notes` from a file.
+- A `-file` suffix takes the same thing through a path: `--notes-file`
+  reads `--notes` from a file, and `--json-file` writes what `--json`
+  prints to one.
 - A boolean that can be on by default has a `--no-<flag>` partner
   (see "Booleans need a `--no-<flag>` partner" above).
 - Flags go under the shared headings `Selection`, `Writing` and
