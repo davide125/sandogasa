@@ -15,6 +15,13 @@ cargo install hs-intake
 
 Requires `fedrq` to be installed and available in `$PATH`.
 
+Branches are named as `fedrq` names them: `c10s`, `epel10`, `f44`,
+`rawhide`. The Hyperscale SIG's are `hs.el9` and `hs.el10`, which `fedrq`
+gets from the `fedrq-config-centos-hyperscale` package in Fedora and EPEL.
+They hold only the SIG's own packages, so a check of a backport there
+finds reverse dependencies in CentOS Stream only with
+`--also-check c10s`.
+
 ## Usage
 
 ### Comparing packages between branches
@@ -37,7 +44,8 @@ hs-intake compare-provides systemd c9s f44 --json
 ```
 
 A package that only one of the branches has is compared with nothing on
-the other. If neither has it, the command fails.
+the other. If neither has it, the command fails with exit status 2, as it
+does when a query fails.
 
 ### Checking if a backport is safe
 
@@ -52,8 +60,15 @@ hs-intake safe-to-backport libbpf c9s f44 --also-check epel9,epel9-next
 hs-intake safe-to-backport libbpf c9s f44 --json
 ```
 
-The `safe-to-backport` command exits with a non-zero status when
-concerns are found. Concerns include:
+`safe-to-backport` exits with one of these:
+
+- 0: safe to backport;
+- 1: there are concerns;
+- 2: no verdict, because a query failed, the source branch doesn't have
+  the package, or the command line was wrong. Nothing is printed on
+  standard output, only the error on standard error.
+
+Concerns include:
 
 - BuildRequires or Requires that are added or upgraded (may not be
   available on the target branch).
@@ -66,10 +81,8 @@ The report opens with the verdict and the concerns. The differences
 follow, each kind under its own heading, such as `Provides removed (in
 c9s but not f44):`, and then the reverse dependencies. It is printed
 whether or not there are concerns, so to pass it on, for example to
-attach it to a task, use the output as it is. When the check cannot be
-done, because a query failed or the source branch doesn't have the
-package, standard output is empty. A package that only the target branch
-lacks is checked as a new package.
+attach it to a task, use the output as it is. A package that only the
+target branch lacks is checked as a new package.
 
 `--json` prints the same for a program to read, along with the unchanged
 entries. `srpm`, `target_branch` and `source_branch` name what was

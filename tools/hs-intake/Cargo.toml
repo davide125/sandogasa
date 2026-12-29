@@ -22,5 +22,7 @@ sandogasa-build = { workspace = true }
 
 [dev-dependencies]
 sandogasa-cli = { workspace = true, features = ["man"] }
+# install_stand_in, for the fedrq the integration tests put on PATH.
+sandogasa-config = { workspace = true, features = ["test-support"] }
 sandogasa-fedrq = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }

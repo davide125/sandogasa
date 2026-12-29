@@ -18,6 +18,13 @@ struct Cli {
     command: Commands,
 }
 
+/// Exit status of `safe-to-backport` for a report with concerns.
+const CONCERNS: i32 = 1;
+
+/// Exit status when there is no report, as a query failed or the package
+/// doesn't exist; clap exits with the same for a wrong command line.
+const NO_RESULT: i32 = 2;
+
 /// Positional arguments and flags shared by the three
 /// `compare-*` subcommands.
 #[derive(Args)]
@@ -26,7 +33,7 @@ struct CompareArgs {
     srpm: String,
     /// Branch to compare from (e.g. "rawhide").
     source_branch: String,
-    /// Branch to compare to (e.g. "c10s-hyperscale").
+    /// Branch to compare to (e.g. "hs.el10").
     target_branch: String,
     /// Output as JSON.
     #[arg(long)]
@@ -48,7 +55,7 @@ enum Commands {
     SafeToBackport {
         /// Source RPM name (e.g. "systemd").
         srpm: String,
-        /// Branch to backport to (e.g. "c10s-hyperscale").
+        /// Branch to backport to (e.g. "hs.el10").
         target_branch: String,
         /// Branch to take the package from (e.g. "rawhide").
         source_branch: String,
@@ -84,7 +91,7 @@ fn run_compare(
         }
         Err(e) => {
             eprintln!("Error: {e}");
-            std::process::exit(1);
+            std::process::exit(NO_RESULT);
         }
     }
 }
@@ -130,12 +137,12 @@ fn main() {
                         );
                     }
                     if !result.safe {
-                        std::process::exit(1);
+                        std::process::exit(CONCERNS);
                     }
                 }
                 Err(e) => {
                     eprintln!("Error: {e}");
-                    std::process::exit(1);
+                    std::process::exit(NO_RESULT);
                 }
             }
         }

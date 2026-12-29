@@ -874,6 +874,7 @@ dependencies = [
  "clap",
  "sandogasa-build",
  "sandogasa-cli",
+ "sandogasa-config",
  "sandogasa-depfilter",
  "sandogasa-fedrq",
  "sandogasa-rpmvercmp",

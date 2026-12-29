@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH hs-intake 1 2026-11-29 "sandogasa 0.29.1" "Sandogasa Manual"
+.TH hs-intake 1 2026-12-29 "sandogasa 0.29.1" "Sandogasa Manual"
 .SH NAME
 hs\-intake \- Hyperscale package intake tool — compare RPM package metadata between branches
 .SH SYNOPSIS
@@ -36,7 +36,7 @@ Source RPM name (e.g. "systemd")
 Branch to compare from (e.g. "rawhide")
 .TP
 <\fITARGET_BRANCH\fR>
-Branch to compare to (e.g. "c10s\-hyperscale")
+Branch to compare to (e.g. "hs.el10")
 .SS hs-intake compare-provides
 \fBhs\-intake compare\-provides\fR [\fB\-\-json\fR] [\fB\-\-show\-unchanged\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISRPM\fR> <\fISOURCE_BRANCH\fR> <\fITARGET_BRANCH\fR>
 .PP
@@ -58,7 +58,7 @@ Source RPM name (e.g. "systemd")
 Branch to compare from (e.g. "rawhide")
 .TP
 <\fITARGET_BRANCH\fR>
-Branch to compare to (e.g. "c10s\-hyperscale")
+Branch to compare to (e.g. "hs.el10")
 .SS hs-intake compare-requires
 \fBhs\-intake compare\-requires\fR [\fB\-\-json\fR] [\fB\-\-show\-unchanged\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISRPM\fR> <\fISOURCE_BRANCH\fR> <\fITARGET_BRANCH\fR>
 .PP
@@ -80,7 +80,7 @@ Source RPM name (e.g. "systemd")
 Branch to compare from (e.g. "rawhide")
 .TP
 <\fITARGET_BRANCH\fR>
-Branch to compare to (e.g. "c10s\-hyperscale")
+Branch to compare to (e.g. "hs.el10")
 .SS hs-intake safe-to-backport
 \fBhs\-intake safe\-to\-backport\fR [\fB\-\-also\-check\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISRPM\fR> <\fITARGET_BRANCH\fR> <\fISOURCE_BRANCH\fR>
 .PP
@@ -99,7 +99,7 @@ Print help
 Source RPM name (e.g. "systemd")
 .TP
 <\fITARGET_BRANCH\fR>
-Branch to backport to (e.g. "c10s\-hyperscale")
+Branch to backport to (e.g. "hs.el10")
 .TP
 <\fISOURCE_BRANCH\fR>
 Branch to take the package from (e.g. "rawhide")

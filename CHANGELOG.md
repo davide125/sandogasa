@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### hs-intake exits with 2 when it has no result
+
+`hs-intake safe-to-backport` exited with 1 both when it found concerns and
+when it could not check at all, so a script could not tell a failed query
+from a backport that is not safe. It now exits with 2 when there is no
+verdict, and 1 still means concerns. The `compare-*` commands exit with 2
+on an error too, instead of 1.
+
+The help text gave `c10s-hyperscale` as an example branch, which `fedrq`
+doesn't accept. It now gives `hs.el10`, the name in the
+`fedrq-config-centos-hyperscale` package (Refs #427).
+
 ### hs-intake reports say what each section lists
 
 The report of `hs-intake safe-to-backport` could have two sections headed
