@@ -32,8 +32,20 @@ pub struct AffectedDep {
     pub affected_requires: Vec<AffectedRequire>,
 }
 
+/// Whether a package can be backported, and what stands in the way.
+///
+/// The three comparisons go from the target branch to the source
+/// branch: `added` is what the backport would bring in, and in a
+/// [`compare::VersionChange`], `source_version` is the target branch's
+/// version and `target_version` the source branch's.
 #[derive(Debug, Serialize)]
 pub struct BackportResult {
+    /// The source package that was checked.
+    pub srpm: String,
+    /// The branch to backport to.
+    pub target_branch: String,
+    /// The branch the package would come from.
+    pub source_branch: String,
     pub safe: bool,
     pub concerns: Vec<String>,
     pub build_requires: CompareResult,
@@ -58,11 +70,13 @@ fn index_by_name(entries: &[String]) -> BTreeMap<String, Vec<String>> {
 /// Evaluate whether a backport is safe given the three comparison results
 /// and the reverse dependencies on checked branches.
 pub fn evaluate(
+    srpm: &str,
+    target_branch: &str,
+    source_branch: &str,
     build_requires: CompareResult,
     provides: CompareResult,
     requires: CompareResult,
     reverse_deps: BTreeMap<String, Vec<AffectedDep>>,
-    target_branch: &str,
 ) -> BackportResult {
     let mut concerns = Vec::new();
 
@@ -130,6 +144,9 @@ pub fn evaluate(
     let safe = concerns.is_empty();
 
     BackportResult {
+        srpm: srpm.to_string(),
+        target_branch: target_branch.to_string(),
+        source_branch: source_branch.to_string(),
         safe,
         concerns,
         build_requires,
@@ -265,11 +282,13 @@ pub fn safe_to_backport(
     }
 
     Ok(evaluate(
+        srpm,
+        target_branch,
+        source_branch,
         build_requires,
         provides,
         requires,
         reverse_deps,
-        target_branch,
     ))
 }
 
@@ -420,6 +439,20 @@ mod tests {
             "{:?}",
             result.concerns
         );
+        // The JSON says what was checked, and a changed version's sides
+        // follow the comparison, from the target branch to the source.
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["srpm"], "foo");
+        assert_eq!(json["target_branch"], "c10s");
+        assert_eq!(json["source_branch"], "f44");
+        assert_eq!(
+            json["provides"]["upgraded"][0],
+            serde_json::json!({
+                "name": "foo",
+                "source_version": "1.0",
+                "target_version": "2.0",
+            })
+        );
     }
 
     fn empty_result() -> CompareResult {
@@ -430,6 +463,24 @@ mod tests {
             downgraded: vec![],
             unchanged: vec![],
         }
+    }
+
+    /// [`evaluate`] for a backport of libbpf from f44 to c9s.
+    fn evaluate_c9s(
+        build_requires: CompareResult,
+        provides: CompareResult,
+        requires: CompareResult,
+        reverse_deps: BTreeMap<String, Vec<AffectedDep>>,
+    ) -> BackportResult {
+        evaluate(
+            "libbpf",
+            "c9s",
+            "f44",
+            build_requires,
+            provides,
+            requires,
+            reverse_deps,
+        )
     }
 
     #[test]
@@ -450,12 +501,11 @@ mod tests {
 
     #[test]
     fn evaluate_all_empty_is_safe() {
-        let result = evaluate(
+        let result = evaluate_c9s(
             empty_result(),
             empty_result(),
             empty_result(),
             BTreeMap::new(),
-            "c9s",
         );
         assert!(result.safe);
         assert!(result.concerns.is_empty());
@@ -465,7 +515,7 @@ mod tests {
     fn evaluate_buildrequires_added_is_unsafe() {
         let mut br = empty_result();
         br.added = vec!["newdep".to_string()];
-        let result = evaluate(br, empty_result(), empty_result(), BTreeMap::new(), "c9s");
+        let result = evaluate_c9s(br, empty_result(), empty_result(), BTreeMap::new());
         assert!(!result.safe);
         assert_eq!(result.concerns.len(), 1);
         assert!(result.concerns[0].contains("1 BuildRequire(s) added"));
@@ -480,7 +530,7 @@ mod tests {
             source_version: "12.0".to_string(),
             target_version: "14.0".to_string(),
         }];
-        let result = evaluate(br, empty_result(), empty_result(), BTreeMap::new(), "c9s");
+        let result = evaluate_c9s(br, empty_result(), empty_result(), BTreeMap::new());
         assert!(!result.safe);
         assert_eq!(result.concerns.len(), 1);
         assert!(result.concerns[0].contains("1 BuildRequire(s) upgraded"));
@@ -490,7 +540,7 @@ mod tests {
     fn evaluate_requires_added_is_unsafe() {
         let mut req = empty_result();
         req.added = vec!["newlib".to_string()];
-        let result = evaluate(empty_result(), empty_result(), req, BTreeMap::new(), "c9s");
+        let result = evaluate_c9s(empty_result(), empty_result(), req, BTreeMap::new());
         assert!(!result.safe);
         assert_eq!(result.concerns.len(), 1);
         assert!(result.concerns[0].contains("1 Require(s) added"));
@@ -504,7 +554,7 @@ mod tests {
             source_version: "2.28".to_string(),
             target_version: "2.38".to_string(),
         }];
-        let result = evaluate(empty_result(), empty_result(), req, BTreeMap::new(), "c9s");
+        let result = evaluate_c9s(empty_result(), empty_result(), req, BTreeMap::new());
         assert!(!result.safe);
         assert_eq!(result.concerns.len(), 1);
         assert!(result.concerns[0].contains("1 Require(s) upgraded"));
@@ -518,7 +568,7 @@ mod tests {
             source_version: "GLIBC_2.28".to_string(),
             target_version: "GLIBC_2.38".to_string(),
         }];
-        let result = evaluate(empty_result(), empty_result(), req, BTreeMap::new(), "c9s");
+        let result = evaluate_c9s(empty_result(), empty_result(), req, BTreeMap::new());
         assert!(result.safe);
         assert!(result.concerns.is_empty());
     }
@@ -538,7 +588,7 @@ mod tests {
                 target_version: "2.0".to_string(),
             },
         ];
-        let result = evaluate(empty_result(), empty_result(), req, BTreeMap::new(), "c9s");
+        let result = evaluate_c9s(empty_result(), empty_result(), req, BTreeMap::new());
         assert!(!result.safe);
         assert_eq!(result.concerns.len(), 1);
         assert!(result.concerns[0].contains("1 Require(s) upgraded"));
@@ -548,7 +598,7 @@ mod tests {
     fn evaluate_provides_removed_is_unsafe() {
         let mut prov = empty_result();
         prov.removed = vec!["libold.so".to_string()];
-        let result = evaluate(empty_result(), prov, empty_result(), BTreeMap::new(), "c9s");
+        let result = evaluate_c9s(empty_result(), prov, empty_result(), BTreeMap::new());
         assert!(!result.safe);
         assert_eq!(result.concerns.len(), 1);
         assert!(result.concerns[0].contains("1 Provide(s) removed"));
@@ -562,7 +612,7 @@ mod tests {
             source_version: "3.0".to_string(),
             target_version: "2.0".to_string(),
         }];
-        let result = evaluate(empty_result(), prov, empty_result(), BTreeMap::new(), "c9s");
+        let result = evaluate_c9s(empty_result(), prov, empty_result(), BTreeMap::new());
         assert!(!result.safe);
         assert_eq!(result.concerns.len(), 1);
         assert!(result.concerns[0].contains("1 Provide(s) downgraded"));
@@ -580,7 +630,7 @@ mod tests {
             source_version: "2.28".to_string(),
             target_version: "2.38".to_string(),
         }];
-        let result = evaluate(br, prov, req, BTreeMap::new(), "c9s");
+        let result = evaluate_c9s(br, prov, req, BTreeMap::new());
         assert!(!result.safe);
         assert_eq!(result.concerns.len(), 3);
     }
@@ -608,7 +658,7 @@ mod tests {
             source_version: "2.38".to_string(),
             target_version: "2.28".to_string(),
         }];
-        let result = evaluate(br, prov, req, BTreeMap::new(), "c9s");
+        let result = evaluate_c9s(br, prov, req, BTreeMap::new());
         assert!(result.safe);
         assert!(result.concerns.is_empty());
     }
@@ -642,7 +692,7 @@ mod tests {
                 make_affected_dep("iproute", vec![("libold.so", vec!["libold.so"], vec![])]),
             ],
         );
-        let result = evaluate(empty_result(), prov, empty_result(), rdeps, "c9s");
+        let result = evaluate_c9s(empty_result(), prov, empty_result(), rdeps);
         assert!(!result.safe);
         assert_eq!(result.concerns.len(), 2);
         assert!(result.concerns[1].contains("2 package(s)"));
@@ -665,7 +715,7 @@ mod tests {
                 vec![("libfoo >= 2.0", vec!["libfoo = 3.0"], vec!["libfoo = 2.0"])],
             )],
         );
-        let result = evaluate(empty_result(), prov, empty_result(), rdeps, "c9s");
+        let result = evaluate_c9s(empty_result(), prov, empty_result(), rdeps);
         assert!(!result.safe);
         assert_eq!(result.concerns.len(), 2);
         assert!(result.concerns[1].contains("1 package(s)"));
@@ -687,7 +737,7 @@ mod tests {
                 vec![("libfoo >= 1.0", vec!["libfoo = 1.0"], vec!["libfoo = 2.0"])],
             )],
         );
-        let result = evaluate(empty_result(), prov, empty_result(), rdeps, "c9s");
+        let result = evaluate_c9s(empty_result(), prov, empty_result(), rdeps);
         assert!(result.safe);
         assert!(result.concerns.is_empty());
         assert_eq!(result.reverse_deps["c9s"].len(), 1);
@@ -713,7 +763,7 @@ mod tests {
                 vec![("libold.so", vec!["libold.so"], vec![])],
             )],
         );
-        let result = evaluate(empty_result(), prov, empty_result(), rdeps, "c9s");
+        let result = evaluate_c9s(empty_result(), prov, empty_result(), rdeps);
         assert!(!result.safe);
         // "Provide(s) removed" + concern for c9s + concern for c9s-hyperscale
         assert_eq!(result.concerns.len(), 3);
@@ -726,6 +776,9 @@ mod tests {
     #[test]
     fn print_result_safe() {
         let result = BackportResult {
+            srpm: "libbpf".to_string(),
+            target_branch: "c9s".to_string(),
+            source_branch: "f44".to_string(),
             safe: true,
             concerns: vec![],
             build_requires: empty_result(),
@@ -741,6 +794,9 @@ mod tests {
         let mut br = empty_result();
         br.added = vec!["newdep".to_string()];
         let result = BackportResult {
+            srpm: "libbpf".to_string(),
+            target_branch: "c9s".to_string(),
+            source_branch: "f44".to_string(),
             safe: false,
             concerns: vec!["1 BuildRequire(s) added — may not be available on c9s".to_string()],
             build_requires: br,
@@ -754,6 +810,9 @@ mod tests {
     #[test]
     fn print_result_with_reverse_deps_same_provides() {
         let result = BackportResult {
+            srpm: "libbpf".to_string(),
+            target_branch: "c9s".to_string(),
+            source_branch: "f44".to_string(),
             safe: true,
             concerns: vec![],
             build_requires: empty_result(),
@@ -779,6 +838,9 @@ mod tests {
         let mut prov = empty_result();
         prov.removed = vec!["libold.so".to_string()];
         let result = BackportResult {
+            srpm: "libbpf".to_string(),
+            target_branch: "c9s".to_string(),
+            source_branch: "f44".to_string(),
             safe: false,
             concerns: vec![
                 "1 Provide(s) removed — other packages on c9s may depend on them".to_string(),
@@ -831,6 +893,9 @@ mod tests {
             )],
         );
         let result = BackportResult {
+            srpm: "libbpf".to_string(),
+            target_branch: "c9s".to_string(),
+            source_branch: "f44".to_string(),
             safe: true,
             concerns: vec![],
             build_requires: empty_result(),
@@ -857,6 +922,9 @@ mod tests {
             )],
         );
         let result = BackportResult {
+            srpm: "libbpf".to_string(),
+            target_branch: "c9s".to_string(),
+            source_branch: "f44".to_string(),
             safe: true,
             concerns: vec![],
             build_requires: empty_result(),

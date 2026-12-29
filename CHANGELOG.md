@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### hs-intake safe-to-backport names the package and branches in its JSON
+
+The output of `hs-intake safe-to-backport --json` gave the verdict and the
+concerns, but not what had been checked, so a program reading it, such as
+one posting the result to a task tracker, had to be told the package and
+branches separately. The JSON now has them as `srpm`, `target_branch` and
+`source_branch` (Refs #427).
+
 ### cpu-sig-tracker estimates when a restricted RHEL issue was filed
 
 A fix in CentOS Stream often names RHEL issues that are restricted, such

@@ -59,6 +59,15 @@ concerns are found. Concerns include:
 - Reverse dependencies on the target branch that depend on affected
   Provides.
 
+The JSON is printed whether or not there are concerns, so it can be piped
+to a program that reports it elsewhere. It names what was checked in
+`srpm`, `target_branch` and `source_branch`, and gives the verdict in
+`safe` and `concerns`. `build_requires`, `provides` and `requires` compare
+the target branch with the source branch, in that order: in an `upgraded`
+or `downgraded` entry, `source_version` is the target branch's version and
+`target_version` the source branch's. When a query fails, nothing is
+printed on standard output.
+
 ## System-wide configuration
 
 This tool keeps no settings of its own, but it does read a `[defaults]`
