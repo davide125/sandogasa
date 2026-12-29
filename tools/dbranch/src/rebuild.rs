@@ -5345,6 +5345,21 @@ fn watch_pipeline(
                 state.record(p.id, sent, left);
             }
             if !state.unsent.is_empty() {
+                if !plan::is_terminal_status(&p.status) && gave_up_watching(start, &p) {
+                    let unsent = std::mem::take(&mut state.unsent);
+                    let failed = still_failed(unsent, jobs.as_deref());
+                    if failed.is_empty() {
+                        return Ok(());
+                    }
+                    // Not a pass, which would let an upload go on.
+                    return Err(format!(
+                        "the GitLab API refused to retry these jobs of pipeline {}, so they \
+                         are still failed; retry them, then run dbranch watch-ci:{}",
+                        p.id,
+                        retry_names(&failed)
+                    )
+                    .into());
+                }
                 sleep(POLL_INTERVAL);
                 continue;
             }
@@ -5408,15 +5423,28 @@ fn watch_pipeline(
                 _ => Ok(()),
             };
         }
-        if start.elapsed() > WATCH_TIMEOUT {
-            eprintln!(
-                "giving up watching pipeline {} after the time cap (still {})",
-                p.id, p.status
-            );
+        if gave_up_watching(start, &p) {
             return Ok(());
         }
         sleep(POLL_INTERVAL);
     }
+}
+
+/// Whether a watch begun at `start` has passed [`WATCH_TIMEOUT`], and
+/// says so if it has.
+fn gave_up_watching(start: Instant, pipeline: &plan::PipelineInfo) -> bool {
+    let cap = match std::env::var_os("DBRANCH_TEST_NO_WATCH_TIME") {
+        Some(_) => Duration::ZERO,
+        None => WATCH_TIMEOUT,
+    };
+    if start.elapsed() <= cap {
+        return false;
+    }
+    eprintln!(
+        "giving up watching pipeline {} after the time cap (still {})",
+        pipeline.id, pipeline.status
+    );
+    true
 }
 
 /// The first of two strings that is non-empty after trimming.
@@ -5668,6 +5696,14 @@ impl RetryState {
         }
         !sent.is_empty() || !self.unsent.is_empty()
     }
+}
+
+/// The names of jobs to retry, sorted, each on a line of its own after
+/// the text they follow.
+fn retry_names(jobs: &[RetryJob]) -> String {
+    let mut names: Vec<&str> = jobs.iter().map(|(_, name)| name.as_str()).collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.iter().map(|n| format!("\n  {n}")).collect()
 }
 
 /// The jobs of `unsent` the pipeline still lists as failed under the

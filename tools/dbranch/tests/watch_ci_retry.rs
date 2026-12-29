@@ -44,7 +44,9 @@ const JOBS_SCRIPT: &str = r#"[
 ]"#;
 
 /// A stub `glab`: `auth status` passes; `ci list` fails once if
-/// `state/list-fail` exists (removing it), then serves the pipeline;
+/// `state/list-fail` exists (removing it), then serves the pipeline,
+/// as running once a retry was tried if `state/then-running` exists
+/// (its jobs as retried too, with `state/by-hand`);
 /// `api …/jobs` serves its jobs (`JOBS_SCRIPT` if `state/script-failure`
 /// exists) and `api …/trace` a job's log, salsa's 504 for 10906072 and
 /// a build error for any other; `ci retry` is recorded in
@@ -56,6 +58,7 @@ fn stubs(state: &Path) -> tempfile::TempDir {
     let write = |name: &str, body: &str| std::fs::write(state.join(name), body).unwrap();
     write("failed.json", FAILED);
     write("passed.json", PASSED);
+    write("running.json", &FAILED.replace("failed", "running"));
     write("jobs-failed.json", JOBS_FAILED);
     write("jobs-passed.json", JOBS_PASSED);
     write("jobs-script.json", JOBS_SCRIPT);
@@ -72,10 +75,12 @@ fn stubs(state: &Path) -> tempfile::TempDir {
          exit 1; fi\n\
            if [ -e {s}/list-fail ]; then rm {s}/list-fail; \
          echo 'glab: HTTP 503' >&2; exit 1; fi\n\
-           if [ -e {s}/retried ]; then cat {s}/passed.json; else cat {s}/failed.json; fi ;;\n\
+           if [ -e {s}/then-running ] && [ -e {s}/calls ]; then cat {s}/running.json; \
+         elif [ -e {s}/retried ]; then cat {s}/passed.json; else cat {s}/failed.json; fi ;;\n\
          'api '*/10906072/trace) cat {s}/trace-504.log ;;\n\
          'api '*/trace) echo 'make: *** [Makefile:12: all] Error 2' ;;\n\
-         'api '*jobs*) if [ -e {s}/retried ]; then cat {s}/jobs-passed.json; \
+         'api '*jobs*) if [ -e {s}/retried ] || {{ [ -e {s}/by-hand ] && [ -e {s}/calls ]; }}; \
+         then cat {s}/jobs-passed.json; \
          elif [ -e {s}/script-failure ]; then cat {s}/jobs-script.json; \
          else cat {s}/jobs-failed.json; fi ;;\n\
          'ci retry'*) echo \"glab $*\" >> {s}/calls; if [ -e {s}/retry-fail ]; then \
@@ -151,7 +156,10 @@ fn watch_with(args: &[&str], fail_once: &[&str]) -> (bool, String, String) {
         std::fs::write(state.path().join(flag), "").unwrap();
     }
     let bin = stubs(state.path());
+    // The watch's time is up from the start, to see where it stops.
+    let time_up = fail_once.contains(&"then-running");
     let out = Command::new(env!("CARGO_BIN_EXE_dbranch"))
+        .envs(time_up.then_some(("DBRANCH_TEST_NO_WATCH_TIME", "1")))
         .args(["--no-defaults", "watch-ci"])
         .args(args)
         .current_dir(repo.path())
@@ -240,6 +248,34 @@ fn a_retry_the_api_refused_is_offered_again() {
     let retry = "glab ci retry 10905398 -R git@salsa.debian.org:michel/archlinux-keyring.git\n";
     assert_eq!(calls, format!("{retry}{retry}"));
     assert!(out.contains("  ✓ lintian (test)"), "{out}");
+}
+
+#[test]
+fn the_time_cap_holds_while_a_refused_retry_waits_for_the_pipeline() {
+    // The retry is refused, then another job runs on and on.
+    let (ok, out, calls) = watch_with(&["--yes"], &["retry-fail", "then-running"]);
+    // Not a pass, which would let an upload go on.
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains(
+            "are still failed; retry them, then run dbranch watch-ci:
+  lintian
+"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("giving up watching pipeline 1246279 after the time cap (still running)"),
+        "{out}"
+    );
+    assert_eq!(calls.matches("ci retry").count(), 1, "{calls}");
+}
+
+#[test]
+fn a_refused_retry_done_by_hand_since_is_no_failure_at_the_time_cap() {
+    let (ok, out, _) = watch_with(&["--yes"], &["retry-fail", "then-running", "by-hand"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("giving up watching pipeline 1246279"), "{out}");
 }
 
 #[test]
