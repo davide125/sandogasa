@@ -11,7 +11,7 @@ pub fn compare_requires(
     srpm: &str,
     source_branch: &str,
     target_branch: &str,
-) -> Result<CompareResult, crate::fedrq::Error> {
+) -> Result<CompareResult, compare::Error> {
     compare::compare_attr(
         srpm,
         source_branch,

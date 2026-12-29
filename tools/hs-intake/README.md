@@ -36,6 +36,9 @@ hs-intake compare-requires systemd c9s f44 --show-unchanged
 hs-intake compare-provides systemd c9s f44 --json
 ```
 
+A package that only one of the branches has is compared with nothing on
+the other. If neither has it, the command fails.
+
 ### Checking if a backport is safe
 
 ```sh
@@ -65,8 +68,9 @@ to a program that reports it elsewhere. It names what was checked in
 `safe` and `concerns`. `build_requires`, `provides` and `requires` compare
 the target branch with the source branch, in that order: in an `upgraded`
 or `downgraded` entry, `source_version` is the target branch's version and
-`target_version` the source branch's. When a query fails, nothing is
-printed on standard output.
+`target_version` the source branch's. When a query fails, or the source
+branch doesn't have the package, nothing is printed on standard output.
+A package that only the target branch lacks is checked as a new package.
 
 ## System-wide configuration
 

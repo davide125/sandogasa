@@ -2,7 +2,7 @@
 
 use clap::{Args, Parser, Subcommand};
 use hs_intake::{
-    compare, compare_buildrequires, compare_provides, compare_requires, fedrq, safe_to_backport,
+    compare, compare_buildrequires, compare_provides, compare_requires, safe_to_backport,
 };
 
 #[derive(Parser)]
@@ -66,7 +66,7 @@ enum Commands {
 fn run_compare(
     args: &CompareArgs,
     label: &str,
-    compare_fn: fn(&str, &str, &str) -> Result<compare::CompareResult, fedrq::Error>,
+    compare_fn: fn(&str, &str, &str) -> Result<compare::CompareResult, compare::Error>,
 ) {
     match compare_fn(&args.srpm, &args.source_branch, &args.target_branch) {
         Ok(cmp) => {

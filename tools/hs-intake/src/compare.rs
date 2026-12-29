@@ -26,6 +26,20 @@ pub struct CompareResult {
     pub unchanged: Vec<String>,
 }
 
+/// Why a comparison gave no result.
+#[derive(Debug)]
+pub enum Error {
+    /// A `fedrq` query failed.
+    Fedrq(crate::fedrq::Error),
+    /// No branch that has to have the source package has it, so there
+    /// is nothing to compare: most likely a misspelled name.
+    NoSuchPackage {
+        srpm: String,
+        /// The branches that were asked.
+        branches: Vec<String>,
+    },
+}
+
 /// Split an RPM dependency/provide string into (name, operator, version).
 /// Recognizes ` = ` and ` >= ` as separators.
 /// Returns `None` for operator and version if neither separator is found.
@@ -80,18 +94,33 @@ pub fn filter_self_deps(entries: Vec<String>, subpkg_names: &BTreeSet<String>) -
 /// `filter_self` drops entries naming the srpm's own subpackages,
 /// which is what you want for Requires / BuildRequires but not
 /// for Provides.
+///
+/// A package on only one of the branches is compared with nothing on the
+/// other; one on neither is an error.
 pub fn compare_attr(
     srpm: &str,
     source_branch: &str,
     target_branch: &str,
     read: fn(&Fedrq, &str) -> Result<Vec<String>, crate::fedrq::Error>,
     filter_self: bool,
-) -> Result<CompareResult, crate::fedrq::Error> {
+) -> Result<CompareResult, Error> {
     let source_fq = fedrq_for(source_branch);
     let target_fq = fedrq_for(target_branch);
 
     let mut source = read(&source_fq, srpm)?;
     let mut target = read(&target_fq, srpm)?;
+
+    // fedrq prints nothing for a package that isn't there, and succeeds.
+    if source.is_empty()
+        && target.is_empty()
+        && !has_package(&source_fq, srpm)?
+        && !has_package(&target_fq, srpm)?
+    {
+        return Err(Error::NoSuchPackage {
+            srpm: srpm.to_string(),
+            branches: vec![source_branch.to_string(), target_branch.to_string()],
+        });
+    }
 
     if filter_self {
         let source_names = source_fq.subpkgs_names(srpm)?;
@@ -344,6 +373,31 @@ pub fn print_result(
     );
 }
 
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Fedrq(e) => e.fmt(f),
+            Error::NoSuchPackage { srpm, branches } => {
+                write!(f, "no source package {srpm} in {}", branches.join(" or "))
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<crate::fedrq::Error> for Error {
+    fn from(e: crate::fedrq::Error) -> Self {
+        Error::Fedrq(e)
+    }
+}
+
+/// Whether the branch has the source package. Its binaries count too,
+/// as some repositories publish no source packages.
+pub(crate) fn has_package(fq: &Fedrq, srpm: &str) -> Result<bool, crate::fedrq::Error> {
+    Ok(fq.src_exists(srpm)? || !fq.subpkgs_names(srpm)?.is_empty())
+}
+
 #[cfg(test)]
 thread_local! {
     /// A script run with `sh` in place of `fedrq`, for the tests on this
@@ -401,6 +455,44 @@ exit 0
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `compare-requires` of `srpm` between c10s and f44.
+    fn requires(srpm: &str) -> Result<CompareResult, Error> {
+        compare_attr(srpm, "c10s", "f44", Fedrq::subpkgs_requires, true)
+    }
+
+    #[test]
+    fn a_package_on_neither_branch_is_an_error() {
+        let _d = stand_in_fedrq(&[("subpkgs.requires.f44.foo", "glibc\n")]);
+        assert_eq!(
+            requires("fooo").unwrap_err().to_string(),
+            "no source package fooo in c10s or f44"
+        );
+        // On one branch, it is compared with nothing on the other.
+        assert_eq!(requires("foo").unwrap().added, ["glibc"]);
+    }
+
+    #[test]
+    fn a_package_that_requires_nothing_has_no_differences() {
+        // Known by its source package on one, by its binaries on the
+        // other, as where a repository publishes no source packages.
+        for known in ["pkgs..c10s.foo", "subpkgs.name.f44.foo"] {
+            let _d = stand_in_fedrq(&[(known, "foo\n")]);
+            assert!(requires("foo").unwrap().added.is_empty(), "{known}");
+        }
+    }
+
+    #[test]
+    fn a_failed_query_is_reported_in_fedrqs_words() {
+        let dir = stand_in_fedrq(&[]);
+        std::fs::write(
+            dir.path().join("fedrq.sh"),
+            "echo no such branch >&2; exit 1",
+        )
+        .unwrap();
+        let e = requires("foo").unwrap_err().to_string();
+        assert!(e.contains("no such branch"), "{e}");
+    }
 
     #[test]
     fn filter_self_deps_removes_matching_names() {

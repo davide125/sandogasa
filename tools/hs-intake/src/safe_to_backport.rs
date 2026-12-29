@@ -232,20 +232,33 @@ fn check_branch_reverse_deps(
 /// `target_branch` is the branch to backport to (e.g. "c9s").
 /// `source_branch` is the branch to take the package from (e.g. "f44").
 /// `also_check` is additional branches to check for reverse dependencies.
+///
+/// The source branch has to have the package. The target branch doesn't:
+/// there it is a new package.
 pub fn safe_to_backport(
     srpm: &str,
     target_branch: &str,
     source_branch: &str,
     also_check: &[String],
-) -> Result<BackportResult, fedrq::Error> {
+) -> Result<BackportResult, compare::Error> {
+    let target_fq = compare::fedrq_for(target_branch);
+    let source_fq = compare::fedrq_for(source_branch);
+
+    // Every package provides itself, so no Provides on the source branch
+    // means that the package isn't there, or has no binaries there.
+    let source_provides_raw = source_fq.subpkgs_provides(srpm)?;
+    if source_provides_raw.is_empty() && !compare::has_package(&source_fq, srpm)? {
+        return Err(compare::Error::NoSuchPackage {
+            srpm: srpm.to_string(),
+            branches: vec![source_branch.to_string()],
+        });
+    }
+
     // Compare functions expect (compare_from, compare_to), i.e. (staler, fresher).
     let build_requires =
         compare_buildrequires::compare_buildrequires(srpm, target_branch, source_branch)?;
     let provides = compare_provides::compare_provides(srpm, target_branch, source_branch)?;
     let requires = compare_requires::compare_requires(srpm, target_branch, source_branch)?;
-
-    let target_fq = compare::fedrq_for(target_branch);
-    let source_fq = compare::fedrq_for(source_branch);
 
     // Use the target branch's subpackage names for all reverse-dep checks,
     // since those are the subpackages being replaced.
@@ -253,7 +266,6 @@ pub fn safe_to_backport(
 
     // Build Provides indexes for cross-referencing.
     let target_provides_raw = target_fq.subpkgs_provides(srpm)?;
-    let source_provides_raw = source_fq.subpkgs_provides(srpm)?;
     let target_provides_by_name = index_by_name(&target_provides_raw);
     let source_provides_by_name = index_by_name(&source_provides_raw);
 
@@ -453,6 +465,37 @@ mod tests {
                 "target_version": "2.0",
             })
         );
+    }
+
+    #[test]
+    fn a_package_missing_from_the_source_branch_is_not_called_safe() {
+        // Only the target branch has it.
+        let _d = compare::stand_in_fedrq(&[
+            ("subpkgs.name.c10s.foo", "foo\n"),
+            ("subpkgs.provides.c10s.foo", "foo = 1.0\n"),
+        ]);
+        let missing = |srpm| {
+            safe_to_backport(srpm, "c10s", "f44", &[])
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(missing("foo"), "no source package foo in f44");
+        assert_eq!(missing("fooo"), "no source package fooo in f44");
+    }
+
+    #[test]
+    fn a_package_new_to_the_target_branch_is_still_checked() {
+        let _d = compare::stand_in_fedrq(&[
+            ("pkgs.requires.f44.foo", "gcc\n"),
+            ("subpkgs.name.f44.foo", "foo\n"),
+            ("subpkgs.provides.f44.foo", "foo = 2.0\n"),
+        ]);
+        let result = safe_to_backport("foo", "c10s", "f44", &[]).unwrap();
+        assert_eq!(
+            result.concerns,
+            ["1 BuildRequire(s) added — may not be available on c10s"]
+        );
+        assert_eq!(result.provides.added, ["foo = 2.0"]);
     }
 
     fn empty_result() -> CompareResult {

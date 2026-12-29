@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### hs-intake no longer calls a package that does not exist safe
+
+`hs-intake safe-to-backport` reported a misspelled package name as SAFE
+and succeeded: `fedrq` prints nothing for an unknown package, so there was
+nothing to raise a concern about. It now fails with an error when the
+source branch doesn't have the package. `compare-build-requires`,
+`compare-provides` and `compare-requires` printed "No differences" and now
+fail too, when neither branch has it (Fixes #429).
+
 ### hs-intake safe-to-backport names the package and branches in its JSON
 
 The output of `hs-intake safe-to-backport --json` gave the verdict and the
