@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### hs-intake reports say what each section lists
+
+The report of `hs-intake safe-to-backport` could have two sections headed
+"Removed (in c10s but not f44):", one listing BuildRequires and the other
+Provides, with nothing to tell them apart. Each heading now names what it
+lists: "Provides removed (in c10s but not f44):". The `compare-*` commands
+print the same headings (Refs #427).
+
 ### hs-intake no longer calls a package that does not exist safe
 
 `hs-intake safe-to-backport` reported a misspelled package name as SAFE

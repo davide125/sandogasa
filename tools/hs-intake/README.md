@@ -62,15 +62,22 @@ concerns are found. Concerns include:
 - Reverse dependencies on the target branch that depend on affected
   Provides.
 
-The JSON is printed whether or not there are concerns, so it can be piped
-to a program that reports it elsewhere. It names what was checked in
-`srpm`, `target_branch` and `source_branch`, and gives the verdict in
-`safe` and `concerns`. `build_requires`, `provides` and `requires` compare
-the target branch with the source branch, in that order: in an `upgraded`
-or `downgraded` entry, `source_version` is the target branch's version and
-`target_version` the source branch's. When a query fails, or the source
-branch doesn't have the package, nothing is printed on standard output.
-A package that only the target branch lacks is checked as a new package.
+The report opens with the verdict and the concerns. The differences
+follow, each kind under its own heading, such as `Provides removed (in
+c9s but not f44):`, and then the reverse dependencies. It is printed
+whether or not there are concerns, so to pass it on, for example to
+attach it to a task, use the output as it is. When the check cannot be
+done, because a query failed or the source branch doesn't have the
+package, standard output is empty. A package that only the target branch
+lacks is checked as a new package.
+
+`--json` prints the same for a program to read, along with the unchanged
+entries. `srpm`, `target_branch` and `source_branch` name what was
+checked, and `safe` and `concerns` give the verdict. `build_requires`,
+`provides` and `requires` compare the target branch with the source
+branch, in that order: in an `upgraded` or `downgraded` entry,
+`source_version` is the target branch's version and `target_version` the
+source branch's.
 
 ## System-wide configuration
 

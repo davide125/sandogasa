@@ -263,10 +263,10 @@ pub fn format_result(
         && result.upgraded.is_empty()
         && result.downgraded.is_empty()
     {
-        writeln!(out, "No differences in {label}.").unwrap();
+        writeln!(out, "No differences in {label}s.").unwrap();
         if show_unchanged && !result.unchanged.is_empty() {
             writeln!(out).unwrap();
-            writeln!(out, "Unchanged:").unwrap();
+            writeln!(out, "{label}s unchanged:").unwrap();
             for p in &result.unchanged {
                 writeln!(out, "  {p}").unwrap();
             }
@@ -274,9 +274,9 @@ pub fn format_result(
         return out;
     }
     let mut need_blank = false;
-    for (section_label, entries) in [
-        ("Upgraded", &result.upgraded),
-        ("Downgraded", &result.downgraded),
+    for (change, entries) in [
+        ("upgraded", &result.upgraded),
+        ("downgraded", &result.downgraded),
     ] {
         if entries.is_empty() {
             continue;
@@ -304,7 +304,11 @@ pub fn format_result(
             "-".repeat(src_w),
             "-".repeat(tgt_w)
         );
-        writeln!(out, "{section_label} ({source_branch} -> {target_branch}):").unwrap();
+        writeln!(
+            out,
+            "{label}s {change} ({source_branch} -> {target_branch}):"
+        )
+        .unwrap();
         writeln!(out, "{sep}").unwrap();
         writeln!(
             out,
@@ -328,7 +332,11 @@ pub fn format_result(
         if need_blank {
             writeln!(out).unwrap();
         }
-        writeln!(out, "Removed (in {source_branch} but not {target_branch}):").unwrap();
+        writeln!(
+            out,
+            "{label}s removed (in {source_branch} but not {target_branch}):"
+        )
+        .unwrap();
         for p in &result.removed {
             writeln!(out, "  - {p}").unwrap();
         }
@@ -338,7 +346,11 @@ pub fn format_result(
         if need_blank {
             writeln!(out).unwrap();
         }
-        writeln!(out, "Added (in {target_branch} but not {source_branch}):").unwrap();
+        writeln!(
+            out,
+            "{label}s added (in {target_branch} but not {source_branch}):"
+        )
+        .unwrap();
         for p in &result.added {
             writeln!(out, "  + {p}").unwrap();
         }
@@ -348,7 +360,7 @@ pub fn format_result(
         if need_blank {
             writeln!(out).unwrap();
         }
-        writeln!(out, "Unchanged:").unwrap();
+        writeln!(out, "{label}s unchanged:").unwrap();
         for p in &result.unchanged {
             writeln!(out, "  {p}").unwrap();
         }
@@ -723,6 +735,34 @@ mod tests {
         ];
         let result = diff(source, target);
         assert_eq!(result.unchanged, vec!["libbar"]);
+    }
+
+    #[test]
+    fn every_section_says_what_it_lists() {
+        let change = |name: &str, from: &str, to: &str| VersionChange {
+            name: name.to_string(),
+            source_version: from.to_string(),
+            target_version: to.to_string(),
+        };
+        let result = CompareResult {
+            added: vec!["libnew".to_string()],
+            removed: vec!["libold".to_string()],
+            upgraded: vec![change("libup", "1", "2")],
+            downgraded: vec![change("libdown", "2", "1")],
+            unchanged: vec!["libsame".to_string()],
+        };
+        let text = format_result(&result, "Provide", "c10s", "f44", true);
+        let headings: Vec<&str> = text.lines().filter(|l| l.ends_with(':')).collect();
+        assert_eq!(
+            headings,
+            [
+                "Provides upgraded (c10s -> f44):",
+                "Provides downgraded (c10s -> f44):",
+                "Provides removed (in c10s but not f44):",
+                "Provides added (in f44 but not c10s):",
+                "Provides unchanged:",
+            ]
+        );
     }
 
     #[test]
