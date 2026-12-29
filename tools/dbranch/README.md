@@ -492,7 +492,9 @@ import-orig` exits with status 4), the import stage checks the tags.
 If that version's upstream tag exists and its Debian tag doesn't, an
 earlier run (`--stage import`, say) already imported it and wrote its
 changelog entry, so the stage says so and the run goes on to the next
-stage without another entry. If the Debian tag exists too, that
+stage without another entry. If that entry is still `UNRELEASED`, a run
+that uploads or tags stops there, before building anything: release it
+with `dch -r ''` and commit first. If the Debian tag exists too, that
 version is released and there is nothing to update, so the run stops
 and says so.
 

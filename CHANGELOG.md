@@ -439,7 +439,8 @@ Now the import stage checks the tags when uscan finds nothing newer:
 with that version's upstream tag and no Debian tag yet, it says the
 import was done already and goes on to the next stage without writing
 another changelog entry; with a Debian tag, it stops, saying there is
-nothing to update (Resolves #386).
+nothing to update (Resolves #386). A run that uploads or tags stops
+before building if that entry is still `UNRELEASED`.
 
 ### dbranch offers to retry a CI job whose script salsa or the network failed
 

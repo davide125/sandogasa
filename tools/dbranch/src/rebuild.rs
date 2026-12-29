@@ -902,6 +902,15 @@ pub fn update(
     } else if opts.stages.any_tail() {
         ensure_on_branch(ui, repo, &branch)?;
     }
+    // Before anything is built: the import leaves an UNRELEASED entry
+    // alone when an earlier run imported that upstream. In a dry run no
+    // import has written the entry a real one would.
+    if opts.stages.tag || (opts.stages.import && opts.stages.upload) {
+        match refuse_unreleased(repo) {
+            Err(e) if !(ui.dry_run && opts.stages.import) => return Err(e),
+            _ => {}
+        }
+    }
     // Once the entry being uploaded is written (by the import, or
     // already there), and before the stages that build on it.
     let (nmu, delay) = nmu_delay(ui, repo, &upload, opts)?;
@@ -3177,6 +3186,22 @@ fn check_before_tagged_run(
     Ok(())
 }
 
+/// Refuse a top changelog entry that is still `UNRELEASED`: it is not
+/// a release to upload or tag.
+fn refuse_unreleased(repo: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let text = std::fs::read_to_string(repo.join("debian/changelog"))?;
+    match changelog::stanza_headers(&text).first() {
+        Some(top) if top.distribution == "UNRELEASED" => Err(format!(
+            "the top changelog entry, {} {}, is UNRELEASED, and only a \
+             release is uploaded or tagged; release it (dch -r ''), commit, \
+             then rerun",
+            top.package, top.version
+        )
+        .into()),
+        _ => Ok(()),
+    }
+}
+
 /// The tag stage: clean the work tree (`gbp tag` refuses a dirty one,
 /// and `debuild -S` leaves a generated `debian/files`), bring in the
 /// release branches `remote` has, tag the release with `gbp tag`, then
@@ -3197,18 +3222,13 @@ fn tag_stage(
     remote: &str,
     push: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // gbp tag tags whatever the top entry says, released or not.
-    let text = std::fs::read_to_string(repo.join("debian/changelog"))?;
-    if let Some(top) = changelog::stanza_headers(&text).first()
-        && top.distribution == "UNRELEASED"
-    {
-        return Err(format!(
-            "the top changelog entry, {} {}, is UNRELEASED, and only a \
-             release is tagged; release it (dch -r ''), commit, then rerun \
-             the tag stage",
-            top.package, top.version
-        )
-        .into());
+    // gbp tag tags whatever the top entry says, released or not. In a
+    // dry run, the stages before this one have not written theirs.
+    if let Err(e) = refuse_unreleased(repo) {
+        if !ui.dry_run {
+            return Err(e);
+        }
+        eprintln!("note: unless an earlier stage releases it: {e}");
     }
     if git::pristine(repo) {
         ui.step("Remove what the source build left (gbp tag needs a clean tree)");

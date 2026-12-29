@@ -165,7 +165,7 @@ fn merge_upstream(dir: &tempfile::TempDir, subject: &str) {
     git(p, &["push", "-q", "-f", "origin", "main"]);
 }
 
-/// Stub `gbp` and `pristine-tar`, recording their calls and the dates
+/// Stub `gbp`, `pristine-tar` and the like, recording their calls and the dates
 /// they were given; git, tar, gzip and env are the real ones.
 fn stubs(state: &Path) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -175,7 +175,7 @@ fn stubs(state: &Path) -> tempfile::TempDir {
     // uscan finds nothing newer.
     let up_to_date = state.join("up-to-date");
     let up_to_date = up_to_date.display();
-    for name in ["gbp", "pristine-tar", "uscan", "dh"] {
+    for name in ["debuild", "dh", "dput", "gbp", "pristine-tar", "uscan"] {
         sandogasa_config::test_support::install_stand_in(
             &dir.path().join(name),
             &format!(
@@ -880,6 +880,54 @@ fn an_update_after_an_import_done_earlier_goes_on_without_another_entry() {
         "{out}"
     );
     assert!(!calls.contains("gbp dch"), "{calls}");
+}
+
+/// Mark the top changelog entry as not released yet.
+fn unrelease(dir: &tempfile::TempDir) {
+    let p = &dir.path().join("pkg");
+    let changelog = p.join("debian/changelog");
+    let text = std::fs::read_to_string(&changelog).unwrap();
+    std::fs::write(&changelog, text.replace(") unstable;", ") UNRELEASED;")).unwrap();
+    git(p, &["commit", "-qam", "not released yet"]);
+}
+
+#[test]
+fn an_unreleased_entry_imported_earlier_is_not_built_or_uploaded() {
+    let dir = complete_import();
+    std::fs::write(dir.path().join("up-to-date"), "").unwrap();
+    unrelease(&dir);
+    for last in ["upload", "tag"] {
+        let stages = format!("import,source,{last}");
+        let args = ["--stage", &stages, "--upload-target", "x"];
+        let (ok, out, calls) = run(&dir, "update", &args);
+        assert!(!ok, "{out}");
+        assert!(!calls.contains("debuild"), "{calls}");
+        assert!(!calls.contains("dput"), "{calls}");
+        assert!(
+            out.contains(
+                "the top changelog entry, damo 1.0-1, is UNRELEASED, and only a release is \
+                 uploaded or tagged; release it (dch -r ''), commit, then rerun"
+            ),
+            "{out}"
+        );
+    }
+    // An import alone, to go on working on the entry, is fine.
+    let (ok, out, _) = update(&dir, &[]);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn a_dry_run_goes_past_an_unreleased_entry_the_import_would_release() {
+    let dir = complete_import();
+    unrelease(&dir);
+    let args = ["--stage", "import,tag", "--dry-run"];
+    let (ok, out, _) = run(&dir, "update", &args);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("note: unless an earlier stage releases it: the top changelog entry"),
+        "{out}"
+    );
+    assert!(out.contains("$ gbp tag"), "{out}");
 }
 
 #[test]
