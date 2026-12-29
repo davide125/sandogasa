@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### dbranch's help and man page describe the whole tool
+
+`dbranch --help` and the man page said only that `dbranch` propagates a
+package across its branches, which is what `rebuild` does. They now also
+cover packaging new upstream releases, checking packaging files,
+uploading, starting a package from upstream's git and finding bugs for
+an NMU. The crate's description and the READMEs match.
+
 ## v0.29.2
 
 ### `fedora-review-digest digest` reads Fedora review service results

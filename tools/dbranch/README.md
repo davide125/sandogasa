@@ -2,14 +2,15 @@
 
 # dbranch
 
-Propagate a Debian package across its downstream branches — Ubuntu PPAs,
-Debian unstable, Debian stable proposed-updates, and Debian backports.
+Update, check, rebuild and upload Debian packages kept in git, on the
+Debian branch and on the branches for Ubuntu PPAs, Debian stable
+proposed-updates and Debian backports.
 
 A common Debian/Ubuntu packaging layout (managed with
 [git-buildpackage](https://honk.sigxcpu.org/piki/projects/git-buildpackage/))
 keeps the Debian packaging on one branch (e.g. `master` or
 `debian/unstable`) and further branches per downstream target. `dbranch`
-automates the repetitive loops across them:
+automates the routine work on them. Two commands do most of it:
 
 - **`rebuild`** — bring an **Ubuntu PPA** branch (`noble`, `oracular`,
   `ubuntu/questing`, …) up to date with the Debian branch: merge it, fix
@@ -23,6 +24,22 @@ automates the repetitive loops across them:
 - **`update`** — update the Debian branch itself to a **new upstream**
   release (`gbp import-orig --uscan`), then
   source/build/lint/push/upload/tag.
+
+The others help around them:
+
+- **`autopkgtest`** — write an autopkgtest that runs what the package
+  installs.
+- **`check`** — check for packaging files that have gone stale, such as
+  a changelog that names an old version or a patch upstream has already
+  applied.
+- **`clone`** — clone upstream's git to package it straight from its
+  tags.
+- **`debusine-repo`** — create a Debusine personal repository.
+- **`dep3-template`** — write the DEP-3 commit template for a patch.
+- **`find-nmu`** — list release-critical bugs that may suit an NMU.
+- **`fixup`** — repair a branch's `gbp.conf` and Salsa CI setup, and an
+  incomplete upstream import.
+- **`watch-ci`** — watch a branch's GitLab CI pipeline.
 
 It is also a **learning tool**: `--explain` runs the workflow while
 narrating each step and the exact command it uses, so you can follow

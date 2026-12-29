@@ -2,15 +2,19 @@
 .el .ds Aq '
 .TH dbranch 1 2026-12-29 "sandogasa 0.29.2" "Sandogasa Manual"
 .SH NAME
-dbranch \- Propagate a Debian package across its Ubuntu PPA and Debian branches
+dbranch \- Update, check, rebuild and upload Debian packages kept in git
 .SH SYNOPSIS
 \fBdbranch\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
 .SH DESCRIPTION
-Propagate a Debian package across its Ubuntu PPA and Debian branches
+Automates the routine work on a Debian package kept in git with git\-buildpackage. It packages new upstream releases, rebuilds the package for Ubuntu PPAs, Debian stable updates and backports, and can build, lint, push, upload and tag the result.
+.PP
+It can also start a package from upstream\*(Aqs git tags, repair a branch\*(Aqs packaging setup, check packaging files, and list release\-critical bugs that may suit an NMU.
+.PP
+With \-\-explain, each command narrates its steps and shows the exact commands before running them, so you can follow along or learn to do the work by hand.
 .SH OPTIONS
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 \fB\-V\fR, \fB\-\-version\fR
 Print version

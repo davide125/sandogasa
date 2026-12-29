@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! dbranch — propagate a Debian package across its Ubuntu/PPA
-//! branches: merge the Debian branch, resolve the changelog
-//! conflict, regenerate the `~<codename>+<N>` rebuild entry, and
-//! scratch-build.
+//! `dbranch`'s internals, a library only so that the binary and its tests
+//! share them: updating a Debian package kept in git, rebuilding it on
+//! its downstream branches, and checking and uploading the result.
 
 pub mod archivecheck;
 pub mod archiveorig;

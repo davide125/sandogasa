@@ -11,10 +11,21 @@ use dbranch::rebuild::{self, ChrootRefresh, Options, UpdateOptions};
 use dbranch::ui::Ui;
 use dbranch::upstream::{self, CloneOptions};
 
+/// Automates the routine work on a Debian package kept in git with
+/// git-buildpackage. It packages new upstream releases, rebuilds the
+/// package for Ubuntu PPAs, Debian stable updates and backports, and can
+/// build, lint, push, upload and tag the result.
+///
+/// It can also start a package from upstream's git tags, repair a
+/// branch's packaging setup, check packaging files, and list
+/// release-critical bugs that may suit an NMU.
+///
+/// With --explain, each command narrates its steps and shows the exact
+/// commands before running them, so you can follow along or learn to do
+/// the work by hand.
 #[derive(Parser)]
 #[command(
     about,
-    long_about = None,
     max_term_width = 80,
     version = sandogasa_cli::version!(),
     before_help = sandogasa_cli::banner!()
