@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### dbranch fixup tells the Debian branch from a rebuild branch
+
+`dbranch fixup debian/latest`, run while a rebuild branch such as
+`ubuntu/noble` was checked out, treated `debian/latest` as a branch for a
+PPA and committed the PPA's CI settings to it. It read which branch is the
+Debian one from the `gbp.conf` checked out, and now reads it from the
+branch being fixed up. A second `fixup` on `ubuntu/noble` took that branch
+for the Debian one, as the first had set `debian-branch` to its name; a
+branch named after a release is now a rebuild branch (Fixes #439).
+
 ### dbranch uploads this machine's build when ~/pbuilder holds several
 
 With builds of one version for both amd64 and arm64 in `~/pbuilder`, as

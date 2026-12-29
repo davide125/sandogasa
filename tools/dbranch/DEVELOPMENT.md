@@ -229,6 +229,13 @@ timestamp in the same session.
   `pushRemote` such as a fork, which a run that tags checks as well.
   Later steps are told which remote was fetched and don't fetch it
   again; only the tag stage does, for anything pushed meanwhile.
+- **`fixup` takes a branch named after a release for a rebuild branch
+  even when its gbp.conf names it as `debian-branch`**, since `fixup`
+  and the merge stage write that themselves (#439). Any other branch is
+  the Debian one when its own gbp.conf says so, whichever branch is
+  checked out. Where the name doesn't settle it, the gbp.conf checked
+  out decides (`is_debian_branch`): `debian/trixie` can be a maintainer's
+  branch for a stable release, and `ubuntu/devel` Ubuntu's own.
 - **`fixup` restores a missing upstream import from the commit the
   Debian branch merged, not by importing the tarball again**, so the
   restored tag points at the commit already in the Debian branch's

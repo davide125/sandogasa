@@ -186,6 +186,18 @@ fn stubs(state: &Path) -> tempfile::TempDir {
             ),
         );
     }
+    // distro-info, for a test that tells branches apart by release.
+    if state.join("distro-info").exists() {
+        for (name, body) in [
+            ("debian", "[ \"$1\" = --series=trixie ] && echo 13"),
+            ("ubuntu", "echo noble"),
+        ] {
+            sandogasa_config::test_support::install_stand_in(
+                &dir.path().join(format!("{name}-distro-info")),
+                &format!("#!/bin/sh\n{body}\n"),
+            );
+        }
+    }
     for tool in ["git", "tar", "gzip", "env"] {
         std::os::unix::fs::symlink(which(tool), dir.path().join(tool)).unwrap();
     }
@@ -1037,6 +1049,134 @@ fn the_packaging_branch_is_known_whatever_files_gbp_is_told_to_read() {
     let (ok, out, _) = run_with(&dir, "fixup", &["--dry-run"], home.to_str().unwrap());
     assert!(ok, "{out}");
     assert!(out.contains("$ git branch upstream upstream/1.0"), "{out}");
+}
+
+#[test]
+fn a_rebuild_branch_is_not_the_debian_branch_once_fixed_up() {
+    // The import is incomplete, which only the Debian branch's fixup
+    // restores.
+    for branch in ["ubuntu/noble", "trixie"] {
+        rebuild_branch_fixed_up_twice(branch);
+    }
+}
+
+fn rebuild_branch_fixed_up_twice(branch: &str) {
+    let dir = fixture();
+    merge_upstream(&dir, "Update upstream source from tag 'upstream/1.0'");
+    std::fs::write(dir.path().join("distro-info"), "").unwrap();
+    let p = &dir.path().join("pkg");
+    git(p, &["switch", "-q", "-c", branch]);
+    let (ok, out, _) = fixup(&dir, &[]);
+    assert!(ok, "{out}");
+    let conf = std::fs::read_to_string(p.join("debian/gbp.conf")).unwrap();
+    assert!(
+        conf.contains(&format!("debian-branch = {branch}")),
+        "{conf}"
+    );
+    let tip = git_out(p, &["rev-parse", "HEAD"]);
+    let (ok, out, calls) = fixup(&dir, &["--explain"]);
+    assert!(ok, "{out}");
+    assert!(!out.contains("Restore"), "{out}");
+    assert!(!out.contains("git fetch"), "{out}");
+    assert!(calls.is_empty(), "{calls}");
+    assert_eq!(git_out(p, &["rev-parse", "HEAD"]), tip, "{out}");
+}
+
+#[test]
+fn the_debian_branch_is_known_from_a_rebuild_branch() {
+    let dir = complete_import();
+    std::fs::write(dir.path().join("distro-info"), "").unwrap();
+    let p = &dir.path().join("pkg");
+    let tip = git_out(p, &["rev-parse", "main"]);
+    git(p, &["switch", "-q", "-c", "ubuntu/noble"]);
+    let (ok, out, _) = fixup(&dir, &[]);
+    assert!(ok, "{out}");
+    // main stays as it is: no PPA settings are committed to it.
+    let (ok, out, _) = fixup(&dir, &["main"]);
+    assert!(ok, "{out}");
+    assert_eq!(git_out(p, &["rev-parse", "main"]), tip, "{out}");
+    // The same when only remotes have it: the one --remote names.
+    git(p, &["push", "-q", "origin", "main"]);
+    git(dir.path(), &["init", "-q", "--bare", "fork.git"]);
+    let fork = dir.path().join("fork.git");
+    git(p, &["remote", "add", "fork", fork.to_str().unwrap()]);
+    git(p, &["push", "-q", "fork", "ubuntu/noble:main"]);
+    git(p, &["switch", "-q", "ubuntu/noble"]);
+    git(p, &["branch", "-q", "-D", "main"]);
+    let (ok, out, _) = fixup(&dir, &["main", "--remote", "origin"]);
+    assert!(ok, "{out}");
+    assert_eq!(git_out(p, &["rev-parse", "main"]), tip, "{out}");
+}
+
+#[test]
+fn a_rebuild_branch_is_repaired_from_the_debian_branch_whatever_its_name() {
+    // Each names itself in its gbp.conf, as dbranch leaves it, and
+    // lacks the CI settings of its kind.
+    for (branch, tag, setting) in [
+        ("debian/trixie", "", "RELEASE: \"trixie\""),
+        (
+            "debian/trixie-backports",
+            "",
+            "RELEASE: \"trixie-backports\"",
+        ),
+        (
+            "ubuntu/devel",
+            "debian-tag = ubuntu/%(version)s\n",
+            "SALSA_CI_DISABLE_VERSION_BUMP",
+        ),
+    ] {
+        let dir = complete_import();
+        std::fs::write(dir.path().join("distro-info"), "").unwrap();
+        let p = &dir.path().join("pkg");
+        git(p, &["switch", "-q", "-c", branch]);
+        let conf = p.join("debian/gbp.conf");
+        let text = std::fs::read_to_string(&conf).unwrap();
+        let own = text.replace("= main\n", &format!("= {branch}\n{tag}"));
+        std::fs::write(&conf, own).unwrap();
+        git(p, &["rm", "-q", "debian/salsa-ci.yml"]);
+        git(p, &["commit", "-qam", "a rebuild branch"]);
+        git(p, &["switch", "-q", "main"]);
+        let (ok, out, _) = fixup(&dir, &[branch]);
+        assert!(ok, "{out}");
+        let ci = git_out(p, &["show", &format!("{branch}:debian/salsa-ci.yml")]).unwrap();
+        assert!(ci.contains(setting), "{branch}: {ci}");
+    }
+}
+
+#[test]
+fn a_debian_branch_named_in_an_uncommitted_gbp_conf_counts() {
+    let dir = complete_import();
+    std::fs::write(dir.path().join("distro-info"), "").unwrap();
+    let p = &dir.path().join("pkg");
+    let conf = p.join("debian/gbp.conf");
+    let named = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, named.replace("debian-branch = main\n", "")).unwrap();
+    git(p, &["commit", "-qam", "no debian-branch"]);
+    git(p, &["push", "-q", "origin", "main"]);
+    std::fs::write(&conf, named).unwrap();
+    let tip = git_out(p, &["rev-parse", "main"]);
+    let (ok, out, _) = fixup(&dir, &[]);
+    assert!(ok, "{out}");
+    assert_eq!(git_out(p, &["rev-parse", "main"]), tip, "{out}");
+}
+
+#[test]
+fn a_debian_branch_for_a_stable_release_has_its_import_restored() {
+    let dir = fixture();
+    merge_upstream(&dir, "Update upstream source from tag 'upstream/1.0'");
+    std::fs::write(dir.path().join("distro-info"), "").unwrap();
+    let p = &dir.path().join("pkg");
+    git(p, &["switch", "-q", "-c", "debian/trixie"]);
+    let conf = p.join("debian/gbp.conf");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, text.replace("= main", "= debian/trixie")).unwrap();
+    git(p, &["commit", "-qam", "for trixie"]);
+    let (ok, out, _) = fixup(&dir, &[]);
+    assert!(ok, "{out}");
+    assert!(
+        git_out(p, &["rev-parse", "-q", "--verify", "upstream/1.0"]).is_some(),
+        "{out}"
+    );
 }
 
 /// Take the local `main` back to its first commit, so it is behind

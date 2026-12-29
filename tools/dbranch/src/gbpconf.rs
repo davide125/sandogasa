@@ -102,6 +102,11 @@ pub fn read_on(repo: &Path, branch: &str, command: &str) -> GbpConfig {
     settings(&texts(repo, Some(branch), false), command)
 }
 
+/// [`read_repo`], as if `branch` were checked out.
+pub fn read_repo_on(repo: &Path, branch: &str, command: &str) -> GbpConfig {
+    settings(&texts(repo, Some(branch), true), command)
+}
+
 /// The tag gbp names for `version` with tag format `format`, as gbp's
 /// `DebianGitRepository.version_to_tag` does (0.9.43): `%(version)s`
 /// with the version made a valid tag name the DEP-14 way (`~` as `_`,

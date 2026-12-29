@@ -703,10 +703,23 @@ pub fn fixup(
         // into a branch that wants the plain template. Its files need
         // no remote, where a rebuild branch's fixup resolves one to
         // find its counterpart.
-        if debian_packaging_branch(repo).as_deref() == Some(target.as_str()) {
+        // One not checked out here yet is read from its remote.
+        let found = match all.contains(target) {
+            true => None,
+            false => Some(resolve_remote(ui, repo, target, remote, None)?),
+        };
+        if is_debian_branch(repo, target, found.as_deref())? {
             ui.step(&format!("Fix up {target}"));
-            if git::current_branch(repo)? != *target {
-                ui.run_required(&plan::checkout_argv(target), repo)?;
+            let location = classify_target(repo, &all, target, found.as_deref().unwrap_or(""));
+            match location {
+                TargetLocation::New => {
+                    return Err(format!("branch {target} does not exist").into());
+                }
+                _ if git::current_branch(repo)? == *target => {}
+                location => {
+                    let from = found.as_deref().unwrap_or("");
+                    checkout_existing(ui, repo, target, from, location)?;
+                }
             }
             // First, as the rest commits to the branch, and reads its
             // changelog for what may be missing.
@@ -724,7 +737,10 @@ pub fn fixup(
             )?;
             continue;
         }
-        let remote = resolve_remote(ui, repo, target, remote, None)?;
+        let remote = match found {
+            Some(found) => found,
+            None => resolve_remote(ui, repo, target, remote, None)?,
+        };
         match classify_target(repo, &all, target, &remote) {
             TargetLocation::New => {
                 return Err(format!("branch {target} does not exist").into());
@@ -1783,6 +1799,57 @@ fn warn_if_changelog_behind(ui: &Ui, repo: &Path, up: &UpstreamGit, version: &st
 /// codename.
 fn debian_packaging_branch(repo: &Path) -> Option<String> {
     gbpconf::read_repo(repo, "dch").debian_branch
+}
+
+/// Whether `target` is the Debian packaging branch rather than a
+/// rebuild branch, whose gbp.conf `dbranch` made name it too:
+///
+/// - a branch named after a release, or a backports one, is a rebuild
+///   branch;
+/// - any other is the Debian one if its own gbp.conf says so, whichever
+///   branch is checked out. `remote` is where to read that from when
+///   there is no local one;
+/// - where the name doesn't settle it, the gbp.conf checked out decides:
+///   `debian/trixie` can be a maintainer's branch for a stable release
+///   (DEP-14), and one tagged as a PPA branch is (`ubuntu/devel`) can be
+///   Ubuntu's own. So it does without distro-info, which knows the
+///   releases.
+fn is_debian_branch(
+    repo: &Path,
+    target: &str,
+    remote: Option<&str>,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let named = |by: Option<String>| by.as_deref() == Some(target);
+    let checked_out = || Ok(named(debian_packaging_branch(repo)));
+    let debian = target.starts_with("debian/");
+    let codename = plan::codename_from_branch(target);
+    let base = plan::backports_chroot_base(codename);
+    let Ok(release) = is_release(base.unwrap_or(codename), !debian) else {
+        return checked_out();
+    };
+    if release {
+        return match debian && base.is_none() {
+            true => checked_out(),
+            false => Ok(false),
+        };
+    }
+    let own = match remote {
+        Some(remote) => gbpconf::read_repo_on(repo, &format!("{remote}/{target}"), "dch"),
+        // With what is not committed yet.
+        None if git::current_branch(repo)? == target => gbpconf::read_repo(repo, "dch"),
+        None => gbpconf::read_repo_on(repo, target, "dch"),
+    };
+    if !debian && own.debian_tag == Some(plan::debian_tag_format(target)) {
+        return checked_out();
+    }
+    Ok(named(own.debian_branch))
+}
+
+/// Whether `codename` is a Debian release, or, with `ubuntu`, one of
+/// Ubuntu's.
+fn is_release(codename: &str, ubuntu: bool) -> Result<bool, Box<dyn std::error::Error>> {
+    Ok(distroinfo::debian_major(codename)?.is_some()
+        || (ubuntu && distroinfo::all_codenames()?.iter().any(|c| c == codename)))
 }
 
 /// Make `debian/gbp.conf` name upstream's mainline as
