@@ -5417,6 +5417,23 @@ fn push_stage(
     }
 }
 
+/// Whether a watch begun at `start` has passed [`WATCH_TIMEOUT`], and
+/// says so if it has.
+fn gave_up_watching(start: Instant, pipeline: &plan::PipelineInfo) -> bool {
+    let cap = match std::env::var_os("DBRANCH_TEST_NO_WATCH_TIME") {
+        Some(_) => Duration::ZERO,
+        None => WATCH_TIMEOUT,
+    };
+    if start.elapsed() <= cap {
+        return false;
+    }
+    eprintln!(
+        "giving up watching pipeline {} after the time cap (still {})",
+        pipeline.id, pipeline.status
+    );
+    true
+}
+
 /// Watch the CI pipeline for commit `sha` to completion by polling
 /// `glab ci list --sha <sha>` until it reaches a terminal state.
 /// Targeting the commit — not the branch — means we never latch onto
@@ -5585,23 +5602,6 @@ fn watch_pipeline(
         }
         sleep(POLL_INTERVAL);
     }
-}
-
-/// Whether a watch begun at `start` has passed [`WATCH_TIMEOUT`], and
-/// says so if it has.
-fn gave_up_watching(start: Instant, pipeline: &plan::PipelineInfo) -> bool {
-    let cap = match std::env::var_os("DBRANCH_TEST_NO_WATCH_TIME") {
-        Some(_) => Duration::ZERO,
-        None => WATCH_TIMEOUT,
-    };
-    if start.elapsed() <= cap {
-        return false;
-    }
-    eprintln!(
-        "giving up watching pipeline {} after the time cap (still {})",
-        pipeline.id, pipeline.status
-    );
-    true
 }
 
 /// The first of two strings that is non-empty after trimming.
