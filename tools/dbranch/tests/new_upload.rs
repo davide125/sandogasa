@@ -342,10 +342,11 @@ fn a_dry_run_shows_the_check_without_running_it() {
 
     let (ok, out, _) = upload(&dir, "", 0, &["--dry-run", "--with-binaries"]);
     assert!(ok, "{out}");
-    assert!(
-        out.contains(&format!("debsign {}", binary_changes(&dir))),
-        "{out}"
-    );
+    // A dry run doesn't ask dpkg, and names the architecture dbranch was
+    // built for, which is not amd64 everywhere this test runs.
+    let changes = binary_changes(&dir);
+    let unsuffixed = changes.strip_suffix("amd64.changes").unwrap();
+    assert!(out.contains(&format!("debsign {unsuffixed}")), "{out}");
     // The run uploads, so it builds against unstable without asking.
     assert!(!out.contains("--build-suite unstable"), "{out}");
 }

@@ -147,10 +147,11 @@ fn with_binaries_a_backport_uploads_the_build_stages_changes() {
     let (ok, out) = upload(&dir, branch, &["--with-binaries"]);
     assert!(ok, "{out}");
     // A backport builds in a chroot of its own, with the backports
-    // suite enabled.
+    // suite enabled. The name goes on with the architecture dbranch was
+    // built for, as a dry run doesn't ask dpkg.
     let changes = dir
         .path()
-        .join("pbuilder/backports/trixie_result/fnlfmt_0.3.2-1~bpo13+1_amd64.changes");
+        .join("pbuilder/backports/trixie_result/fnlfmt_0.3.2-1~bpo13+1_");
     let changes = changes.display();
     assert!(out.contains(&format!("$ debsign {changes}")), "{out}");
     assert!(
