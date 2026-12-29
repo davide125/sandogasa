@@ -4753,7 +4753,10 @@ fn built_binary_changes(
     let dir = plan::pbuilder_result_dir(build_suite).ok_or("$HOME is unset")?;
     let ver = plan::version_no_epoch(version);
     let changes = if ui.dry_run {
-        dir.join(format!("{package}_{ver}_{}.changes", host_deb_arch()))
+        dir.join(format!(
+            "{package}_{ver}_{}.changes",
+            crate::newqueue::host_deb_arch()
+        ))
     } else {
         let found = crate::newqueue::binary_changes(&dir, package, ver).ok_or_else(|| {
             // `--stage all` builds without uploading, so in testing.
@@ -4883,23 +4886,6 @@ fn binary_changes_for_upload(
     ui.step("Sign the binary-including .changes (pbuilder leaves it unsigned)");
     ui.run_required(&plan::debsign_argv(&changes), repo)?;
     Ok(changes)
-}
-
-/// The Debian architecture this binary was built for, which names the
-/// `.changes` a native pbuilder build leaves, for a dry run to show
-/// without running `dpkg --print-architecture`; `<arch>` for one the
-/// table doesn't know.
-fn host_deb_arch() -> &'static str {
-    match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        "x86" => "i386",
-        "powerpc64" => "ppc64el",
-        "riscv64" => "riscv64",
-        "s390x" => "s390x",
-        "loongarch64" => "loong64",
-        _ => "<arch>",
-    }
 }
 
 /// What is sitting where a stage expects a source package built from
@@ -6295,6 +6281,9 @@ fn lint_stage(
     if ui.dry_run {
         // Can't enumerate (the result dir may not exist yet); narrate a
         // shell-expandable glob of this build's .debs.
+        // One glob for every architecture: with one each for this
+        // machine's and `_all`, the one a package builds nothing for
+        // would match no file and fail the command.
         let mut targets = vec![dsc];
         targets.extend(
             plan::pbuilder_result_dir(codename)
@@ -6312,7 +6301,7 @@ fn lint_stage(
     }
     let debs = match plan::pbuilder_result_dir(codename) {
         Some(dir) => {
-            let debs = matching_debs(&dir, ver);
+            let debs = matching_debs(&dir, package, ver);
             if debs.is_empty() {
                 eprintln!(
                     "no .deb files for {version} in {}; did the build stage run?",
@@ -6375,9 +6364,13 @@ fn summarize_lintian(output: &str) -> String {
     parts.join(", ")
 }
 
-/// The built `.deb` paths for this version in `dir` (both arch and
-/// `_all` packages, matched by the `_<version>_` infix), sorted.
-fn matching_debs(dir: &Path, version_no_epoch: &str) -> Vec<String> {
+/// The built `.deb` paths for this version in `dir`, sorted: the `_all`
+/// packages and those of one architecture, the one whose `.changes` an
+/// upload would take ([`crate::newqueue::binary_changes`]). Without a
+/// `.changes` to go by, every architecture's.
+fn matching_debs(dir: &Path, package: &str, version_no_epoch: &str) -> Vec<String> {
+    let arch = crate::newqueue::binary_changes(dir, package, version_no_epoch)
+        .and_then(|p| Some(p.file_stem()?.to_str()?.rsplit_once('_')?.1.to_string()));
     let infix = format!("_{version_no_epoch}_");
     let mut out: Vec<String> = std::fs::read_dir(dir)
         .into_iter()
@@ -6385,10 +6378,13 @@ fn matching_debs(dir: &Path, version_no_epoch: &str) -> Vec<String> {
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
-            p.extension().is_some_and(|x| x == "deb")
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.contains(&infix))
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".deb"))
+                .and_then(|n| n.split_once(&infix))
+                .is_some_and(|(_, built_for)| {
+                    built_for == "all" || arch.as_deref().is_none_or(|a| a == built_for)
+                })
         })
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
@@ -8286,7 +8282,7 @@ E: damo: an-error\n";
         ] {
             std::fs::write(p.join(f), "").unwrap();
         }
-        let names: Vec<String> = matching_debs(p, "3.2.8-1~noble+1")
+        let names: Vec<String> = matching_debs(p, "damo", "3.2.8-1~noble+1")
             .iter()
             .map(|s| {
                 Path::new(s)
@@ -8301,6 +8297,37 @@ E: damo: an-error\n";
             vec![
                 "damo_3.2.8-1~noble+1_arm64.deb",
                 "python3-damo_3.2.8-1~noble+1_all.deb"
+            ]
+        );
+    }
+
+    #[test]
+    fn matching_debs_keeps_to_the_architecture_an_upload_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let host = crate::newqueue::host_deb_arch();
+        let names = || -> Vec<String> {
+            matching_debs(p, "foo", "1.0-1")
+                .iter()
+                .map(|s| s.rsplit('/').next().unwrap().to_string())
+                .collect()
+        };
+        // `0arch` sorts before any real architecture.
+        for f in [
+            "foo-doc_1.0-1_all.deb".to_string(),
+            "foo_1.0-1_0arch.deb".to_string(),
+            "foo_1.0-1_0arch.changes".to_string(),
+            format!("foo_1.0-1_{host}.deb"),
+        ] {
+            std::fs::write(p.join(f), "").unwrap();
+        }
+        assert_eq!(names(), ["foo-doc_1.0-1_all.deb", "foo_1.0-1_0arch.deb"]);
+        std::fs::write(p.join(format!("foo_1.0-1_{host}.changes")), "").unwrap();
+        assert_eq!(
+            names(),
+            [
+                "foo-doc_1.0-1_all.deb".to_string(),
+                format!("foo_1.0-1_{host}.deb")
             ]
         );
     }

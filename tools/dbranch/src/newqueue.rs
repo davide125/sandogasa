@@ -165,29 +165,43 @@ pub fn experimental_note(new: &NewNames, distribution: &str) -> Option<String> {
     })
 }
 
+/// The Debian architecture this binary was built for, which names the
+/// `.changes` a native pbuilder build leaves, without running
+/// `dpkg --print-architecture`; `<arch>` for one the table doesn't know.
+pub fn host_deb_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        "x86" => "i386",
+        "powerpc64" => "ppc64el",
+        "riscv64" => "riscv64",
+        "s390x" => "s390x",
+        "loongarch64" => "loong64",
+        _ => "<arch>",
+    }
+}
+
 /// The binary-including `.changes` pbuilder leaves for a build: the
-/// file named `<package>_<version>_<arch>.changes` in `dir`, whichever
-/// architecture the host built, but not `_source.changes`.
+/// file named `<package>_<version>_<arch>.changes` in `dir`, but not
+/// `_source.changes`. The host's architecture comes first, as a result
+/// directory shared between machines holds the others' builds too;
+/// without a build for it, the first by name.
 pub fn binary_changes(
     dir: &std::path::Path,
     package: &str,
     version_no_epoch: &str,
 ) -> Option<std::path::PathBuf> {
     let prefix = format!("{package}_{version_no_epoch}_");
-    let mut found: Vec<_> = std::fs::read_dir(dir)
+    std::fs::read_dir(dir)
         .ok()?
         .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_prefix(&prefix))
-                .and_then(|rest| rest.strip_suffix(".changes"))
-                .is_some_and(|arch| arch != "source" && !arch.contains('_'))
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let arch = name.strip_prefix(&prefix)?.strip_suffix(".changes")?;
+            (arch != "source" && !arch.contains('_')).then(|| (arch != host_deb_arch(), e.path()))
         })
-        .collect();
-    found.sort();
-    found.into_iter().next()
+        .min()
+        .map(|(_, path)| path)
 }
 
 /// The `.deb` files a `.changes` lists, by name, without the `-dbgsym`
@@ -346,7 +360,7 @@ liblua5.4-0 | 5.4.9-2  | unstable | amd64, arm64
     }
 
     #[test]
-    fn binary_changes_finds_the_host_architecture_build() {
+    fn binary_changes_finds_the_build_of_the_package_and_version() {
         let dir = tempfile::tempdir().unwrap();
         for f in [
             "foo_1.0-1_source.changes",
@@ -366,6 +380,22 @@ liblua5.4-0 | 5.4.9-2  | unstable | amd64, arm64
             binary_changes(&dir.path().join("missing"), "foo", "1.0-1"),
             None
         );
+    }
+
+    #[test]
+    fn binary_changes_prefers_the_host_architecture() {
+        let dir = tempfile::tempdir().unwrap();
+        let add = |arch: &str| {
+            let path = dir.path().join(format!("foo_1.0-1_{arch}.changes"));
+            std::fs::write(&path, "").unwrap();
+            path
+        };
+        // `0arch` sorts before any real architecture.
+        add("1arch");
+        let first = add("0arch");
+        assert_eq!(binary_changes(dir.path(), "foo", "1.0-1"), Some(first));
+        let host = add(host_deb_arch());
+        assert_eq!(binary_changes(dir.path(), "foo", "1.0-1"), Some(host));
     }
 
     #[test]

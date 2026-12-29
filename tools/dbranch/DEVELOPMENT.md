@@ -677,6 +677,10 @@ is safe whether or not the check could tell:
   directory; missing, older than `HEAD`, or without the orig a new
   source needs, it is an error naming `--stage build,upload`, unlike the
   source package, whose rebuild is cheap and offered.
+- **The architecture is chosen in one place, `newqueue::binary_changes`**:
+  the host's, or else the first by name, as `~/pbuilder` may be synced
+  between machines. Lint takes the architecture of the `.changes` it
+  returns, so what is linted is what is uploaded.
 - **`dbranch check`'s checks run before a NEW upload**
   (`check_before_new`), since a rejection costs another wait in that
   queue. They come after the build and lint and before the push, so

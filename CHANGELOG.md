@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### dbranch uploads this machine's build when ~/pbuilder holds several
+
+With builds of one version for both amd64 and arm64 in `~/pbuilder`, as
+when it is synced between two machines, a `dbranch` upload that includes
+binaries took the amd64 one, even on the arm64 machine that had just built
+the package. It now takes the build for the architecture it runs on. The
+`lint` stage passed the packages of every architecture to lintian, and now
+passes only those of the build an upload would take, with the
+architecture-independent ones (Fixes #436).
+
 ### hs-intake safe-to-backport prints its report and writes JSON in one run
 
 A script that passes the report of `hs-intake safe-to-backport` on for

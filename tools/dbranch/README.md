@@ -884,7 +884,9 @@ Like `rpmbuild`'s build stages, `--stage` selects what to run
 - **`lint`** — `lintian -I` on the source package (`../<pkg>_<ver>.dsc`)
   and on the built **`.deb`s** in `~/pbuilder/<codename>_result/`
   (`~/pbuilder/backports/<base>_result/` for a backport; `-I`
-  surfaces info-level tags too). The `.dsc` rather than the `.changes`
+  surfaces info-level tags too). When that directory holds builds for
+  several architectures, it reads the packages an upload would take, and
+  the `_all` ones. The `.dsc` rather than the `.changes`
   so both can be linted in one invocation. lintian is quiet when clean,
   so its output is echoed with a tag-count summary. It uses lintian's
   default exit convention (non-zero on error-level tags) and propagates
@@ -998,7 +1000,9 @@ Like `rpmbuild`'s build stages, `--stage` selects what to run
   `update`, `<codename>-backports` for a backport, and
   `<codename>,<codename>-proposed-updates` for a proposed-update. When
   any is missing it says which, signs the `.changes` the `build`
-  stage's pbuilder run left (`debsign`) and uploads that instead. For such an
+  stage's pbuilder run left (`debsign`) and uploads that instead. Of builds
+  for several architectures, as in a result directory synced between
+  machines, it takes this machine's. For such an
   upload the build passes `--debbuildopts -sa`, so that `.changes`
   carries the orig tarball, which a new source package needs and the
   archive accepts again when it already has it. An `update` run
