@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.29.2
 
 ### `fedora-review-digest digest` reads Fedora review service results
 
@@ -14,7 +14,8 @@ Use `--no-net` to skip the lookup.
 The package may have changed since the service built it, so the digest
 asks whether the spec and SRPM on the bug are still the same, and does
 not approve the review until told so. With `-y` it is never approved,
-and `-y --post` stops without posting (Resolves #420).
+and `-y --post` stops without posting (Resolves #420, by Orion
+Poplawski in #419).
 
 A pre-release crate is no longer called outdated because RPM spells its
 version another way (`7.0.0~rc.15` for `7.0.0-rc.15`).
@@ -777,7 +778,7 @@ soon as it has been entered and checked, in the keyring or the config
 file as before, and the next run offers it as the saved value. The JIRA
 credentials and the NVD key are still saved together at the end of
 the run, so a failed JIRA check still loses what was typed for JIRA
-(Fixes #333).
+(Fixes #333, by Alvaro Leiva geisse in #334).
 
 ### A script enables a Debusine repository as an apt source
 
@@ -795,7 +796,6 @@ each command before running it, `--dry-run` only prints them, and
 dependencies beyond the standard library, so it runs without the
 `debusine` client, and could later move to that client (Resolves
 #340).
-
 
 ### sandogasa-report names a note after when the work was done
 
