@@ -991,6 +991,14 @@ Compare the host with a package's architecture only through
 `sandogasa_cbs::builds::host_rpm_arch`, since Rust's names are not
 RPM's (see review-prompts `rpm/ecosystem/rust.md`).
 
+A fixture that only needs some architecture names one no host has, such
+as `foo_1.0-1_testarch.changes`. Two `dbranch` tests expected the
+`amd64` of their fixtures where the tool names the architecture it was
+built for: they passed on x86_64 and failed on aarch64. With a made-up
+name they would have failed everywhere, when they were written. CI runs
+the tests on x86_64 and arm64; the other architectures are first tried
+by the scratch build before a release (RELEASING.md).
+
 ## The coverage gate, and how it got to 89%
 
 The gate is raised as coverage grows, with a little headroom so an

@@ -529,10 +529,16 @@ General fedrq pitfalls (side tags, `@koji-src:`, `-F source`, `(none)`, `--force
   dependency, and `scripts/packaging-test.sh` reruns the tests that
   way.
 - **Tests must not assume the host's architecture.** Fedora runs
-  `%check` on s390x, ppc64le and i686 too, which CI never sees. Derive
-  a foreign architecture from the host's, and compare architectures
-  only through `sandogasa_cbs::builds::host_rpm_arch`; the same
-  DEVELOPMENT.md section has why.
+  `%check` on s390x, ppc64le and i686 too, which CI never sees.
+  - Derive a foreign architecture from the host's, and compare
+    architectures only through `sandogasa_cbs::builds::host_rpm_arch`;
+    the same DEVELOPMENT.md section has why.
+  - A fixture or stand-in names an architecture no host has
+    (`foo_1.0-1_testarch.changes`), unless the test is about a real one.
+    An expected value taken from the fixture instead of the code then
+    fails on every host.
+  - Background: two `dbranch` tests expected the `amd64` their `dpkg`
+    stand-in printed, and failed on aarch64 (c3548335, 2026-12-29).
 - **Per commit, run `cargo fmt` and `cargo clippy --workspace`**;
   `cargo test` is recommended for code you touched. Fast prototyping
   commits don't need full coverage checks.

@@ -49,6 +49,18 @@ jobs:
       - run: make contrib-test
       - run: make check-release-assets-test
 
+  # The same tests on another architecture, as distributions build for
+  # several: a test that takes x86_64 for granted passes in the job
+  # above. s390x, ppc64le and i686 are left to the scratch build before
+  # a release (RELEASING.md).
+  test-arm64:
+    name: test (arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      - run: make test
+
   packaging:
     name: packaging sandbox
     runs-on: ubuntu-latest

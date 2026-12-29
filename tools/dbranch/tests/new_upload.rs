@@ -57,7 +57,7 @@ fn fixture(binary_changes: Option<&str>) -> tempfile::TempDir {
         let result = dir.path().join("pbuilder/unstable_result");
         std::fs::create_dir_all(&result).unwrap();
         std::fs::write(
-            result.join(format!("fnlfmt_{VERSION}_amd64.changes")),
+            result.join(format!("fnlfmt_{VERSION}_testarch.changes")),
             content,
         )
         .unwrap();
@@ -78,7 +78,6 @@ fn stubs(state: &Path, archive: &str, rmadison_exit: i32) -> tempfile::TempDir {
         ),
         ("debsign", format!("echo \"debsign $*\" >> {calls}")),
         ("dput", format!("echo \"dput $*\" >> {calls}")),
-        ("dpkg", "echo amd64".to_string()),
     ];
     for (name, body) in tools {
         let path = dir.path().join(name);
@@ -143,7 +142,7 @@ const ORIG: &str = "Files:\n fnlfmt_0.3.2.orig.tar.gz\n";
 fn binary_changes(dir: &tempfile::TempDir) -> String {
     dir.path()
         .join(format!(
-            "pbuilder/unstable_result/fnlfmt_{VERSION}_amd64.changes"
+            "pbuilder/unstable_result/fnlfmt_{VERSION}_testarch.changes"
         ))
         .display()
         .to_string()
@@ -301,7 +300,7 @@ fn lint_reads_the_newest_build_whichever_run_made_it() {
 
     // Then by a scratch build, linted by a source-only upload.
     let results = dir.path().join("pbuilder");
-    let changes = format!("fnlfmt_{VERSION}_amd64.changes");
+    let changes = format!("fnlfmt_{VERSION}_testarch.changes");
     std::fs::create_dir(results.join("testing_result")).unwrap();
     std::fs::write(results.join("testing_result").join(&changes), ORIG).unwrap();
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
@@ -343,9 +342,9 @@ fn a_dry_run_shows_the_check_without_running_it() {
     let (ok, out, _) = upload(&dir, "", 0, &["--dry-run", "--with-binaries"]);
     assert!(ok, "{out}");
     // A dry run doesn't ask dpkg, and names the architecture dbranch was
-    // built for, which is not amd64 everywhere this test runs.
+    // built for, which the fixture's testarch never is.
     let changes = binary_changes(&dir);
-    let unsuffixed = changes.strip_suffix("amd64.changes").unwrap();
+    let unsuffixed = changes.strip_suffix("testarch.changes").unwrap();
     assert!(out.contains(&format!("debsign {unsuffixed}")), "{out}");
     // The run uploads, so it builds against unstable without asking.
     assert!(!out.contains("--build-suite unstable"), "{out}");

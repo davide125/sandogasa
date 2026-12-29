@@ -5,7 +5,7 @@
 //! `rmadison` about, and the binary-including upload `--with-binaries`
 //! makes. The runs are dry runs, which narrate the commands without
 //! running them, so no Debian host is needed; `PATH` holds only git
-//! and stand-ins for `debian-distro-info` and `dpkg`.
+//! and a stand-in for `debian-distro-info`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -60,17 +60,13 @@ fn fixture(branch: &str, version: &str, distribution: &str) -> tempfile::TempDir
     dir
 }
 
-/// Stand-ins: `debian-distro-info` knows trixie as 13, `dpkg` says the
-/// host is amd64; git is the real one.
+/// A stand-in `debian-distro-info` that knows trixie as 13, and the
+/// real git.
 fn stubs() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     sandogasa_config::test_support::install_stand_in(
         &dir.path().join("debian-distro-info"),
         "#!/bin/sh\ncase \"$1\" in --series=trixie) echo 13 ;; *) exit 1 ;; esac\n",
-    );
-    sandogasa_config::test_support::install_stand_in(
-        &dir.path().join("dpkg"),
-        "#!/bin/sh\necho amd64\n",
     );
     std::os::unix::fs::symlink(which("git"), dir.path().join("git")).unwrap();
     dir
