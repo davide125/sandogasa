@@ -281,7 +281,8 @@ pub async fn cmd_meetings(
     now: DateTime<Utc>,
     refresh: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let meetbot = Meetbot::with_base_url(url).with_cache(TOOL_NAME, refresh);
+    let url = url.to_string();
+    let meetbot = move || Meetbot::with_base_url(&url).with_cache(TOOL_NAME, refresh);
     let fas = (!no_fas).then_some(fas_matrix_ids as fn(&str) -> Vec<String>);
     cmd_meetings_with(meetbot, username, topic, window, extra_ids, fas, json, now).await
 }
@@ -296,13 +297,15 @@ pub async fn check_meetings(
     now: DateTime<Utc>,
     refresh: bool,
 ) -> ServiceLastSeen {
-    let meetbot = Meetbot::new().with_cache(TOOL_NAME, refresh);
+    let meetbot = move || Meetbot::new().with_cache(TOOL_NAME, refresh);
     check_meetings_with(meetbot, username, topic, from_fas, extra_ids, now).await
 }
 
-/// [`check_meetings`], asking `meetbot`.
+/// [`check_meetings`], asking the client `meetbot` makes. It is made on
+/// the blocking thread: a blocking `reqwest` client panics when it is
+/// made in async code, in a debug build.
 async fn check_meetings_with(
-    meetbot: Meetbot,
+    meetbot: impl FnOnce() -> Meetbot + Send + 'static,
     username: &str,
     topic: &str,
     from_fas: &[String],
@@ -312,18 +315,19 @@ async fn check_meetings_with(
     let ids = matrix_ids(username, from_fas, extra_ids);
     let (t, i) = (topic.to_string(), ids);
     let since = now - Duration::days(365);
-    let result = tokio::task::spawn_blocking(move || fetch(&meetbot, &t, &i, since, now))
+    let result = tokio::task::spawn_blocking(move || fetch(&meetbot(), &t, &i, since, now))
         .await
         .map_err(|e| e.to_string())
         .and_then(|r| r);
     last_seen(username, topic, since, result)
 }
 
-/// [`cmd_meetings`], asking `meetbot`, and `fas` for the user's Matrix
-/// IDs unless it is `None`.
+/// [`cmd_meetings`], asking the client `meetbot` makes, as
+/// [`check_meetings_with`] does, and `fas` for the user's Matrix IDs
+/// unless it is `None`.
 #[allow(clippy::too_many_arguments)]
 async fn cmd_meetings_with(
-    meetbot: Meetbot,
+    meetbot: impl FnOnce() -> Meetbot + Send + 'static,
     username: &str,
     topic: &str,
     window: Window,
@@ -337,7 +341,7 @@ async fn cmd_meetings_with(
     let (ids, rows) = tokio::task::spawn_blocking(move || {
         let from_fas = fas.map(|lookup| lookup(&u)).unwrap_or_default();
         let ids = matrix_ids(&u, &from_fas, &x);
-        fetch(&meetbot, &t, &ids, since, now).map(|rows| (ids, rows))
+        fetch(&meetbot(), &t, &ids, since, now).map(|rows| (ids, rows))
     })
     .await??;
     let r = report(username, topic, since, ids, rows);
@@ -618,7 +622,10 @@ mod tests {
             ("2026-06-01T15:00:00", "fesco", me),
             ("2026-06-08T15:00:00", "fesco", none),
         ]);
-        let client = || Meetbot::with_base_url(&server.uri());
+        let client = || {
+            let url = server.uri();
+            move || Meetbot::with_base_url(&url)
+        };
         let now = at("2026-06-20T00:00:00Z");
         let window = || Window::Since("2026-05-01".parse().unwrap());
         // The Matrix ID only FAS knows, as text and as JSON.
@@ -652,7 +659,7 @@ mod tests {
         assert_eq!(seen.last_active, None);
         assert!(seen.detail.unwrap().contains("attended none of 2"));
         // A meetbot that cannot be reached fails both.
-        let down = || Meetbot::with_base_url("http://127.0.0.1:9");
+        let down = || || Meetbot::with_base_url("http://127.0.0.1:9");
         let failed = rt.block_on(cmd_meetings_with(
             down(),
             "me",
