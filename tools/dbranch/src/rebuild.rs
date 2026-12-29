@@ -519,11 +519,18 @@ fn classify_target(repo: &Path, local: &[String], target: &str, remote: &str) ->
     }
 }
 
+/// Whether a remote of this name holds upstream's repository, never one
+/// to push packaging to: `upstream` by convention, or `upstream-git`,
+/// the name [`fetch_upstream_vcs_tags`] suggests.
+fn is_upstreams(remote: &str) -> bool {
+    matches!(remote, "upstream" | "upstream-git")
+}
+
 /// The remotes a target branch could belong to, most specific rule
 /// first: an explicit `--remote` (must exist); the remote the branch is
 /// configured to push to or track; the remote(s) already holding a
 /// `<remote>/<target>` ref; else every configured remote except the one
-/// holding upstream's git (`upstream` by convention, or `exclude`),
+/// holding upstream's git ([`is_upstreams`], or `exclude`),
 /// which is never somewhere to push packaging. One entry means the
 /// choice is settled; several need the user (a rebuild branch often
 /// lives on a fork while `origin` is the team project the user cannot
@@ -549,7 +556,7 @@ fn remote_candidates(
     // the same name (antifennel's upstream has a debian/latest).
     let others: Vec<String> = all
         .into_iter()
-        .filter(|r| r != "upstream" && Some(r.as_str()) != exclude)
+        .filter(|r| !is_upstreams(r) && Some(r.as_str()) != exclude)
         .collect();
     let holding: Vec<String> = others
         .iter()
@@ -574,7 +581,7 @@ pub(crate) fn packaging_remote(
     if explicit.is_some() {
         return Ok(candidates.into_iter().next());
     }
-    let ours = |r: &String| r != "upstream" && Some(r.as_str()) != exclude;
+    let ours = |r: &String| !is_upstreams(r) && Some(r.as_str()) != exclude;
     if let Some(tracked) = git::branch_tracked_remote(repo, branch) {
         return Ok(Some(tracked).filter(ours));
     }
@@ -1207,7 +1214,8 @@ fn fetch_upstream_vcs_tags(
             "note: gbp.conf links each import to upstream's git tag \
              (upstream-vcs-tag = {format}), and there is no remote{besides} holding \
              upstream's repository; if the import can't find the tag, add it \
-             (git remote add upstream <url>) and rerun"
+             (git remote add upstream-git <url>) and rerun; not as \"upstream\", which \
+             dbranch takes for a package built from upstream's git, not its tarballs"
         );
         if let Some(packaging) = packaging
             && fetched != Some(packaging)
@@ -7059,7 +7067,12 @@ mod tests {
             remote_candidates(p, "ubuntu/x", None, None).unwrap(),
             ["origin"]
         );
-        git(p, &["remote", "rename", "upstream", "src"]);
+        git(p, &["remote", "rename", "upstream", "upstream-git"]);
+        assert_eq!(
+            remote_candidates(p, "ubuntu/new", None, None).unwrap(),
+            ["origin"]
+        );
+        git(p, &["remote", "rename", "upstream-git", "src"]);
         assert_eq!(
             remote_candidates(p, "ubuntu/x", None, Some("src")).unwrap(),
             ["origin"]

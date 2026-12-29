@@ -504,7 +504,9 @@ stage first fetches the tags of every remote but the packaging one
 (`git fetch --tags <remote>`), since `gbp import-orig` looks for the
 new version's tag locally. With no such remote it fetches the
 packaging remote's tags, which may carry upstream's, and notes the
-`git remote add` to run if the import still can't find the tag.
+`git remote add` to run if the import still can't find the tag. That
+remote is `upstream-git` there, as `upstream` stands for a package built
+from upstream's git, as above. `dbranch` pushes packaging to neither.
 
 That changelog entry is generated *from* the commits since the last
 one, which puts its place in a session at the end rather than the

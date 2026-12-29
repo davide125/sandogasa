@@ -805,7 +805,7 @@ fn an_update_linked_to_upstream_tags_with_no_upstream_remote_fetches_the_packagi
             "note: gbp.conf links each import to upstream's git tag \
              (upstream-vcs-tag = damo-%(version)s), and there is no remote besides origin \
              holding upstream's repository; if the import can't find the tag, add it \
-             (git remote add upstream <url>) and rerun"
+             (git remote add upstream-git <url>) and rerun; not as \"upstream\""
         ),
         "{out}"
     );
