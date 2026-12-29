@@ -4789,6 +4789,7 @@ fn binary_upload(
         version,
         new.describe(&check.place)
     );
+    print!("{}", new.listed());
     if let Some(note) = crate::newqueue::experimental_note(&new, distribution) {
         eprintln!("{note}");
     }
@@ -5716,18 +5717,16 @@ impl RetryState {
             self.retried = Some((Instant::now(), ids));
         }
         if !left.is_empty() {
-            let names: Vec<&str> = left.iter().map(|(_, name)| name.as_str()).collect();
+            let names = retry_names(&left);
             if self.api_failures >= MAX_POLL_FAILURES {
                 eprintln!(
-                    "pipeline {pipeline_id}: giving up retrying {}, the GitLab API \
-                     refused {MAX_POLL_FAILURES} times in a row",
-                    names.join(", ")
+                    "pipeline {pipeline_id}: the GitLab API refused \
+                     {MAX_POLL_FAILURES} times in a row; giving up retrying:{names}"
                 );
             } else {
                 eprintln!(
-                    "pipeline {pipeline_id}: retrying {} again in {}s, the GitLab API \
-                     failing",
-                    names.join(", "),
+                    "pipeline {pipeline_id}: the GitLab API is failing; retrying again \
+                     in {}s:{names}",
                     api_backoff().as_secs()
                 );
                 self.unsent = left;

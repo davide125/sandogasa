@@ -242,7 +242,9 @@ fn a_retry_the_api_refused_is_offered_again() {
         "{out}"
     );
     assert!(
-        out.contains("pipeline 1246279: retrying lintian again in 0s, the GitLab API failing"),
+        out.contains(
+            "pipeline 1246279: the GitLab API is failing; retrying again in 0s:\n  lintian\n"
+        ),
         "{out}"
     );
     let retry = "glab ci retry 10905398 -R git@salsa.debian.org:michel/archlinux-keyring.git\n";

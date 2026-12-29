@@ -25,6 +25,9 @@
 //! for unstable does dak then throw the uploaded binaries away
 //! (`Dinstall::ThrowAwayNewBinarySuites`).
 
+/// How many binary packages are named within a line; more are listed.
+const NAMED_IN_LINE: usize = 3;
+
 /// What an upload brings that the archive doesn't have yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewNames {
@@ -40,9 +43,10 @@ impl NewNames {
         self.source.is_some() || !self.binaries.is_empty()
     }
 
-    /// One line naming what is new to `place` (`the archive`, or the
+    /// One line saying what is new to `place` (`the archive`, or the
     /// suite a backport or stable update goes to), for the reason a
-    /// binary-including upload was chosen.
+    /// binary-including upload was chosen. It counts more than
+    /// [`NAMED_IN_LINE`] binary packages, which [`Self::listed`] names.
     pub fn describe(&self, place: &str) -> String {
         let mut parts = Vec::new();
         if let Some(src) = &self.source {
@@ -51,9 +55,21 @@ impl NewNames {
         match self.binaries.len() {
             0 => {}
             1 => parts.push(format!("binary package {}", self.binaries[0])),
+            n if n > NAMED_IN_LINE => parts.push(format!("{n} binary packages")),
             _ => parts.push(format!("binary packages {}", self.binaries.join(", "))),
         }
         format!("new to {place}: {}", parts.join("; "))
+    }
+
+    /// The binary packages [`Self::describe`] only counts, sorted, one
+    /// per line; empty when it names them.
+    pub fn listed(&self) -> String {
+        if self.binaries.len() <= NAMED_IN_LINE {
+            return String::new();
+        }
+        let mut names = self.binaries.clone();
+        names.sort_by_key(|n| n.to_lowercase());
+        names.iter().map(|n| format!("  {n}\n")).collect()
     }
 }
 
@@ -313,6 +329,25 @@ foo-tools  | 1.0-1  | experimental | amd64
             new.describe("the archive"),
             "new to the archive: binary packages foo, bar"
         );
+    }
+
+    #[test]
+    fn many_new_binaries_are_counted_and_listed_one_per_line() {
+        let mut new = NewNames {
+            source: None,
+            binaries: names(&["libz", "Liba", "libm"]),
+        };
+        assert_eq!(
+            new.describe("the archive"),
+            "new to the archive: binary packages libz, Liba, libm"
+        );
+        assert_eq!(new.listed(), "");
+        new.binaries.push("libb".to_string());
+        assert_eq!(
+            new.describe("the archive"),
+            "new to the archive: 4 binary packages"
+        );
+        assert_eq!(new.listed(), "  Liba\n  libb\n  libm\n  libz\n");
     }
 
     #[test]
