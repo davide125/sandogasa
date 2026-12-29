@@ -705,6 +705,28 @@ fn an_unreleased_entry_is_not_tagged() {
 }
 
 #[test]
+fn a_dry_run_from_another_branch_judges_the_entry_to_be_tagged() {
+    let dir = maintained();
+    add_upstream(&dir);
+    let p = &dir.path().join("pkg");
+    git(p, &["switch", "-q", "-c", "work"]);
+    let changelog = p.join("debian/changelog");
+    let text = std::fs::read_to_string(&changelog).unwrap();
+    std::fs::write(&changelog, text.replace(") unstable;", ") UNRELEASED;")).unwrap();
+    git(p, &["commit", "-qam", "unreleased"]);
+    let dry = |branch: &str| {
+        let args = [branch, "--stage", "tag", "--dry-run"];
+        update(&dir, &args)
+    };
+    let (ok, out, _) = dry("debian/unstable");
+    assert!(ok, "{out}");
+    git(p, &["switch", "-q", "debian/unstable"]);
+    let (ok, out, _) = dry("work");
+    assert!(!ok, "{out}");
+    assert!(out.contains("is UNRELEASED"), "{out}");
+}
+
+#[test]
 fn a_previous_releases_tag_does_not_let_a_remote_ahead_through_before_the_work() {
     // Before an upload (or an import), the tip still carries the last
     // release's tag: that is no rerun of the tag stage.

@@ -107,6 +107,52 @@ fn upload(dir: &tempfile::TempDir, branch: &str, extra: &[&str]) -> (bool, Strin
 }
 
 #[test]
+fn an_unreleased_entry_to_be_tagged_stops_the_rebuild_before_the_upload() {
+    let branch = "debian/trixie-backports";
+    let dir = fixture(branch, "0.3.2-1~bpo13+1", "UNRELEASED");
+    let (ok, out) = upload(&dir, branch, &["--stage", "tag"]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("is UNRELEASED"), "{out}");
+    assert!(!out.contains("dput"), "{out}");
+    assert!(!out.contains("uploaded, but"), "{out}");
+}
+
+#[test]
+fn an_unreleased_target_stops_a_rebuild_of_several_before_the_first_upload() {
+    let branch = "debian/trixie-backports";
+    let dir = fixture(branch, "0.3.2-1~bpo13+1", "trixie-backports");
+    let p = &dir.path().join("fnlfmt");
+    let git = |args: &[&str]| {
+        let ok = Command::new("git").args(args).current_dir(p).status();
+        assert!(ok.unwrap().success(), "{args:?}");
+    };
+    let other = "other/trixie-backports";
+    git(&["switch", "-q", "-c", other]);
+    let changelog = p.join("debian/changelog");
+    let text = std::fs::read_to_string(&changelog).unwrap();
+    std::fs::write(
+        &changelog,
+        text.replace(") trixie-backports;", ") UNRELEASED;"),
+    )
+    .unwrap();
+    git(&["commit", "-qam", "unreleased"]);
+    git(&["push", "-q", "origin", other]);
+    git(&["switch", "-q", branch]);
+    let (ok, out) = upload(&dir, branch, &[other, "--stage", "tag"]);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains(&format!("{other}: the top changelog entry")),
+        "{out}"
+    );
+    assert!(!out.contains("dput"), "{out}");
+    // The same when only the remote has it.
+    git(&["branch", "-q", "-D", other]);
+    let (ok, out) = upload(&dir, other, &["--stage", "tag"]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("is UNRELEASED"), "{out}");
+}
+
+#[test]
 fn a_backport_is_checked_against_its_backports_suite_alone() {
     let branch = "debian/trixie-backports";
     let dir = fixture(branch, "0.3.2-1~bpo13+1", "trixie-backports");

@@ -436,6 +436,14 @@ pub fn run(ui: &Ui, repo: &Path, opts: &Options) -> Result<(), Box<dyn std::erro
         }
     }
 
+    // Before any target is uploaded, not when its turn comes.
+    if opts.stages.tag && !opts.stages.merge {
+        for target in &targets {
+            refuse_unreleased(repo, target, opts.remote.as_deref().unwrap_or(""))
+                .map_err(|e| format!("{target}: {e}"))?;
+        }
+    }
+
     let mut tag_failed = Vec::new();
     for target in &targets {
         // Only the merge stage can't target the current branch (a
@@ -931,7 +939,7 @@ pub fn update(
     // alone when an earlier run imported that upstream. In a dry run no
     // import has written the entry a real one would.
     if opts.stages.tag || (opts.stages.import && opts.stages.upload) {
-        match refuse_unreleased(repo) {
+        match refuse_unreleased(repo, &branch, &remote) {
             Err(e) if !(ui.dry_run && opts.stages.import) => return Err(e),
             _ => {}
         }
@@ -1565,6 +1573,11 @@ fn rebuild_one(
         debusine_project,
         upload_target,
     );
+    // Before anything is built or uploaded, for a branch only the remote
+    // had when `run` checked them all. The merge writes a released entry.
+    if stages.tag && !stages.merge {
+        refuse_unreleased(repo, target, remote)?;
+    }
     // Decided before the build, which has to pass -sa when the source
     // package is new to the suite. A PPA never goes through NEW, so
     // only an upload to the Debian archive is checked.
@@ -3261,7 +3274,7 @@ fn build_pipeline(
         )?;
     }
     if stages.tag {
-        let tagged = tag_stage(ui, repo, remote, push_release);
+        let tagged = tag_stage(ui, repo, target, remote, push_release);
         // Once the upload is in, a failed tag or push must not stop the
         // run as a plain error would, before an NMU's follow-up: the
         // caller reports it once the rest is done.
@@ -3313,10 +3326,23 @@ fn check_before_tagged_run(
     Ok(())
 }
 
-/// Refuse a top changelog entry that is still `UNRELEASED`: it is not
-/// a release to upload or tag.
-fn refuse_unreleased(repo: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let text = std::fs::read_to_string(repo.join("debian/changelog"))?;
+/// Refuse a top changelog entry on `branch` that is still `UNRELEASED`:
+/// it is not a release to upload or tag. When `branch` isn't checked out
+/// (in a dry run, or yet), this reads what is committed there, or on
+/// `remote` when there is no local branch. One that is on neither has
+/// nothing to refuse yet.
+fn refuse_unreleased(
+    repo: &Path,
+    branch: &str,
+    remote: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let file = "debian/changelog";
+    let text = match git::current_branch(repo).is_ok_and(|b| b == branch) {
+        true => std::fs::read_to_string(repo.join(file))?,
+        false => git::show_file(repo, branch, file)
+            .or_else(|| git::show_file(repo, &format!("{remote}/{branch}"), file))
+            .unwrap_or_default(),
+    };
     match changelog::stanza_headers(&text).first() {
         Some(top) if top.distribution == "UNRELEASED" => Err(format!(
             "the top changelog entry, {} {}, is UNRELEASED, and only a \
@@ -3342,16 +3368,19 @@ fn refuse_unreleased(repo: &Path) -> Result<(), Box<dyn std::error::Error>> {
 ///
 /// The push sends what a tagged release consists of, as `gbp push`
 /// would (see [`release_refspecs`]). A Debian tag already on HEAD (a
-/// rerun after a failed push) is not made again.
+/// rerun after a failed push) is not made again. `target` is the branch
+/// to tag, which a dry run may not have checked out.
 fn tag_stage(
     ui: &Ui,
     repo: &Path,
+    target: &str,
     remote: &str,
     push: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // gbp tag tags whatever the top entry says, released or not. In a
-    // dry run, the stages before this one have not written theirs.
-    if let Err(e) = refuse_unreleased(repo) {
+    // dry run, the stages before this one have not written theirs;
+    // without such a stage, the run was refused before it got here.
+    if let Err(e) = refuse_unreleased(repo, target, remote) {
         if !ui.dry_run {
             return Err(e);
         }
@@ -8333,10 +8362,11 @@ E: damo: an-error\n";
     #[test]
     fn tag_stage_dry_run_narrates() {
         let dir = setup();
-        tag_stage(&ui_dry(), dir.path(), "origin", true).unwrap();
+        let on = git::current_branch(dir.path()).unwrap();
+        tag_stage(&ui_dry(), dir.path(), &on, "origin", true).unwrap();
         // Something besides debian/files: dh clean, as before.
         std::fs::write(dir.path().join("stray"), "").unwrap();
-        tag_stage(&ui_dry(), dir.path(), "origin", false).unwrap();
+        tag_stage(&ui_dry(), dir.path(), &on, "origin", false).unwrap();
     }
 
     #[test]
