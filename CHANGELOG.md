@@ -27,7 +27,10 @@ PPA and committed the PPA's CI settings to it. It read which branch is the
 Debian one from the `gbp.conf` checked out, and now reads it from the
 branch being fixed up. A second `fixup` on `ubuntu/noble` took that branch
 for the Debian one, as the first had set `debian-branch` to its name; a
-branch named after a release is now a rebuild branch (Fixes #439).
+branch named after a release is now a rebuild branch (Fixes #439). One
+named just after a Debian release, such as `bookworm`, can also be where a
+maintainer keeps stable updates: it is one if its own `gbp.conf` names it
+as `debian-branch`, without the PPA tag format (Refs #444).
 
 ### dbranch uploads this machine's build when ~/pbuilder holds several
 

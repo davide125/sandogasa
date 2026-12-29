@@ -235,7 +235,10 @@ timestamp in the same session.
   the Debian one when its own gbp.conf says so, whichever branch is
   checked out. Where the name doesn't settle it, the gbp.conf checked
   out decides (`is_debian_branch`): `debian/trixie` can be a maintainer's
-  branch for a stable release, and `ubuntu/devel` Ubuntu's own.
+  branch for a stable release, and `ubuntu/devel` Ubuntu's own. So can
+  one named just `trixie`, which is the Debian branch if its own gbp.conf
+  names it as `debian-branch` and lacks the PPA tag format `dbranch`
+  writes (#444).
 - **`fixup` restores a missing upstream import from the commit the
   Debian branch merged, not by importing the tarball again**, so the
   restored tag points at the commit already in the Debian branch's

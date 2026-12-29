@@ -1144,6 +1144,58 @@ fn a_rebuild_branch_is_repaired_from_the_debian_branch_whatever_its_name() {
 }
 
 #[test]
+fn a_rebuild_branch_is_known_by_a_tag_format_in_its_own_section() {
+    let dir = complete_import();
+    std::fs::write(dir.path().join("distro-info"), "").unwrap();
+    let p = &dir.path().join("pkg");
+    git(p, &["switch", "-q", "-c", "trixie"]);
+    let conf = p.join("debian/gbp.conf");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    let tag = "
+[tag]
+debian-tag = debian/%(version)s
+";
+    std::fs::write(&conf, text + tag).unwrap();
+    git(p, &["commit", "-qam", "tags"]);
+    let (ok, out, _) = fixup(&dir, &[]);
+    assert!(ok, "{out}");
+    // Fixed up again, without its CI settings: the PPA's are added.
+    git(p, &["rm", "-q", "debian/salsa-ci.yml"]);
+    git(p, &["commit", "-qm", "no CI"]);
+    let (ok, out, _) = fixup(&dir, &[]);
+    assert!(ok, "{out}");
+    let ci = std::fs::read_to_string(p.join("debian/salsa-ci.yml")).unwrap();
+    assert!(ci.contains("SALSA_CI_DISABLE_VERSION_BUMP"), "{ci}");
+}
+
+#[test]
+fn a_maintainers_branch_named_just_after_a_debian_release_is_a_debian_branch() {
+    let dir = complete_import();
+    std::fs::write(dir.path().join("distro-info"), "").unwrap();
+    let p = &dir.path().join("pkg");
+    git(p, &["switch", "-q", "-c", "trixie"]);
+    let conf = p.join("debian/gbp.conf");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, text.replace("= main\n", "= trixie\n")).unwrap();
+    git(p, &["commit", "-qam", "for trixie"]);
+    let tip = git_out(p, &["rev-parse", "trixie"]);
+    git(p, &["push", "-q", "-u", "origin", "trixie"]);
+    // No PPA settings are committed to it, whatever is checked out.
+    for checked_out in ["trixie", "main"] {
+        git(p, &["switch", "-q", checked_out]);
+        let (ok, out, _) = fixup(&dir, &["trixie"]);
+        assert!(ok, "{out}");
+        assert_eq!(git_out(p, &["rev-parse", "trixie"]), tip, "{out}");
+    }
+    // Nor when only the remote has it, from a detached HEAD.
+    git(p, &["switch", "-q", "--detach", "main"]);
+    git(p, &["branch", "-q", "-D", "trixie"]);
+    let (ok, out, _) = fixup(&dir, &["trixie"]);
+    assert!(ok, "{out}");
+    assert_eq!(git_out(p, &["rev-parse", "trixie"]), tip, "{out}");
+}
+
+#[test]
 fn a_debian_branch_named_in_an_uncommitted_gbp_conf_counts() {
     let dir = complete_import();
     std::fs::write(dir.path().join("distro-info"), "").unwrap();
