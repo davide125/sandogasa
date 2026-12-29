@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### hs-intake safe-to-backport reads all reverse dependencies at once
+
+`hs-intake safe-to-backport systemd hs.el10 rawhide --also-check c10s`
+took 3 minutes 39 seconds, as it ran `fedrq` once for each of the
+hundreds of packages in CentOS Stream that depend on systemd. It now asks
+about all of a branch's reverse dependencies in one query.
+
 ### hs-intake exits with 2 when it has no result
 
 `hs-intake safe-to-backport` exited with 1 both when it found concerns and

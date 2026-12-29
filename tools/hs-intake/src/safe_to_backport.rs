@@ -158,7 +158,8 @@ pub fn evaluate(
 
 /// Build the detailed reverse-dependency list by cross-referencing each
 /// reverse dep's Requires against the backported package's Provides on
-/// both branches.
+/// both branches. One query reads the Requires of them all: a package
+/// such as systemd has hundreds.
 fn build_affected_deps(
     reverse_dep_names: &[String],
     branch_fq: &Fedrq,
@@ -171,12 +172,24 @@ fn build_affected_deps(
         .map(|s| s.as_str())
         .collect();
 
+    let mut requires_by_source: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for pkg in branch_fq.subpkgs_info(reverse_dep_names)? {
+        if let Some(source) = pkg.source_name {
+            requires_by_source
+                .entry(source)
+                .or_default()
+                .extend(pkg.requires);
+        }
+    }
+
     let mut affected_deps = Vec::new();
     for rdep in reverse_dep_names {
-        let rdep_requires = branch_fq.subpkgs_requires(rdep)?;
+        let Some(rdep_requires) = requires_by_source.get(rdep) else {
+            continue;
+        };
         let mut seen = BTreeSet::new();
         let mut affected_requires = Vec::new();
-        for req in &rdep_requires {
+        for req in rdep_requires {
             let (name, _, _) = compare::split_entry(req);
             if all_provide_names.contains(name) && seen.insert(req.clone()) {
                 affected_requires.push(AffectedRequire {
@@ -423,10 +436,16 @@ mod tests {
             ),
             ("subpkgs.requires.c10s.foo", "glibc\n"),
             ("subpkgs.requires.f44.foo", "glibc\n"),
-            ("whatrequires.source.c10s.foo", "bar\nfoo\nbar\n"),
+            ("whatrequires.source.c10s.foo", "baz\nbar\nfoo\nbar\n"),
+            // One answer for bar and baz: a query for baz alone gets none.
             (
-                "subpkgs.requires.c10s.bar",
-                "glibc\nlibfoo.so.1()(64bit)\nlibfoo.so.1()(64bit)\n",
+                "subpkgs.json:name,requires,source_name,repoid.c10s.bar",
+                r#"[{"name": "bar", "source_name": "bar",
+                     "requires": ["glibc", "libfoo.so.1()(64bit)"]},
+                    {"name": "bar-libs", "source_name": "bar",
+                     "requires": ["libfoo.so.1()(64bit)"]},
+                    {"name": "baz", "source_name": "baz",
+                     "requires": ["foo-libs"]}]"#,
             ),
         ]);
         let result = safe_to_backport("foo", "c10s", "f44", &["epel10".to_string()]).unwrap();
@@ -435,8 +454,10 @@ mod tests {
         assert_eq!(result.build_requires.added, ["meson"]);
         assert_eq!(result.provides.removed, ["libfoo.so.1()(64bit)"]);
         let c10s = &result.reverse_deps["c10s"];
-        assert_eq!(c10s.len(), 1);
+        assert_eq!(c10s.len(), 2);
         assert_eq!(c10s[0].package, "bar");
+        assert_eq!(c10s[1].package, "baz");
+        assert_eq!(c10s[1].affected_requires[0].required, "foo-libs");
         let required = &c10s[0].affected_requires;
         assert_eq!(required.len(), 1, "once, however often it is listed");
         assert_eq!(required[0].required, "libfoo.so.1()(64bit)");
@@ -447,7 +468,7 @@ mod tests {
             result
                 .concerns
                 .iter()
-                .any(|c| c == "1 package(s) on c10s depend on affected subpackages: bar"),
+                .any(|c| c == "2 package(s) on c10s depend on affected subpackages: bar, baz"),
             "{:?}",
             result.concerns
         );
