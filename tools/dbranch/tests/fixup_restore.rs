@@ -530,6 +530,64 @@ fn what_the_remote_has_is_brought_in_rather_than_made_again() {
 }
 
 #[test]
+fn what_is_restored_is_published_where_it_was_missing_not_on_a_fork() {
+    for (command, note) in [
+        (&["fixup"][..], "dbranch update --stage tag --remote origin"),
+        (
+            &["update", "--stage", "import", "--yes"],
+            "note: to publish them on origin: git push origin upstream pristine-tar \
+             tag upstream/1.0",
+        ),
+    ] {
+        let dir = fixture();
+        merge_upstream(&dir, "Update upstream source from tag 'upstream/1.0'");
+        let p = &dir.path().join("pkg");
+        git(dir.path(), &["init", "-q", "--bare", "fork.git"]);
+        let fork = dir.path().join("fork.git");
+        git(p, &["remote", "add", "fork", fork.to_str().unwrap()]);
+        git(p, &["config", "branch.main.pushRemote", "fork"]);
+        let (ok, out, _) = run(&dir, command[0], &command[1..]);
+        assert!(ok, "{out}");
+        assert!(out.contains(note), "{out}");
+    }
+}
+
+#[test]
+fn a_fork_pushed_to_is_not_where_a_missing_import_is_looked_for() {
+    for command in [&["fixup"][..], &["update", "--stage", "import,tag"]] {
+        // The import is complete on origin, which main tracks, and
+        // missing here and on the fork.
+        let dir = complete_import();
+        let p = &dir.path().join("pkg");
+        git(
+            p,
+            &[
+                "push",
+                "-q",
+                "origin",
+                "upstream",
+                "pristine-tar",
+                "upstream/1.0",
+            ],
+        );
+        let entry = git_out(p, &["rev-parse", "pristine-tar"]);
+        git(p, &["branch", "-q", "-D", "upstream", "pristine-tar"]);
+        git(p, &["tag", "-d", "upstream/1.0"]);
+        git(dir.path(), &["init", "-q", "--bare", "fork.git"]);
+        let fork = dir.path().join("fork.git");
+        git(p, &["remote", "add", "fork", fork.to_str().unwrap()]);
+        git(p, &["push", "-q", "fork", "main"]);
+        git(p, &["config", "branch.main.pushRemote", "fork"]);
+        // Without --yes or a terminal, an update that had anything to
+        // restore would stop.
+        let (_, out, calls) = run(&dir, command[0], &command[1..]);
+        assert!(!out.contains("is incomplete"), "{out}");
+        assert!(!calls.contains("pristine-tar commit"), "{calls}");
+        assert_eq!(git_out(p, &["rev-parse", "pristine-tar"]), entry, "{out}");
+    }
+}
+
+#[test]
 fn an_upstream_branch_behind_the_tag_is_fast_forwarded() {
     let dir = fixture();
     merge_upstream(&dir, "Update upstream source from tag 'upstream/1.0'");

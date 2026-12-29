@@ -870,9 +870,10 @@ pub fn update(
     // would land on commits it was not built from.
     let tags = opts.stages.tag && !nmu_tag;
     let mut fetched = None;
+    let mut packaging = None;
     if opts.stages.import || (tags && opts.stages.source) {
         // Not a `pushRemote` such as a fork, which `remote` can be.
-        let packaging = packaging_remote(repo, &branch, opts.remote.as_deref(), upstream_remote)?
+        packaging = packaging_remote(repo, &branch, opts.remote.as_deref(), upstream_remote)?
             .or_else(|| Some(remote.clone()).filter(|r| !r.is_empty()));
         let before = git::rev_parse(repo, &branch);
         let how = CatchUp {
@@ -891,15 +892,16 @@ pub fn update(
         check_before_tagged_run(ui, repo, &remote, &branch, opts.stages, opts.stages.import)?;
     }
     if opts.stages.import {
-        let remote = match remote.is_empty() {
+        // The one just compared with, when a stage resolved a remote.
+        let import_from = match remote.is_empty() {
             true => opts.remote.as_deref(),
-            false => Some(remote.as_str()),
+            false => packaging.as_deref(),
         };
         import_stage(
             ui,
             repo,
             &branch,
-            remote,
+            import_from,
             fetched.as_deref(),
             upstream_git.as_ref(),
             opts.upstream_version.as_deref(),
@@ -1923,12 +1925,17 @@ fn restore_upstream(
     let remote = match remote {
         Some(r) => Some(r.to_string()),
         None if git::remotes(repo).is_empty() => None,
-        None => Some(resolve_remote(ui, repo, branch, None, None).map_err(|e| {
-            format!(
-                "the import of upstream {upstream_version} is incomplete here, and \
-                 fixup restores only what the packaging remote lacks too, but {e}"
-            )
-        })?),
+        // The one the branch tracks, which holds the package's refs, not
+        // a pushRemote such as a fork, which may lack them.
+        None => Some(match packaging_remote(repo, branch, None, None)? {
+            Some(tracked) => tracked,
+            None => resolve_remote(ui, repo, branch, None, None).map_err(|e| {
+                format!(
+                    "the import of upstream {upstream_version} is incomplete here, and \
+                     fixup restores only what the packaging remote lacks too, but {e}"
+                )
+            })?,
+        }),
     };
     if let Some(remote) = &remote {
         if fetched != Some(remote.as_str()) {
@@ -1972,10 +1979,20 @@ fn restore_upstream(
         missing.join(", ")
     ));
     // fixup's own --remote, for the commands this prints.
+    // A pushRemote is where the tag stage would publish them instead.
+    let pushed_elsewhere =
+        remote.is_some() && git::branch_remote(repo, branch).is_some_and(|r| Some(r) != remote);
     let flag = match (explicit, &remote) {
         (Some(r), _) => format!(" --remote {r}"),
         (None, None) => " --remote <remote>".to_string(),
+        (None, Some(r)) if pushed_elsewhere => format!(" --remote {r}"),
         (None, Some(_)) => String::new(),
+    };
+    // The branches the tag stage would push somewhere else.
+    let branches = match (pushed_elsewhere, pristine_tar) {
+        (false, _) => String::new(),
+        (true, true) => format!("{upstream} pristine-tar"),
+        (true, false) => upstream.clone(),
     };
     let assume_yes = match purpose {
         RestoreFor::Fixup => false,
@@ -2036,7 +2053,7 @@ fn restore_upstream(
              leaving {branch} alone"
         ));
         ui.run_required(&plan::gbp_import_orig_no_merge_argv(&orig), repo)?;
-        restored_note(purpose, &flag, remote.as_deref(), &tag, true);
+        restored_note(purpose, &flag, remote.as_deref(), &tag, true, &branches);
         return Ok(());
     };
     let date = git::commit_date_raw(repo, &commit).ok_or("no commit date")?;
@@ -2086,21 +2103,36 @@ fn restore_upstream(
         remote.as_deref(),
         &tag,
         tag_commit.is_none(),
+        &branches,
     );
     Ok(())
 }
 
 /// What [`restore_upstream`] says once it has restored, on either path:
-/// how to publish what it made. `flag` is `--remote` as given to fixup,
-/// `remote` the one looked at, and `tagged` whether `tag` was made.
-fn restored_note(purpose: RestoreFor, flag: &str, remote: Option<&str>, tag: &str, tagged: bool) {
+/// how to publish what it made. `flag` is `--remote` for the tag stage
+/// to push there, `remote` the one looked at, `tagged` whether `tag` was
+/// made, and `branches` those the tag stage pushes to another remote.
+fn restored_note(
+    purpose: RestoreFor,
+    flag: &str,
+    remote: Option<&str>,
+    tag: &str,
+    tagged: bool,
+    branches: &str,
+) {
     match purpose {
-        // The tag stage picks the remote the way this did, unless one
-        // was given or none was found.
         RestoreFor::Fixup => eprintln!(
             "note: to publish them, and the Debian tag if it is missing too: \
              dbranch update --stage tag{flag}"
         ),
+        RestoreFor::Update { .. } if !branches.is_empty() => {
+            let push = remote.unwrap_or("<remote>");
+            let tag = match tagged {
+                true => format!(" tag {tag}"),
+                false => String::new(),
+            };
+            eprintln!("note: to publish them on {push}: git push {push} {branches}{tag}")
+        }
         // The new release's push takes the branches along, but only its
         // own tags.
         RestoreFor::Update { .. } if tagged => {

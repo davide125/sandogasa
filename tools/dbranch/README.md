@@ -417,9 +417,10 @@ it: the upstream tag, the upstream branch at that tag, and the
 alone. When something is missing here, it first tracks or
 fast-forwards the upstream and `pristine-tar` branches the remote has,
 so only what exists nowhere is made, and recreates that as
-`gbp import-orig` made it. With several remotes and none it can pick,
-it stops before making anything and asks for `--remote`; with no remote
-at all, it restores from what is here.
+`gbp import-orig` made it. That remote is the one the branch tracks, not
+a fork it is pushed to (`branch.<name>.pushRemote`). With several remotes
+and none it can pick, it stops before making anything and asks for
+`--remote`; with no remote at all, it restores from what is here.
 
 - the upstream commit is the one the Debian branch merged, found by
   gbp's merge message (`Update upstream source from tag '<tag>'`, or
