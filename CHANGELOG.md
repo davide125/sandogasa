@@ -15,7 +15,8 @@ about all of a branch's reverse dependencies in one query.
 when it could not check at all, so a script could not tell a failed query
 from a backport that is not safe. It now exits with 2 when there is no
 verdict, and 1 still means concerns. The `compare-*` commands exit with 2
-on an error too, instead of 1.
+on an error too, instead of 1. `--help` and the man page give the exit
+statuses.
 
 The help text gave `c10s-hyperscale` as an example branch, which `fedrq`
 doesn't accept. It now gives `hs.el10`, the name in the

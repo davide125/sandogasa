@@ -46,12 +46,29 @@ struct CompareArgs {
 #[derive(Subcommand)]
 enum Commands {
     /// Compare the BuildRequires of a source package between two branches.
+    ///
+    /// The exit status is 0 whether or not there are differences, and 2 when
+    /// there is no result, because a query failed or neither branch has the
+    /// package.
     CompareBuildRequires(CompareArgs),
     /// Compare the Provides of a source package between two branches.
+    ///
+    /// The exit status is 0 whether or not there are differences, and 2 when
+    /// there is no result, because a query failed or neither branch has the
+    /// package.
     CompareProvides(CompareArgs),
     /// Compare the Requires of a source package between two branches.
+    ///
+    /// The exit status is 0 whether or not there are differences, and 2 when
+    /// there is no result, because a query failed or neither branch has the
+    /// package.
     CompareRequires(CompareArgs),
     /// Check if a source package is safe to backport between branches.
+    ///
+    /// The exit status is 0 when the backport is safe, 1 when there are
+    /// concerns, and 2 when there is no result, because a query failed or the
+    /// source branch doesn't have the package. With 2, nothing is printed on
+    /// standard output, only the error on standard error.
     SafeToBackport {
         /// Source RPM name (e.g. "systemd").
         srpm: String,

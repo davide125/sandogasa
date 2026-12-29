@@ -842,6 +842,30 @@ Known exceptions, left alone until those tools are next reworked:
 class, not a checkout; `cpu-sig-tracker` `status --refresh` rewrites the
 tracking issues rather than ignoring a cache.
 
+## An exit status for a finding is not the one for an error
+
+A command whose exit status reports what it found, for a script or a
+wrapper to act on, keeps that apart from having no answer:
+
+| Status | Meaning |
+|---|---|
+| 0 | Checked, nothing found |
+| 1 | Checked, with findings; the report is on standard output |
+| 2 | No result: a query failed, or the package doesn't exist |
+
+Clap exits with 2 for a wrong command line, which is no result either.
+With 2, standard output stays empty and the error goes to standard error,
+so whatever a caller finds on standard output is a whole report.
+`hs-intake safe-to-backport` is the model, and its
+`tests/exit_status.rs` runs the binary to check this.
+
+Give the statuses in the subcommand's doc comment, which puts them in
+`--help` and the man page, and in the README.
+
+A command with nothing to find can exit with 1 for an error, as most
+here do. Known exception, until that tool is next reworked: `hs-relmon
+dupe-subpkgs` exits with 1 both for collisions and for an error.
+
 ## Flag defaults come from the config file — a common pattern
 
 Every tool supports a `[defaults]` table in its config (the same
