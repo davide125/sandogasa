@@ -51,6 +51,8 @@ associated with "slum" or post-apocalyptic robots in popular culture.
 The underlying API clients and utilities are published as reusable
 library crates:
 
+- **`sandogasa-archive`** — lists, reads, unpacks and compares RPMs,
+  crates and source tarballs, whatever format is inside
 - **`sandogasa-bodhi`** — Bodhi API client for Fedora update queries
 - **`sandogasa-build`** — build-script helper recording the git describe a tool was built from, for its `--version`
 - **`sandogasa-bugclass`** — bug classification (CVE, FTBFS, update request, etc.) across issue trackers

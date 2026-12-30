@@ -1,0 +1,12 @@
+[package]
+name = "sandogasa-archive"
+description = "List, read, unpack and compare RPMs, crates and source tarballs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tempfile = { workspace = true }

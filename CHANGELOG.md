@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### New crate: sandogasa-archive
+
+`ebranch`, `fedora-review-digest` and `specport` each take files out of
+RPMs, crates and tarballs in their own way, through `rpm2cpio`, `cpio` or
+`tar`, some without a limit on what a small download may unpack to. None
+could tell what changed between two archives.
+
+`sandogasa-archive` does this once, with `bsdtar`:
+
+- `Reader::open` unpacks an RPM, an SRPM, a `.crate` or a source tarball
+  into a temporary directory, or `Reader::open_in` into one that stays,
+  and the `Archive` lists its files and reads them.
+- `compare` tells which files were added, removed and changed between two
+  archives, and, on request, inside the archives they hold.
+
+Archives are taken as untrusted: nothing in one is run, nothing is
+written outside the directory it is unpacked into, no link out of it is
+left there, and what it may unpack to is limited. `bsdtar` also reads
+lists that name files on the machine it runs on, which are refused, and
+runs other programs for some compressions, which it is kept from.
+
+Debian's `.deb` and source packages are planned, and can be added without
+breaking a caller. The tools move to the crate later, in #461 (Resolves #459).
+
 ### cpu-sig-tracker sync-updates gets past a CVE source that is stuck
 
 `cpu-sig-tracker sync-updates` stopped for good, without a word, when a

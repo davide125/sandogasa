@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/sandogasa-archive",
     "crates/sandogasa-bodhi",
     "crates/sandogasa-bugclass",
     "crates/sandogasa-build",
@@ -148,6 +149,7 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 rpassword = "7"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 schemars = { version = "1", features = ["chrono04"] }
+sandogasa-archive = { version = "0.29", path = "crates/sandogasa-archive" }
 sandogasa-bodhi = { version = "0.29", path = "crates/sandogasa-bodhi" }
 sandogasa-bugclass = { version = "0.29", path = "crates/sandogasa-bugclass" }
 sandogasa-build = { version = "0.29", path = "crates/sandogasa-build" }

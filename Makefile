@@ -95,6 +95,14 @@ semver-checks: ## Check the library crates for semver breakage
 packaging-test: ## Run the tests as a distro build does (offline, no distro tools)
 	./scripts/packaging-test.sh
 
+.PHONY: bsdtar-test
+bsdtar-test: ## Run sandogasa-archive's tests against the real bsdtar
+	@if command -v bsdtar >/dev/null; then \
+	    $(CARGO) test -p sandogasa-archive --test bsdtar -- --ignored; \
+	else \
+	    echo "bsdtar-test: skipped, bsdtar is not installed (CI runs it)"; \
+	fi
+
 .PHONY: msrv-check
 msrv-check: ## Build with the declared MSRV toolchain (rustup toolchain install $(MSRV))
 	$(CARGO) +$(MSRV) check --workspace --all-targets
@@ -188,6 +196,7 @@ check: ## Everything a pull request should pass
 	$(CARGO) fmt --all --check
 	$(MAKE) clippy
 	$(MAKE) test
+	$(MAKE) bsdtar-test
 	$(MAKE) check-non-exhaustive
 	$(MAKE) check-stand-ins
 	$(MAKE) spell

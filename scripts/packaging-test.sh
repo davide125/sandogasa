@@ -27,7 +27,7 @@ STUB="$(mktemp -d)"
 trap 'rm -rf "$STUB"' EXIT
 for t in gbp dput debuild dh uscan pristine-tar lintian pbuilder-dist \
     ubuntu-distro-info debian-distro-info glab koji fedrq curl \
-    rpm dnf rpmbuild mock osc dpkg dpkg-buildpackage sbuild; do
+    rpm bsdtar dnf rpmbuild mock osc dpkg dpkg-buildpackage sbuild; do
     printf '#!/bin/sh\necho "packaging-test: %s must not be run in tests (distro tool)" >&2\nexit 127\n' \
         "$t" >"$STUB/$t"
     chmod +x "$STUB/$t"
