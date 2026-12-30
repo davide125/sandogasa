@@ -255,6 +255,18 @@ releases and the tracker to the maintainers.
   such as the failed jobs under `dbranch`'s offer to retry them.
   - Background: that offer (#387, 2026-12-23) first printed seven
     failed salsa jobs on one comma-joined line, which was hard to read.
+- **A tool's messages state facts and the next step; they don't converse
+  with the reader.**
+  - "Build marked as inspected on `<date>`", not "You said on `<date>`
+    that you looked at this build".
+  - "Not approved: the build is not marked as inspected. Run this again
+    to mark it.", not "Not approved until you have".
+  - A prompt names what a yes does: "Mark this build as inspected?", not
+    "Have you looked at the package?".
+  - A README or man page may address the reader as "you".
+  - Background: `fedora-review-digest` printed "The Fedora review service
+    built this package, and you have not said yet that you looked at it",
+    reworded in #473 (2026-12-30).
 - **A non-interactive subcommand (`show`, `search`) supports
   `--json`**, which prints pretty-printed, machine-readable JSON
   instead of human-readable text.
