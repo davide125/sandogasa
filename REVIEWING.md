@@ -24,6 +24,10 @@ has the release procedure itself.
 3. **Review**, as below, ending with the change's effect on the next
    release: which milestone the issue goes in, and whether a release is
    cut for it.
+   The maintainer submits it as a review (`gh pr review`, or "Review
+   changes" in the web UI), not as a comment, since only a review
+   clears GitHub's review request, and approves a contributor's pull
+   request before landing it.
 4. **Follow-ups.** Small fixes are usually made by the maintainer as
    commits on the contributor's branch, which "Allow edits by
    maintainers" permits. Larger ones, or anything that changes the
