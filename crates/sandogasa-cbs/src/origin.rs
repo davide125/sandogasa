@@ -12,9 +12,10 @@
 //! |---|---|---|
 //! | CentOS Stream | `CentOS`, and `Koji` on some builds | `.el10` |
 //! | EPEL | `Fedora Project` | `.el10_0`, `.el9` |
-//! | Hyperscale SIG | `CentOS Hyperscale SIG` | `.hs.el10`, `.hs+fb.el9` |
+//! | Hyperscale SIG | `CentOS Hyperscale SIG` | `.hs.el10`, `.hs+fb.el9`, `.hsx.el9` |
 //! | Proposed Updates SIG | `CentOS Proposed Updates SIG` | `~proposed.el10` |
 //! | Kmods, Storage, NFV SIGs | `CentOS Kmods SIG`, … | `.el10s` |
+//! | Cloud SIG | `CentOS Cloud SIG`, and `CentOS` on many builds | `.el9s` |
 //! | Automotive SIG | `CentOS Autosd SIG` | `.el10iv` |
 //!
 //! So a SIG's Vendor always names it, its release only sometimes, and a
@@ -31,10 +32,12 @@ pub const EPEL_DOCS: &str = "https://docs.fedoraproject.org/en-US/epel/";
 
 /// The SIGs with a page under [`SIGS_DOCS`], by the page's name.
 const SIG_PAGES: &[&str] = &[
+    "aie",
     "altimages",
     "automotive",
     "cloud",
     "hyperscale",
+    "integration",
     "isa",
     "kmods",
     "nfv",
@@ -94,11 +97,14 @@ impl Origin {
 ///
 /// The Vendor decides when it names a SIG or Fedora; otherwise the
 /// release does, as far as it goes. `CentOS` and `Red Hat, Inc.` are
-/// CentOS Stream's and RHEL's own. Any other Vendor says nothing: some
-/// of CentOS Stream's own builds carry `Koji`.
+/// CentOS Stream's and RHEL's own, but for a release that names a SIG:
+/// many of the Cloud SIG's builds carry `CentOS` too. Any other Vendor
+/// says nothing: some of CentOS Stream's own builds carry `Koji`.
 pub fn origin(release: &str, vendor: Option<&str>) -> Origin {
     let dist = Dist::of(release);
     match vendor.map(str::trim) {
+        // The Automotive SIG's builds call it by its distribution's name.
+        Some("CentOS Autosd SIG") => Origin::Sig(Some("Automotive".to_string())),
         Some(vendor) if sig_of_vendor(vendor).is_some() => {
             Origin::Sig(sig_of_vendor(vendor).map(str::to_string))
         }
@@ -106,7 +112,13 @@ pub fn origin(release: &str, vendor: Option<&str>) -> Origin {
             Dist::El { .. } => Origin::Epel,
             _ => Origin::Fedora,
         },
-        Some("CentOS" | "Red Hat, Inc.") => Origin::Stream,
+        Some("CentOS" | "Red Hat, Inc.") => match dist {
+            Dist::El { before, after } => match from_el(before, after) {
+                Origin::Unknown => Origin::Stream,
+                sig => sig,
+            },
+            _ => Origin::Stream,
+        },
         _ => match dist {
             Dist::Fedora => Origin::Fedora,
             Dist::El { before, after } => from_el(before, after),
@@ -115,17 +127,11 @@ pub fn origin(release: &str, vendor: Option<&str>) -> Origin {
     }
 }
 
-/// The page of the SIG called `name` (`Hyperscale`, `Proposed Updates`,
-/// or as its Vendor has it, `Autosd`), or [`SIGS_DOCS`] for one without
-/// a page.
+/// The page of the SIG called `name` (`Hyperscale`, `Proposed
+/// Updates`), or [`SIGS_DOCS`] for one without a page.
 pub fn sig_docs(name: &str) -> String {
     let page = name.trim().to_lowercase().replace(' ', "_");
-    // The Automotive SIG's builds call it by its distribution's name.
-    let page = match page.as_str() {
-        "autosd" => "automotive",
-        other => other,
-    };
-    match SIG_PAGES.contains(&page) {
+    match SIG_PAGES.contains(&page.as_str()) {
         true => format!("{SIGS_DOCS}{page}/"),
         false => SIGS_DOCS.to_string(),
     }
@@ -177,16 +183,18 @@ fn sig_of_vendor(vendor: &str) -> Option<&str> {
 /// `after` its `.el<N>`.
 fn from_el(before: &str, after: &str) -> Origin {
     let sig = |name: &str| Origin::Sig(Some(name.to_string()));
-    // Hyperscale's releases end `.hs`, or `.hs+fb` for its Facebook
-    // variant, before the distribution's own tag.
+    // Hyperscale's releases end `.hs` before the distribution's own tag,
+    // or as the branch of a variant does: `.hs+fb`, `.hsx`, `.hsk`.
     let last = before.rsplit('.').next().unwrap_or_default();
-    if last == "hs" || last.starts_with("hs+") {
+    if last.starts_with("hs+") || crate::HYPERSCALE_VARIANTS.iter().any(|v| v.suffix == last) {
         return sig("Hyperscale");
     }
     if before.ends_with("~proposed") {
         return sig("Proposed Updates");
     }
-    match after {
+    // A rebuild can count up after the tag (`1.el10s.1`).
+    let tag = after.split(['.', '_', '+']).next().unwrap_or_default();
+    match tag {
         "iv" => sig("Automotive"),
         // What the SIGs' build system tags a build with unless the SIG
         // set its own.
@@ -215,7 +223,7 @@ mod tests {
             ("1.el10s", "CentOS Kmods SIG", "Kmods"),
             ("1.el10s", "CentOS Storage SIG", "Storage"),
             ("94.el10s", "CentOS Nfv SIG", "Nfv"),
-            ("290.81.el10iv", "CentOS Autosd SIG", "Autosd"),
+            ("290.81.el10iv", "CentOS Autosd SIG", "Automotive"),
             // A SIG that builds with the distribution's own tag.
             ("1.el10", "CentOS Cloud SIG", "Cloud"),
         ] {
@@ -238,16 +246,25 @@ mod tests {
             ("1.1.hs+fb.el9", sig("Hyperscale")),
             ("20260519010708.hs+fb.el9_z", sig("Hyperscale")),
             ("1.hs.el10_1", sig("Hyperscale")),
+            ("1.hs.el9.1", sig("Hyperscale")),
+            ("2.hsx.el9", sig("Hyperscale")),
+            ("0.hs1.hsk.el10", sig("Hyperscale")),
             ("1~proposed.el10", sig("Proposed Updates")),
             ("11~proposed.el10", sig("Proposed Updates")),
             ("290.81.el10iv", sig("Automotive")),
             // A SIG's, and the tag does not say which.
             ("1.el10s", Origin::Sig(None)),
             ("9.3.5~1.el9s", Origin::Sig(None)),
+            ("1.el10s.1", Origin::Sig(None)),
+            ("290.el10iv.1", sig("Automotive")),
         ] {
             assert_eq!(origin(release, None), want, "{release}");
-            // A Vendor that says nothing leaves it to the release.
-            assert_eq!(origin(release, Some("Koji")), want, "{release}");
+            // A Vendor that says nothing leaves it to the release, and
+            // so does `CentOS`, which 440 of the Cloud SIG's packages
+            // for OpenStack Caracal carried on 2026-12-30.
+            for vendor in ["Koji", "CentOS", "CentOS Community Build Service"] {
+                assert_eq!(origin(release, Some(vendor)), want, "{release} {vendor}");
+            }
         }
     }
 
@@ -324,9 +341,9 @@ mod tests {
             ("Kmods", "kmods"),
             ("Storage", "storage"),
             ("Nfv", "nfv"),
-            ("Autosd", "automotive"),
             ("Automotive", "automotive"),
             ("Cloud", "cloud"),
+            ("Integration", "integration"),
         ] {
             assert_eq!(
                 sig_docs(name),

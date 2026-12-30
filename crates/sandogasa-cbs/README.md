@@ -95,14 +95,16 @@ build is from its release and its Vendor tag, as an `Origin`: `Stream`
 |---|---|---|
 | CentOS Stream | `CentOS` | `.el10` |
 | EPEL | `Fedora Project` | `.el10_0`, `.el9` |
-| Hyperscale SIG | `CentOS Hyperscale SIG` | `.hs.el10`, `.hs+fb.el9` |
+| Hyperscale SIG | `CentOS Hyperscale SIG` | `.hs.el10`, `.hs+fb.el9`, `.hsx.el9` |
 | Proposed Updates SIG | `CentOS Proposed Updates SIG` | `~proposed.el10` |
 | Kmods, Storage, NFV SIGs | `CentOS Kmods SIG`, … | `.el10s` |
+| Cloud SIG | `CentOS Cloud SIG`, `CentOS` | `.el9s` |
 | Automotive SIG | `CentOS Autosd SIG` | `.el10iv` |
 
 The Vendor decides when it names a SIG or is `Fedora Project`.
-Otherwise the release does: `.el10s` gives a `Sig` with no name, and a
-plain `.el10` gives `Unknown`, since CentOS Stream's releases and EPEL's
+Otherwise the release does, when it names a SIG, even over the Vendor
+`CentOS`, which some of the Cloud SIG's builds carry. `.el10s` gives a
+`Sig` with no name, and a plain `.el10` gives `Unknown`, since CentOS Stream's releases and EPEL's
 end the same; a caller looks such a package up in the repositories.
 `Origin::docs` gives where the project is documented (`sig_docs` for a
 SIG's page under `SIGS_DOCS`, `EPEL_DOCS`), and `Origin::whose` its name
