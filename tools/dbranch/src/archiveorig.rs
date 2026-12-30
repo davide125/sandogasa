@@ -311,7 +311,7 @@ Files:
     #[test]
     fn pool_paths_follow_the_archive_layout() {
         assert_eq!(pool_dir("main", "libdeflate"), "pool/main/libd/libdeflate");
-        assert_eq!(pool_dir("main", "fnlfmt"), "pool/main/f/fnlfmt");
+        assert_eq!(pool_dir("main", "foofmt"), "pool/main/f/foofmt");
         assert_eq!(pool_dir("main", "lib"), "pool/main/lib/lib");
         let archive = ArchiveSource {
             version: "1:1.25-1".to_string(),

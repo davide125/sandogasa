@@ -2252,18 +2252,18 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(
-            pbuilder_argv("testing", "../fnlfmt_0.3.2-1.dsc", true, None),
+            pbuilder_argv("testing", "../foofmt_0.3.2-1.dsc", true, None),
             [
                 "pbuilder-dist",
                 "testing",
-                "../fnlfmt_0.3.2-1.dsc",
+                "../foofmt_0.3.2-1.dsc",
                 "--debbuildopts",
                 "-sa"
             ]
         );
         assert_eq!(
-            debsign_argv("/p/fnlfmt_0.3.2-1_amd64.changes"),
-            ["debsign", "/p/fnlfmt_0.3.2-1_amd64.changes"]
+            debsign_argv("/p/foofmt_0.3.2-1_amd64.changes"),
+            ["debsign", "/p/foofmt_0.3.2-1_amd64.changes"]
         );
         assert_eq!(
             pbuilder_create_argv("questing"),
@@ -2333,8 +2333,8 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(
-            dh_make_argv("antifennel", "0.3.1"),
-            ["dh_make", "-p", "antifennel_0.3.1", "--createorig"]
+            dh_make_argv("examplepkg", "0.3.1"),
+            ["dh_make", "-p", "examplepkg_0.3.1", "--createorig"]
         );
         // dh_make will not run with a debian/ present, and dbranch has
         // just created one holding gbp.conf, so the line it prints has
@@ -2353,9 +2353,9 @@ pub(crate) mod tests {
             ["decopy", "-o", "../x.decopy"]
         );
         assert_eq!(
-            dh_make_shell_line("antifennel", "0.3.1"),
+            dh_make_shell_line("examplepkg", "0.3.1"),
             "mv debian/gbp.conf . && rmdir debian && \
-             dh_make -p antifennel_0.3.1 --createorig && mv gbp.conf debian/"
+             dh_make -p examplepkg_0.3.1 --createorig && mv gbp.conf debian/"
         );
         assert_eq!(
             push_tag_argv("origin", "0.3.1"),
@@ -2435,8 +2435,8 @@ pub(crate) mod tests {
         assert_eq!(repo_name_from_url("git@h:g/thing"), "thing");
         assert_eq!(repo_name_from_url("/tmp/thing.git/"), "thing");
         assert_eq!(
-            repo_name_from_url("https://git.sr.ht/~technomancy/antifennel"),
-            "antifennel"
+            repo_name_from_url("https://git.example.org/~upstream/examplepkg"),
+            "examplepkg"
         );
         let dch = gbp_dch_new_upstream_argv("0.3.1-1", "medium");
         assert!(dch.starts_with(&gbp_dch_release_argv("medium")));

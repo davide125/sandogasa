@@ -316,7 +316,7 @@ mod prepend_tests {
     use super::*;
 
     const ENTRY: &str = "\
-fnlfmt (0.4.0-1) unstable; urgency=medium
+foofmt (0.4.0-1) unstable; urgency=medium
 
   * Set Maintainer and Vcs-* for this packaging repository
   * Normalize debian/ with wrap-and-sort
@@ -335,7 +335,7 @@ fnlfmt (0.4.0-1) unstable; urgency=medium
         // bullets below it.
         assert!(bullets[1..].iter().all(|b| !b.ends_with('.')));
         assert_eq!(bullets.len(), 3);
-        assert!(out.starts_with("fnlfmt (0.4.0-1) unstable; urgency=medium\n\n"));
+        assert!(out.starts_with("foofmt (0.4.0-1) unstable; urgency=medium\n\n"));
         assert!(out.ends_with("13:47:43 +0100\n"));
     }
 

@@ -13,11 +13,11 @@ use std::process::{Command, Stdio};
 
 /// A packaging repository on `debian/unstable` whose
 /// `debian/copyright` says `copyright` (none when `None`), at
-/// `fnlfmt/` inside the returned directory: the stage writes its scan
+/// `foofmt/` inside the returned directory: the stage writes its scan
 /// beside the repository, which has to be somewhere the test owns.
 fn repo(copyright: Option<&str>, patches: bool) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let p = &dir.path().join("fnlfmt");
+    let p = &dir.path().join("foofmt");
     std::fs::create_dir(p).unwrap();
     let git = |args: &[&str]| {
         assert!(
@@ -36,7 +36,7 @@ fn repo(copyright: Option<&str>, patches: bool) -> tempfile::TempDir {
     std::fs::create_dir_all(p.join("debian")).unwrap();
     std::fs::write(
         p.join("debian/changelog"),
-        "fnlfmt (0.3.2-1) unstable; urgency=medium\n\n  * x\n\n \
+        "foofmt (0.3.2-1) unstable; urgency=medium\n\n  * x\n\n \
          -- M <m@x>  Wed, 17 Jun 2026 17:28:43 +0100\n",
     )
     .unwrap();
@@ -89,7 +89,7 @@ fn copyright_stage(repo: &Path, bin: &Path) -> String {
 }
 
 const COPYRIGHT: &str = "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n\n\
-                         Files: *\nCopyright: 2019-2024 Phil Hagelberg\nLicense: Expat\n";
+                         Files: *\nCopyright: 2019-2024 Jane Example\nLicense: Expat\n";
 
 #[test]
 fn a_license_mismatch_and_a_rejected_file_are_reported_with_their_sources() {
@@ -101,7 +101,7 @@ fn a_license_mismatch_and_a_rejected_file_are_reported_with_their_sources() {
         ),
         ("lrc", "echo 'x.c: GPL-2+ != Expat'; exit 3"),
     ]);
-    let err = copyright_stage(&repo.path().join("fnlfmt"), bin.path());
+    let err = copyright_stage(&repo.path().join("foofmt"), bin.path());
     assert!(err.contains("Warning in 'Files:*': odd"), "{err}");
     assert!(err.contains("warning: cme reports problems"), "{err}");
     assert!(
@@ -122,7 +122,7 @@ fn a_license_mismatch_and_a_rejected_file_are_reported_with_their_sources() {
 #[test]
 fn a_patch_is_named_last_and_only_for_a_wrong_source_file() {
     let repo = repo(Some(COPYRIGHT), false);
-    let p = &repo.path().join("fnlfmt");
+    let p = &repo.path().join("foofmt");
     std::fs::create_dir(p.join("debian/source")).unwrap();
     std::fs::write(p.join("debian/source/format"), "3.0 (quilt)\n").unwrap();
     let bin = stubs(&[("lrc", "echo 'x.c: GPL-2+ != Expat'; exit 3")]);
@@ -152,15 +152,15 @@ fn a_passing_file_is_still_checked_for_placeholders_holders_and_years() {
         (
             "decopy",
             "while [ \"$1\" != -o ]; do shift; done\n\
-             printf 'Files: *\\nCopyright: 2019-2026, Phil Hagelberg\\n           2020, Calvin Rose\\n' > \"$2\"",
+             printf 'Files: *\\nCopyright: 2019-2026, Jane Example\\n           2020, John Sample\\n' > \"$2\"",
         ),
     ]);
-    let err = copyright_stage(&repo.path().join("fnlfmt"), bin.path());
+    let err = copyright_stage(&repo.path().join("foofmt"), bin.path());
     assert!(err.contains("still says TODO"), "{err}");
     assert!(err.contains("claims 2024 at the latest"), "{err}");
-    assert!(err.contains("names Calvin Rose"), "{err}");
-    assert!(err.contains("../fnlfmt.copyright.decopy"), "{err}");
-    assert!(repo.path().join("fnlfmt.copyright.decopy").is_file());
+    assert!(err.contains("names John Sample"), "{err}");
+    assert!(err.contains("../foofmt.copyright.decopy"), "{err}");
+    assert!(repo.path().join("foofmt.copyright.decopy").is_file());
     assert!(
         err.contains("https://wiki.debian.org/CopyrightReviewTools#decopy"),
         "{err}"
@@ -172,7 +172,7 @@ fn a_passing_file_is_still_checked_for_placeholders_holders_and_years() {
 fn a_failed_scan_is_a_note() {
     let repo = repo(Some(COPYRIGHT), false);
     let bin = stubs(&[("lrc", "exit 0"), ("decopy", "exit 1")]);
-    let err = copyright_stage(&repo.path().join("fnlfmt"), bin.path());
+    let err = copyright_stage(&repo.path().join("foofmt"), bin.path());
     assert!(
         err.contains("decopy failed; copyright holders not compared"),
         "{err}"
@@ -183,19 +183,19 @@ fn a_failed_scan_is_a_note() {
 fn without_lrc_or_a_copyright_file_the_stage_only_notes_it() {
     let bin = stubs(&[]);
     let repo_without_file = repo(None, false);
-    let err = copyright_stage(&repo_without_file.path().join("fnlfmt"), bin.path());
+    let err = copyright_stage(&repo_without_file.path().join("foofmt"), bin.path());
     assert!(err.contains("note: no debian/copyright to check"), "{err}");
 
     let repo_with_file = repo(Some(COPYRIGHT), false);
-    let err = copyright_stage(&repo_with_file.path().join("fnlfmt"), bin.path());
+    let err = copyright_stage(&repo_with_file.path().join("foofmt"), bin.path());
     assert!(err.contains("install licenserecon for lrc"), "{err}");
 }
 
 /// A `dfsg-author-check` that finds one holder missing. Its shell
 /// builtins are all the stub `PATH` has.
 const AUTHOR_CHECK: &str = "[ \"$1\" = -json ] || exit 2\n\
-     echo '{\"declared\": [\"Phil Hagelberg\"], \"possible\": [], \"missing\": \
-     [{\"holder\": \"Calvin Rose\", \"files\": [\"fennel:1\"]}]}'\nexit 1";
+     echo '{\"declared\": [\"Jane Example\"], \"possible\": [], \"missing\": \
+     [{\"holder\": \"John Sample\", \"files\": [\"foolib:1\"]}]}'\nexit 1";
 
 #[test]
 fn missing_holders_are_listed_even_when_the_licenses_disagree() {
@@ -204,11 +204,11 @@ fn missing_holders_are_listed_even_when_the_licenses_disagree() {
         ("dfsg-author-check", AUTHOR_CHECK),
         ("lrc", "echo 'x.c: GPL-2+ != Expat'; exit 3"),
     ]);
-    let err = copyright_stage(&repo.path().join("fnlfmt"), bin.path());
+    let err = copyright_stage(&repo.path().join("foofmt"), bin.path());
     assert!(err.contains("names 1 copyright holder that"), "{err}");
-    assert!(err.contains("\n    - Calvin Rose: fennel:1\n"), "{err}");
+    assert!(err.contains("\n    - John Sample: foolib:1\n"), "{err}");
     assert!(
-        err.find("x.c: GPL-2+") < err.find("Calvin Rose"),
+        err.find("x.c: GPL-2+") < err.find("John Sample"),
         "below lrc's table: {err}"
     );
     assert!(err.contains("see: dfsg-author-check(1)"), "{err}");
@@ -227,10 +227,10 @@ fn decopys_holders_are_left_out_when_dfsg_author_check_has_looked() {
             ("lrc", "exit 0"),
             ("decopy", decopy),
         ]);
-        copyright_stage(&repo.path().join("fnlfmt"), bin.path())
+        copyright_stage(&repo.path().join("foofmt"), bin.path())
     };
     let err = run(AUTHOR_CHECK);
-    assert!(err.contains("Calvin Rose: fennel:1"), "{err}");
+    assert!(err.contains("John Sample: foolib:1"), "{err}");
     assert!(err.contains("claims 2024 at the latest"), "{err}");
     assert!(!err.contains("Released"), "{err}");
 
@@ -255,14 +255,14 @@ fn a_failed_scan_for_the_years_says_the_years_were_not_compared() {
         ("lrc", "exit 0"),
         ("decopy", "exit 1"),
     ]);
-    let err = copyright_stage(&repo.path().join("fnlfmt"), bin.path());
+    let err = copyright_stage(&repo.path().join("foofmt"), bin.path());
     assert!(err.contains("copyright years not compared"), "{err}");
 }
 
 #[test]
 fn holders_read_with_the_patches_applied_say_how_to_do_that_by_hand() {
     let repo = repo(Some(COPYRIGHT), true);
-    let p = &repo.path().join("fnlfmt");
+    let p = &repo.path().join("foofmt");
     std::fs::write(p.join("debian/patches/series"), "fix.patch\n").unwrap();
     let bin = stubs(&[
         ("dfsg-author-check", AUTHOR_CHECK),
@@ -280,6 +280,6 @@ fn holders_read_with_the_patches_applied_say_how_to_do_that_by_hand() {
 fn without_dfsg_author_check_a_license_mismatch_says_holders_were_not_read() {
     let repo = repo(Some(COPYRIGHT), false);
     let bin = stubs(&[("lrc", "echo 'x.c: GPL-2+ != Expat'; exit 3")]);
-    let err = copyright_stage(&repo.path().join("fnlfmt"), bin.path());
+    let err = copyright_stage(&repo.path().join("foofmt"), bin.path());
     assert!(err.contains("dfsg-author-check is not installed"), "{err}");
 }

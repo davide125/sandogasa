@@ -3436,8 +3436,8 @@ mod tests {
         );
         // When they agree, dpkg omits Source entirely.
         assert_eq!(
-            deb_source_name("Package: fnlfmt\n").as_deref(),
-            Some("fnlfmt")
+            deb_source_name("Package: foofmt\n").as_deref(),
+            Some("foofmt")
         );
         // Source may carry a version, which is not part of the name.
         assert_eq!(
@@ -3455,18 +3455,18 @@ mod tests {
         // against .deb, so the wrong one reports all of the source
         // missing -- which reads like a catastrophically broken
         // package rather than like operator error.
-        let why = source_mismatch("fnlfmt", Some("rust-sandogasa-build"), "../x.deb")
+        let why = source_mismatch("foofmt", Some("rust-sandogasa-build"), "../x.deb")
             .expect("a foreign package must stop this");
         assert!(why.contains("is a package of rust-sandogasa-build"));
-        assert!(why.contains("debian/changelog here is fnlfmt"));
+        assert!(why.contains("debian/changelog here is foofmt"));
         assert!(why.contains("not the --deb paths"), "it says why: {why}");
     }
 
     #[test]
     fn the_right_deb_passes_and_an_unreadable_one_does_not() {
-        assert_eq!(source_mismatch("fnlfmt", Some("fnlfmt"), "../f.deb"), None);
+        assert_eq!(source_mismatch("foofmt", Some("foofmt"), "../f.deb"), None);
         assert!(
-            source_mismatch("fnlfmt", None, "../junk.deb")
+            source_mismatch("foofmt", None, "../junk.deb")
                 .is_some_and(|w| w.contains("names no package"))
         );
     }
@@ -3496,11 +3496,11 @@ mod tests {
     fn an_upstream_file_changed_on_the_packaging_branch_is_a_warning() {
         // The mistake this exists for: editing an upstream file on
         // debian/latest, which a quilt build cannot carry.
-        let changed = vec!["fnlfmt.1".to_string(), "debian/control".to_string()];
+        let changed = vec!["foofmt.1".to_string(), "debian/control".to_string()];
         let found = upstream_change_findings("debian/latest", &changed);
         assert_eq!(names(&found), ["upstream-change-on-packaging-branch"]);
         assert!(
-            found[0].message.starts_with("fnlfmt.1 changed"),
+            found[0].message.starts_with("foofmt.1 changed"),
             "{}",
             found[0].message
         );
@@ -3513,7 +3513,7 @@ mod tests {
     fn the_patch_queue_branch_is_where_they_belong() {
         // Upstream files differ there by design; warning would be
         // telling someone off for using the workflow correctly.
-        let changed = vec!["fnlfmt.1".to_string()];
+        let changed = vec!["foofmt.1".to_string()];
         assert!(upstream_change_findings("patch-queue/debian/latest", &changed).is_empty());
     }
 
@@ -3594,7 +3594,7 @@ mod tests {
     fn an_override_with_no_pattern_silences_a_tag_everywhere() {
         // fnlfmt's: two vendored files excused by silencing the tag
         // for the whole package, future files included.
-        let text = "# bundled from fennel\nvery-long-line-length-in-source-file\n";
+        let text = "# bundled from foolib\nvery-long-line-length-in-source-file\n";
         let found = override_findings("debian/source/lintian-overrides", text);
         assert_eq!(names(&found), ["unscoped-lintian-override"]);
         assert_eq!(found[0].severity, Severity::Note);
@@ -3613,7 +3613,7 @@ mod tests {
 
     #[test]
     fn an_override_carrying_a_pattern_is_already_narrow() {
-        let text = "very-long-line-length-in-source-file [fennel/fennel.lua]\n                    package-contains-thing *.pyc\n";
+        let text = "very-long-line-length-in-source-file [foolib/foolib.lua]\n                    package-contains-thing *.pyc\n";
         assert!(override_findings("x", text).is_empty());
         // Comments and blank lines are not overrides.
         assert!(override_findings("x", "# just a note\n\n").is_empty());
@@ -4315,9 +4315,9 @@ mod tests {
     fn the_not_run_note_names_what_the_host_is_missing() {
         let note = missing_dependency_note(
             "env: 'lua5.4': No such file or directory",
-            &["fennel".to_string(), "lua5.4".to_string()],
+            &["foolib".to_string(), "lua5.4".to_string()],
         );
-        assert!(note.contains("fennel, lua5.4 are not installed here"));
+        assert!(note.contains("foolib, lua5.4 are not installed here"));
         // It has to say the verdict is about the machine, not the
         // package, and where a real answer comes from.
         assert!(note.contains("autopkgtest installs a package's dependencies"));
@@ -4352,8 +4352,8 @@ mod tests {
         // looks for on the host and does not find -- a failure about
         // this machine, not about the package.
         let packaged = BTreeSet::from([
-            "./usr/bin/fnlfmt".to_string(),
-            "./usr/share/lua/5.4/fnlfmt.lua".to_string(),
+            "./usr/bin/foofmt".to_string(),
+            "./usr/share/lua/5.4/foofmt.lua".to_string(),
         ]);
         assert!(ships_runtime_files(&packaged));
         // A statically linked binary with data files is the same
@@ -4594,13 +4594,13 @@ mod tests {
 
         // fnlfmt, which ships a module an extracted copy cannot see.
         let Attempt::Refused(Smoke::NotRun(why)) =
-            attempt_verdict(1, "module 'fnlfmt' not found:", false, &[])
+            attempt_verdict(1, "module 'foofmt' not found:", false, &[])
         else {
             panic!("an inconclusive refusal is not a failure");
         };
         assert!(why.contains("says nothing about the package"), "{why}");
         // The quoted line loses its trailing colon on the way in.
-        assert!(why.contains("module 'fnlfmt' not found —"), "{why}");
+        assert!(why.contains("module 'foofmt' not found —"), "{why}");
     }
 
     #[test]
@@ -4616,17 +4616,16 @@ mod tests {
         // the build passed, and it cannot start because a file it
         // loads at runtime was never installed.
         let results = [(
-            "/usr/bin/fnlfmt".to_string(),
+            "/usr/bin/foofmt".to_string(),
             Smoke::Failed {
                 code: 1,
-                output: "lua5.4: /usr/bin/fnlfmt:7: module 'indentation' not found:\n  no field"
-                    .into(),
+                output: "lua5.4: /usr/bin/foofmt:7: module 'helpers' not found:\n  no field".into(),
             },
         )];
         let found = smoke_findings(&results, "sudo apt install ./x.deb");
         assert_eq!(names(&found), ["binary-does-not-run"]);
         assert_eq!(found[0].severity, Severity::Blocker);
-        assert!(found[0].message.contains("module 'indentation' not found"));
+        assert!(found[0].message.contains("module 'helpers' not found"));
         assert!(has_blocker(&found));
     }
 

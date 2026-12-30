@@ -2633,7 +2633,7 @@ fn check_authors(ui: &Ui, repo: &Path) -> bool {
 /// This is the hole `lrc` leaves. It compares licenses, and a vendored
 /// file under the same license as everything else gives it nothing to
 /// report -- which is how fnlfmt passed while crediting "fnlfmt
-/// contributors" for a file written by Calvin Rose.
+/// contributors" for a file written by someone else.
 ///
 /// The scan is written beside the build artifacts rather than into
 /// `debian/`, where it would land in the source package, and nothing

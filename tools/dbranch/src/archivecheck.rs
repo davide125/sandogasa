@@ -876,7 +876,7 @@ mod tests {
     use super::*;
 
     const PACKAGE: Package = Package {
-        source: "fnlfmt",
+        source: "foofmt",
         version: "0.4.0-1",
         remote: "origin",
     };
@@ -890,18 +890,18 @@ mod tests {
 
     #[test]
     fn the_newest_version_in_unstable_is_compared() {
-        let out = "fnlfmt | 0.3.2-1 | testing | source\n\
-                   fnlfmt | 0.3.2-1 | unstable/contrib | source\n\
-                   fnlfmt | 0.4.0-1 | unstable/contrib | source\n\
-                   fnlfmt | 0.5.0-1 | experimental | source\n\
+        let out = "foofmt | 0.3.2-1 | testing | source\n\
+                   foofmt | 0.3.2-1 | unstable/contrib | source\n\
+                   foofmt | 0.4.0-1 | unstable/contrib | source\n\
+                   foofmt | 0.5.0-1 | experimental | source\n\
                    other | 9 | unstable | source\n";
-        let found = in_unstable(out, "fnlfmt").unwrap().unwrap();
+        let found = in_unstable(out, "foofmt").unwrap().unwrap();
         assert_eq!(
             (found.version.as_str(), found.component.as_str()),
             ("0.4.0-1", "contrib")
         );
         assert_eq!(in_unstable(out, "none"), Ok(None));
-        assert!(in_unstable("<html>\n", "fnlfmt").is_err());
+        assert!(in_unstable("<html>\n", "foofmt").is_err());
     }
 
     #[test]
@@ -967,7 +967,7 @@ mod tests {
     #[test]
     fn a_compression_other_than_the_archives_is_found() {
         let origs =
-            ["fnlfmt_0.4.0.orig-x.tar.gz", "fnlfmt_0.4.0.orig.tar.xz"].map(|name| ao::Orig {
+            ["foofmt_0.4.0.orig-x.tar.gz", "foofmt_0.4.0.orig.tar.xz"].map(|name| ao::Orig {
                 name: name.to_string(),
                 sha256: String::new(),
             });
@@ -1001,9 +1001,9 @@ mod tests {
             })
         };
         let json = serde_json::json!({"data": [
-            row("fnlfmt-x", "0.4.0-1", "900 - other"),
-            row("fnlfmt", "0.4.0-1~bpo13+1", "900 - other"),
-            row("fnlfmt", "0.4.0-1", "310 - no commit"),
+            row("foofmt-x", "0.4.0-1", "900 - other"),
+            row("foofmt", "0.4.0-1~bpo13+1", "900 - other"),
+            row("foofmt", "0.4.0-1", "310 - no commit"),
         ]});
         let found = audit_result(&json.to_string(), &PACKAGE).unwrap().unwrap();
         assert!(!found.passed());

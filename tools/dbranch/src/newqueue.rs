@@ -239,13 +239,13 @@ mod tests {
     use super::*;
 
     const CONTROL: &str = "\
-Source: fnlfmt
+Source: foofmt
 Section: devel
 Build-Depends: debhelper-compat (= 13)
 
-Package: fnlfmt
+Package: foofmt
 Architecture: all
-Description: formatter for Fennel
+Description: an example formatter
 
 Package: libfoo2
 Architecture: any
@@ -261,7 +261,7 @@ Architecture: any
 
     #[test]
     fn binary_packages_skips_substitutions() {
-        assert_eq!(binary_packages(CONTROL), names(&["fnlfmt", "libfoo2"]));
+        assert_eq!(binary_packages(CONTROL), names(&["foofmt", "libfoo2"]));
         // Field names are case-insensitive in deb822.
         assert_eq!(binary_packages("package: libfoo2\n"), names(&["libfoo2"]));
     }
@@ -269,14 +269,14 @@ Architecture: any
     #[test]
     fn rmadison_queries_both_suites_in_one_call() {
         assert_eq!(
-            rmadison_argv(UNSTABLE_SUITES, &names(&["fnlfmt", "libfoo2"])),
+            rmadison_argv(UNSTABLE_SUITES, &names(&["foofmt", "libfoo2"])),
             names(&[
                 "rmadison",
                 "-u",
                 "debian",
                 "-s",
                 "unstable,experimental",
-                "fnlfmt",
+                "foofmt",
                 "libfoo2"
             ])
         );
@@ -291,13 +291,13 @@ Architecture: any
 
     #[test]
     fn nothing_listed_means_a_new_source_and_binaries() {
-        let new = new_names("fnlfmt", &names(&["fnlfmt"]), "\n").unwrap();
-        assert_eq!(new.source.as_deref(), Some("fnlfmt"));
-        assert_eq!(new.binaries, names(&["fnlfmt"]));
+        let new = new_names("foofmt", &names(&["foofmt"]), "\n").unwrap();
+        assert_eq!(new.source.as_deref(), Some("foofmt"));
+        assert_eq!(new.binaries, names(&["foofmt"]));
         assert!(new.any());
         assert_eq!(
             new.describe("the archive"),
-            "new to the archive: source package fnlfmt; binary package fnlfmt"
+            "new to the archive: source package foofmt; binary package foofmt"
         );
     }
 

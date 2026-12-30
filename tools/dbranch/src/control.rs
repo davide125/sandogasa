@@ -149,19 +149,19 @@ mod tests {
     use super::*;
 
     const CONTROL: &str = "\
-Source: antifennel
+Source: examplepkg
 Section: devel
 Priority: optional
-Maintainer: Phil Hagelberg <phil@hagelb.org>
+Maintainer: Jane Example <jane@example.org>
 Build-Depends: debhelper-compat (= 13),
-               fennel
+               foolib
 Standards-Version: 4.6.2
-Homepage: https://git.sr.ht/~technomancy/antifennel
+Homepage: https://git.example.org/~upstream/examplepkg
 
-Package: antifennel
+Package: examplepkg
 Architecture: all
 Depends: ${misc:Depends}
-Description: compile Lua back to Fennel
+Description: an example package
  Longer description.
 ";
 
@@ -177,10 +177,10 @@ Description: compile Lua back to Fennel
         )
         .expect("a source stanza");
         assert!(out.contains("Maintainer: Michel Lind <michel@michel-slm.name>\n"));
-        assert!(!out.contains("Phil Hagelberg"));
+        assert!(!out.contains("Jane Example"));
         // Everything else survives, in order.
-        assert!(out.contains("Source: antifennel\nSection: devel\n"));
-        assert!(out.contains("Package: antifennel\nArchitecture: all\n"));
+        assert!(out.contains("Source: examplepkg\nSection: devel\n"));
+        assert!(out.contains("Package: examplepkg\nArchitecture: all\n"));
         assert!(out.ends_with(" Longer description.\n"));
         assert_eq!(out.lines().count(), CONTROL.lines().count());
     }
@@ -192,7 +192,7 @@ Description: compile Lua back to Fennel
         let out = set_source_field(CONTROL, "Build-Depends", "debhelper-compat (= 13)")
             .expect("a source stanza");
         assert!(out.contains("Build-Depends: debhelper-compat (= 13)\nStandards-Version:"));
-        assert!(!out.contains("               fennel"));
+        assert!(!out.contains("               foolib"));
     }
 
     /// An absent field is added at the end of the source stanza, not
@@ -203,9 +203,9 @@ Description: compile Lua back to Fennel
         let out = set_source_field(CONTROL, "Vcs-Git", "https://salsa.debian.org/michel/x.git")
             .expect("a source stanza");
         let vcs = out.find("Vcs-Git").expect("added");
-        let binary = out.find("Package: antifennel").expect("binary stanza");
+        let binary = out.find("Package: examplepkg").expect("binary stanza");
         assert!(vcs < binary, "it must not land in the binary stanza");
-        assert!(out.contains("Homepage: https://git.sr.ht/~technomancy/antifennel\nVcs-Git:"));
+        assert!(out.contains("Homepage: https://git.example.org/~upstream/examplepkg\nVcs-Git:"));
     }
 
     /// Nothing to edit is said with None rather than by inventing a
@@ -222,7 +222,7 @@ Description: compile Lua back to Fennel
     #[test]
     fn claiming_packaging_sets_all_three_fields() {
         let (vcs_git, vcs_browser) = vcs_fields(
-            &web_url_from_remote("git@salsa.debian.org:michel/antifennel.git").expect("a url"),
+            &web_url_from_remote("git@salsa.debian.org:michel/examplepkg.git").expect("a url"),
         );
         let out = set_source_field(
             CONTROL,
@@ -236,21 +236,21 @@ Description: compile Lua back to Fennel
         assert_eq!(
             out,
             "\
-Source: antifennel
+Source: examplepkg
 Section: devel
 Priority: optional
 Maintainer: Michel Lind <michel@michel-slm.name>
 Build-Depends: debhelper-compat (= 13),
-               fennel
+               foolib
 Standards-Version: 4.6.2
-Homepage: https://git.sr.ht/~technomancy/antifennel
-Vcs-Git: https://salsa.debian.org/michel/antifennel.git
-Vcs-Browser: https://salsa.debian.org/michel/antifennel
+Homepage: https://git.example.org/~upstream/examplepkg
+Vcs-Git: https://salsa.debian.org/michel/examplepkg.git
+Vcs-Browser: https://salsa.debian.org/michel/examplepkg
 
-Package: antifennel
+Package: examplepkg
 Architecture: all
 Depends: ${misc:Depends}
-Description: compile Lua back to Fennel
+Description: an example package
  Longer description.
 "
         );
@@ -258,12 +258,12 @@ Description: compile Lua back to Fennel
 
     #[test]
     fn vcs_fields_are_both_https_and_consistent() {
-        let (git, browser) = vcs_fields("https://salsa.debian.org/michel/antifennel");
-        assert_eq!(git, "https://salsa.debian.org/michel/antifennel.git");
-        assert_eq!(browser, "https://salsa.debian.org/michel/antifennel");
+        let (git, browser) = vcs_fields("https://salsa.debian.org/michel/examplepkg");
+        assert_eq!(git, "https://salsa.debian.org/michel/examplepkg.git");
+        assert_eq!(browser, "https://salsa.debian.org/michel/examplepkg");
         // A trailing slash or .git on the input changes nothing.
         assert_eq!(
-            vcs_fields("https://salsa.debian.org/michel/antifennel.git").0,
+            vcs_fields("https://salsa.debian.org/michel/examplepkg.git").0,
             git
         );
     }
@@ -273,18 +273,18 @@ Description: compile Lua back to Fennel
     #[test]
     fn a_remote_becomes_a_browsable_url() {
         for remote in [
-            "git@salsa.debian.org:michel/antifennel.git",
-            "ssh://git@salsa.debian.org/michel/antifennel.git",
-            "https://salsa.debian.org/michel/antifennel.git",
-            "https://salsa.debian.org/michel/antifennel/",
+            "git@salsa.debian.org:michel/examplepkg.git",
+            "ssh://git@salsa.debian.org/michel/examplepkg.git",
+            "https://salsa.debian.org/michel/examplepkg.git",
+            "https://salsa.debian.org/michel/examplepkg/",
         ] {
             assert_eq!(
                 web_url_from_remote(remote).as_deref(),
-                Some("https://salsa.debian.org/michel/antifennel"),
+                Some("https://salsa.debian.org/michel/examplepkg"),
                 "{remote}"
             );
         }
-        assert_eq!(web_url_from_remote("/srv/git/antifennel"), None);
+        assert_eq!(web_url_from_remote("/srv/git/examplepkg"), None);
         assert_eq!(web_url_from_remote(""), None);
     }
 }

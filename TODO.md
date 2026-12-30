@@ -1451,9 +1451,9 @@ tightening.
   from scratch on opentmux), the source stage's first export-orig,
   build, lint, the push with tag + pristine-tar and salsa CI, and a
   Debusine upload — but both packages sit at their newest tag, so the
-  merge path has only its unit and dry-run tests. antifennel or
-  opentmux will do when upstream tags again; a throwaway tag on a local
-  mirror would do sooner. The printed `dh_make --createorig` step is
+  merge path has only its unit and dry-run tests. opentmux will do
+  when upstream tags again; a throwaway tag on a local mirror would do
+  sooner. The printed `dh_make --createorig` step is
   likewise untried: opentmux's packaging was copied from tmux instead.
 
 - (2026-10-13) Let the fresh path seed a tailored `debian/rules`, not

@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn rmadison_asks_about_the_release_and_its_backports() {
         assert_eq!(
-            rmadison_argv("trixie", "fnlfmt"),
+            rmadison_argv("trixie", "foofmt"),
             [
                 "rmadison",
                 "-u",
@@ -82,7 +82,7 @@ mod tests {
                 "trixie,trixie-backports",
                 "-a",
                 "source",
-                "fnlfmt"
+                "foofmt"
             ]
         );
     }
@@ -126,7 +126,7 @@ linux      | 7.2.11-1~bpo13+1 | stable-backports | source
             Some("7.2.9-1~bpo13+1")
         );
         let out = "other | 0.3.1-1 | stable | source\n";
-        assert_eq!(since_version(out, "fnlfmt", "0.3.2-1~bpo13+1"), None);
-        assert_eq!(since_version("", "fnlfmt", "0.3.2-1~bpo13+1"), None);
+        assert_eq!(since_version(out, "foofmt", "0.3.2-1~bpo13+1"), None);
+        assert_eq!(since_version("", "foofmt", "0.3.2-1~bpo13+1"), None);
     }
 }

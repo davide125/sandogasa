@@ -1186,7 +1186,7 @@ mod tests {
     #[test]
     fn mr_commands_follow_the_two_layouts() {
         let opts = CloneOptions {
-            url: "https://git.sr.ht/~technomancy/antifennel".to_string(),
+            url: "https://git.example.org/~upstream/examplepkg".to_string(),
             dir: None,
             upstream_version: None,
             debian_branch: "debian/latest".to_string(),
@@ -1199,23 +1199,23 @@ mod tests {
         };
         let (co, up) = mr_commands(
             &opts,
-            "antifennel",
-            Some("git@salsa.debian.org:michel/antifennel.git"),
+            "examplepkg",
+            Some("git@salsa.debian.org:michel/examplepkg.git"),
             true,
         );
         assert_eq!(
             co,
-            "gbp clone --all git@salsa.debian.org:michel/antifennel.git antifennel && \
-             cd antifennel && git remote add upstream \
-             https://git.sr.ht/~technomancy/antifennel && git fetch --tags upstream"
+            "gbp clone --all git@salsa.debian.org:michel/examplepkg.git examplepkg && \
+             cd examplepkg && git remote add upstream \
+             https://git.example.org/~upstream/examplepkg && git fetch --tags upstream"
         );
         assert_eq!(up, "gbp pull && git fetch --tags upstream");
         // No salsa project yet: the dbranch invocation that reproduces it.
-        let (co, up) = mr_commands(&opts, "antifennel", None, true);
+        let (co, up) = mr_commands(&opts, "examplepkg", None, true);
         assert_eq!(
             co,
             "dbranch clone --from-upstream-packaging \
-             https://git.sr.ht/~technomancy/antifennel antifennel"
+             https://git.example.org/~upstream/examplepkg examplepkg"
         );
         assert_eq!(up, "git fetch --tags upstream");
         let custom = CloneOptions {
@@ -1224,11 +1224,11 @@ mod tests {
             upstream_version: Some("0.3.0".to_string()),
             ..opts
         };
-        let (co, up) = mr_commands(&custom, "antifennel", None, false);
+        let (co, up) = mr_commands(&custom, "examplepkg", None, false);
         assert_eq!(
             co,
             "dbranch clone --fresh --debian-branch debian/sid --upstream-remote src \
-             --upstream-version 0.3.0 https://git.sr.ht/~technomancy/antifennel antifennel"
+             --upstream-version 0.3.0 https://git.example.org/~upstream/examplepkg examplepkg"
         );
         assert_eq!(up, "git fetch --tags src");
     }

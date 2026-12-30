@@ -17,12 +17,12 @@ fn which(name: &str) -> PathBuf {
         .unwrap_or_else(|| panic!("{name} not found"))
 }
 
-/// A packaging repository for fnlfmt on `branch`, whose changelog's
+/// A packaging repository for foofmt on `branch`, whose changelog's
 /// top entry is `version` for `distribution`, pushed to a bare
 /// `origin` beside it.
 fn fixture(branch: &str, version: &str, distribution: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let p = &dir.path().join("fnlfmt");
+    let p = &dir.path().join("foofmt");
     std::fs::create_dir_all(p.join("debian")).unwrap();
     let git = |cwd: &Path, args: &[&str]| {
         assert!(
@@ -41,15 +41,15 @@ fn fixture(branch: &str, version: &str, distribution: &str) -> tempfile::TempDir
     std::fs::write(
         p.join("debian/changelog"),
         format!(
-            "fnlfmt ({version}) {distribution}; urgency=medium\n\n  * Rebuild.\n\n \
+            "foofmt ({version}) {distribution}; urgency=medium\n\n  * Rebuild.\n\n \
              -- M <m@x>  Wed, 17 Jun 2026 17:28:43 +0100\n"
         ),
     )
     .unwrap();
     std::fs::write(
         p.join("debian/control"),
-        "Source: fnlfmt\n\nPackage: fnlfmt\nArchitecture: all\n\n\
-         Package: libfnlfmt2\nArchitecture: any\n",
+        "Source: foofmt\n\nPackage: foofmt\nArchitecture: all\n\n\
+         Package: libfoofmt2\nArchitecture: any\n",
     )
     .unwrap();
     git(p, &["add", "-A"]);
@@ -90,7 +90,7 @@ fn upload(dir: &tempfile::TempDir, branch: &str, extra: &[&str]) -> (bool, Strin
             "--dry-run",
         ])
         .args(extra)
-        .current_dir(dir.path().join("fnlfmt"))
+        .current_dir(dir.path().join("foofmt"))
         .env("PATH", bin.path())
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())
@@ -121,7 +121,7 @@ fn an_unreleased_entry_to_be_tagged_stops_the_rebuild_before_the_upload() {
 fn an_unreleased_target_stops_a_rebuild_of_several_before_the_first_upload() {
     let branch = "debian/trixie-backports";
     let dir = fixture(branch, "0.3.2-1~bpo13+1", "trixie-backports");
-    let p = &dir.path().join("fnlfmt");
+    let p = &dir.path().join("foofmt");
     let git = |args: &[&str]| {
         let ok = Command::new("git").args(args).current_dir(p).status();
         assert!(ok.unwrap().success(), "{args:?}");
@@ -159,13 +159,13 @@ fn a_backport_is_checked_against_its_backports_suite_alone() {
     let (ok, out) = upload(&dir, branch, &[]);
     assert!(ok, "{out}");
     assert!(
-        out.contains("$ rmadison -u debian -s trixie-backports fnlfmt libfnlfmt2"),
+        out.contains("$ rmadison -u debian -s trixie-backports foofmt libfoofmt2"),
         "{out}"
     );
     // A dry run doesn't run the check, so the upload shown is the
     // source-only one.
     assert!(
-        out.contains("$ dput ftp-master ../fnlfmt_0.3.2-1~bpo13+1_source.changes"),
+        out.contains("$ dput ftp-master ../foofmt_0.3.2-1~bpo13+1_source.changes"),
         "{out}"
     );
 }
@@ -177,7 +177,7 @@ fn a_proposed_update_is_checked_against_stable_and_proposed_updates() {
     let (ok, out) = upload(&dir, branch, &[]);
     assert!(ok, "{out}");
     assert!(
-        out.contains("$ rmadison -u debian -s trixie,trixie-proposed-updates fnlfmt libfnlfmt2"),
+        out.contains("$ rmadison -u debian -s trixie,trixie-proposed-updates foofmt libfoofmt2"),
         "{out}"
     );
 }
@@ -193,7 +193,7 @@ fn with_binaries_a_backport_uploads_the_build_stages_changes() {
     // built for, as a dry run doesn't ask dpkg.
     let changes = dir
         .path()
-        .join("pbuilder/backports/trixie_result/fnlfmt_0.3.2-1~bpo13+1_");
+        .join("pbuilder/backports/trixie_result/foofmt_0.3.2-1~bpo13+1_");
     let changes = changes.display();
     assert!(out.contains(&format!("$ debsign {changes}")), "{out}");
     assert!(
@@ -230,7 +230,7 @@ fn a_backports_message_names_the_suite_rather_than_the_archive() {
     let (ok, out) = upload(&dir, branch, &[]);
     assert!(ok, "{out}");
     assert!(
-        out.contains("Check whether fnlfmt brings anything new to trixie-backports"),
+        out.contains("Check whether foofmt brings anything new to trixie-backports"),
         "{out}"
     );
 }
@@ -254,7 +254,7 @@ fn a_backport_builds_in_the_release_chroot_with_backports_enabled() {
     assert!(
         out.contains(
             "$ env PBUILDFOLDER=~/pbuilder/backports pbuilder-dist trixie \
-             ../fnlfmt_0.3.2-1~bpo13+1.dsc --backports"
+             ../foofmt_0.3.2-1~bpo13+1.dsc --backports"
         ),
         "{out}"
     );
@@ -267,7 +267,7 @@ fn a_backport_build_looks_up_the_version_to_list_changes_since() {
     let (ok, out) = upload(&dir, branch, &["--stage", "source,build"]);
     assert!(ok, "{out}");
     assert!(
-        out.contains("$ rmadison -u debian -s trixie,trixie-backports -a source fnlfmt"),
+        out.contains("$ rmadison -u debian -s trixie,trixie-backports -a source foofmt"),
         "{out}"
     );
     // A dry run doesn't run the query, and says the builds lack -v.
@@ -288,9 +288,9 @@ fn a_real_backport_build_passes_v_with_the_archives_newest_backport() {
             "rmadison",
             format!(
                 "echo \"rmadison $*\" >> {calls}\n\
-                 printf 'fnlfmt | 0.3.0-2+deb13u1 | stable | source\\n\
-                 fnlfmt | 0.3.1-1~bpo13+1 | stable-backports | source\\n\
-                 fnlfmt | 0.3.2-1~bpo13+1 | stable-backports | source\\n'"
+                 printf 'foofmt | 0.3.0-2+deb13u1 | stable | source\\n\
+                 foofmt | 0.3.1-1~bpo13+1 | stable-backports | source\\n\
+                 foofmt | 0.3.2-1~bpo13+1 | stable-backports | source\\n'"
             ),
         ),
         ("debuild", format!("echo \"debuild $*\" >> {calls}")),
@@ -327,7 +327,7 @@ fn a_real_backport_build_passes_v_with_the_archives_newest_backport() {
             "origin",
             "--no-refresh-chroot",
         ])
-        .current_dir(dir.path().join("fnlfmt"))
+        .current_dir(dir.path().join("foofmt"))
         .env("PATH", bin.path())
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())
@@ -344,7 +344,7 @@ fn a_real_backport_build_passes_v_with_the_archives_newest_backport() {
     assert!(out.status.success(), "{text}");
     let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
     assert!(
-        calls.contains("rmadison -u debian -s trixie,trixie-backports -a source fnlfmt"),
+        calls.contains("rmadison -u debian -s trixie,trixie-backports -a source foofmt"),
         "{calls}"
     );
     assert!(
@@ -353,7 +353,7 @@ fn a_real_backport_build_passes_v_with_the_archives_newest_backport() {
     );
     assert!(
         calls.contains(
-            "pbuilder-dist trixie ../fnlfmt_0.3.3-1~bpo13+1.dsc \
+            "pbuilder-dist trixie ../foofmt_0.3.3-1~bpo13+1.dsc \
              --debbuildopts -v0.3.2-1~bpo13+1 --backports"
         ),
         "{calls}\n{text}"
@@ -381,7 +381,7 @@ fn a_backport_refuses_a_host_whose_os_release_is_not_debian() {
             "--remote",
             "origin",
         ])
-        .current_dir(dir.path().join("fnlfmt"))
+        .current_dir(dir.path().join("foofmt"))
         .env("PATH", bin.path())
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())
@@ -435,7 +435,7 @@ fn a_debusine_upload_refuses_the_classic_dput_before_building() {
             "--remote",
             "origin",
         ])
-        .current_dir(dir.path().join("fnlfmt"))
+        .current_dir(dir.path().join("foofmt"))
         .env("PATH", bin.path())
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())

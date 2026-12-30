@@ -638,18 +638,18 @@ licenserecon: Check licenses in debian/copyright against licensecheck or grep.
     /// The two the generators actually write, measured: cme leaves
     /// `Copyright: no-info-found` for a file it could not attribute,
     /// decopy leaves `Source: TODO`.
-    /// The real fnlfmt case, which is the reason this exists: decopy
+    /// The shape fnlfmt had, which is the reason this exists: decopy
     /// puts both holders in one Files: * paragraph, and the second is
     /// a continuation line, so anything reading `^Copyright:` alone
-    /// sees Calvin Rose and misses the contributors -- or, on the
+    /// sees John Sample and misses the contributors -- or, on the
     /// committed file, sees the contributors and misses nobody.
     #[test]
     fn holders_include_the_continuation_lines() {
-        let generated = "Files: *\nCopyright: Calvin Rose\n           2019-2024, fnlfmt \
+        let generated = "Files: *\nCopyright: John Sample\n           2019-2024, foofmt \
                          contributors\nLicense: Expat\n";
-        assert_eq!(holders(generated), ["Calvin Rose", "fnlfmt contributors"]);
-        let committed = "Files: *\nCopyright: © 2019-2024 fnlfmt contributors\nLicense: Expat\n";
-        assert_eq!(holders(committed), ["fnlfmt contributors"]);
+        assert_eq!(holders(generated), ["John Sample", "foofmt contributors"]);
+        let committed = "Files: *\nCopyright: © 2019-2024 foofmt contributors\nLicense: Expat\n";
+        assert_eq!(holders(committed), ["foofmt contributors"]);
     }
 
     /// Years and their punctuation differ between the two files and
@@ -658,14 +658,14 @@ licenserecon: Check licenses in debian/copyright against licensecheck or grep.
     #[test]
     fn years_and_symbols_are_not_part_of_a_name() {
         assert_eq!(
-            holder_name("© 2019-2024 fnlfmt contributors"),
-            "fnlfmt contributors"
+            holder_name("© 2019-2024 foofmt contributors"),
+            "foofmt contributors"
         );
         assert_eq!(
-            holder_name("2019-2024, fnlfmt contributors"),
-            "fnlfmt contributors"
+            holder_name("2019-2024, foofmt contributors"),
+            "foofmt contributors"
         );
-        assert_eq!(holder_name("  Calvin Rose  "), "Calvin Rose");
+        assert_eq!(holder_name("  John Sample  "), "John Sample");
         assert_eq!(holder_name("2019-2026"), "");
         // Debian copyright files write open-ended spans this way, and
         // `2020-present` is not all digits -- damo's file is written
@@ -700,17 +700,17 @@ licenserecon: Check licenses in debian/copyright against licensecheck or grep.
     }
 
     /// What the check reports: a holder the scan found and the file
-    /// never mentions. fnlfmt's answer is Calvin Rose alone -- the
+    /// never mentions. The answer here is John Sample alone -- the
     /// contributors line is worded differently in each file but the
     /// name is there, so it is not flagged.
     #[test]
     fn only_the_unmentioned_holder_is_reported() {
-        let generated = "Copyright: Calvin Rose\n           2019-2024, fnlfmt contributors\n";
-        let committed = "Upstream-Contact: Phil Hagelberg <phil@hagelb.org>\n\nFiles: *\n\
-                         Copyright: © 2019-2024 fnlfmt contributors\n";
-        assert_eq!(unattributed(committed, generated), ["Calvin Rose"]);
+        let generated = "Copyright: John Sample\n           2019-2024, foofmt contributors\n";
+        let committed = "Upstream-Contact: Jane Example <jane@example.org>\n\nFiles: *\n\
+                         Copyright: © 2019-2024 foofmt contributors\n";
+        assert_eq!(unattributed(committed, generated), ["John Sample"]);
         // A name recorded only as Upstream-Contact still counts.
-        assert!(unattributed(committed, "Copyright: 2019 Phil Hagelberg\n").is_empty());
+        assert!(unattributed(committed, "Copyright: 2019 Jane Example\n").is_empty());
         // Nothing new to say about a file that already says it.
         assert!(unattributed(committed, committed).is_empty());
     }
@@ -720,12 +720,12 @@ licenserecon: Check licenses in debian/copyright against licensecheck or grep.
     /// after, and damo, whose open-ended spans cannot go stale.
     #[test]
     fn a_later_year_in_the_source_is_what_is_reported() {
-        let scan = "Files: *\nCopyright: Phil Hagelberg\n           2019-2026, Phil \
-                    Hagelberg\nLicense: Expat\n";
-        let stale = "Files: *\nCopyright: © 2019-2024 fnlfmt contributors\nLicense: Expat\n";
+        let scan = "Files: *\nCopyright: Jane Example\n           2019-2026, Jane \
+                    Example\nLicense: Expat\n";
+        let stale = "Files: *\nCopyright: © 2019-2024 foofmt contributors\nLicense: Expat\n";
         assert_eq!(stale_years(stale, scan), Some((2024, 2026)));
 
-        let fixed = "Files: *\nCopyright: © 2019-2026 Phil Hagelberg and contributors\n";
+        let fixed = "Files: *\nCopyright: © 2019-2026 Jane Example and contributors\n";
         assert_eq!(stale_years(fixed, scan), None);
 
         // An open-ended span answers the question already.
@@ -800,8 +800,8 @@ licenserecon: Check licenses in debian/copyright against licensecheck or grep.
         );
         assert!(m.contains("no-info-found"), "{m}");
 
-        let scan = "Files: *\nCopyright: 2019-2026, Phil Hagelberg\nLicense: Expat\n";
-        let stale = "Files: *\nCopyright: © 2019-2024 Phil Hagelberg\nLicense: Expat\n";
+        let scan = "Files: *\nCopyright: 2019-2026, Jane Example\nLicense: Expat\n";
+        let stale = "Files: *\nCopyright: © 2019-2024 Jane Example\nLicense: Expat\n";
         assert!(stale_years_finding(scan, scan).is_none());
         let m = cited(
             stale_years_finding(stale, scan).unwrap(),
@@ -812,14 +812,14 @@ licenserecon: Check licenses in debian/copyright against licensecheck or grep.
             "{m}"
         );
 
-        let generated = "Copyright: Calvin Rose\n";
+        let generated = "Copyright: John Sample\n";
         assert!(unattributed_finding(stale, stale, "../x").is_none());
         let m = cited(
-            unattributed_finding(stale, generated, "../fnlfmt.copyright.decopy").unwrap(),
+            unattributed_finding(stale, generated, "../foofmt.copyright.decopy").unwrap(),
             "copyright-holder-unattributed",
         );
-        assert!(m.contains("names Calvin Rose"), "{m}");
-        assert!(m.contains("../fnlfmt.copyright.decopy"), "{m}");
+        assert!(m.contains("names John Sample"), "{m}");
+        assert!(m.contains("../foofmt.copyright.decopy"), "{m}");
     }
 
     #[test]

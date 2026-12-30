@@ -11,12 +11,12 @@ use std::process::{Command, Stdio};
 
 const VERSION: &str = "0.3.2-1";
 
-/// A packaging repository for fnlfmt, its source `.changes` beside it,
+/// A packaging repository for foofmt, its source `.changes` beside it,
 /// and, when `binary_changes` is given, pbuilder's binary-including
 /// `.changes` with that content under `HOME`.
 fn fixture(binary_changes: Option<&str>) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let p = &dir.path().join("fnlfmt");
+    let p = &dir.path().join("foofmt");
     std::fs::create_dir_all(p.join("debian")).unwrap();
     let git = |args: &[&str]| {
         assert!(
@@ -35,29 +35,29 @@ fn fixture(binary_changes: Option<&str>) -> tempfile::TempDir {
     std::fs::write(
         p.join("debian/changelog"),
         format!(
-            "fnlfmt ({VERSION}) unstable; urgency=medium\n\n  * Initial release.\n\n \
+            "foofmt ({VERSION}) unstable; urgency=medium\n\n  * Initial release.\n\n \
              -- M <m@x>  Wed, 17 Jun 2026 17:28:43 +0100\n"
         ),
     )
     .unwrap();
     std::fs::write(
         p.join("debian/control"),
-        "Source: fnlfmt\n\nPackage: fnlfmt\nArchitecture: all\n\n\
-         Package: libfnlfmt2\nArchitecture: any\n",
+        "Source: foofmt\n\nPackage: foofmt\nArchitecture: all\n\n\
+         Package: libfoofmt2\nArchitecture: any\n",
     )
     .unwrap();
     git(&["add", "-A"]);
     git(&["commit", "-qm", "init"]);
     std::fs::write(
-        dir.path().join(format!("fnlfmt_{VERSION}_source.changes")),
-        "Files:\n fnlfmt_0.3.2.orig.tar.gz\n",
+        dir.path().join(format!("foofmt_{VERSION}_source.changes")),
+        "Files:\n foofmt_0.3.2.orig.tar.gz\n",
     )
     .unwrap();
     if let Some(content) = binary_changes {
         let result = dir.path().join("pbuilder/unstable_result");
         std::fs::create_dir_all(&result).unwrap();
         std::fs::write(
-            result.join(format!("fnlfmt_{VERSION}_testarch.changes")),
+            result.join(format!("foofmt_{VERSION}_testarch.changes")),
             content,
         )
         .unwrap();
@@ -115,7 +115,7 @@ fn upload(
             "ftp-master",
         ])
         .args(extra)
-        .current_dir(dir.path().join("fnlfmt"))
+        .current_dir(dir.path().join("foofmt"))
         .env("PATH", bin.path())
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())
@@ -132,17 +132,17 @@ fn upload(
     (out.status.success(), text, calls)
 }
 
-/// What the archive lists for fnlfmt once it has been accepted.
-const KNOWN: &str = "fnlfmt | 0.3.1-1 | unstable | source, all\\n\
-                     libfnlfmt2 | 0.3.1-1 | unstable | amd64\\n";
+/// What the archive lists for foofmt once it has been accepted.
+const KNOWN: &str = "foofmt | 0.3.1-1 | unstable | source, all\\n\
+                     libfoofmt2 | 0.3.1-1 | unstable | amd64\\n";
 
 /// A binary-including `.changes` offering the orig tarball.
-const ORIG: &str = "Files:\n fnlfmt_0.3.2.orig.tar.gz\n";
+const ORIG: &str = "Files:\n foofmt_0.3.2.orig.tar.gz\n";
 
 fn binary_changes(dir: &tempfile::TempDir) -> String {
     dir.path()
         .join(format!(
-            "pbuilder/unstable_result/fnlfmt_{VERSION}_testarch.changes"
+            "pbuilder/unstable_result/foofmt_{VERSION}_testarch.changes"
         ))
         .display()
         .to_string()
@@ -155,7 +155,7 @@ fn a_new_package_uploads_the_binaries_with_the_orig() {
     assert!(ok, "{out}");
     assert!(
         out.contains(
-            "new to the archive: source package fnlfmt; binary packages fnlfmt, libfnlfmt2"
+            "new to the archive: source package foofmt; binary packages foofmt, libfoofmt2"
         ),
         "{out}"
     );
@@ -164,7 +164,7 @@ fn a_new_package_uploads_the_binaries_with_the_orig() {
     assert_eq!(
         calls,
         [
-            "rmadison -u debian -s unstable,experimental fnlfmt libfnlfmt2",
+            "rmadison -u debian -s unstable,experimental foofmt libfoofmt2",
             &format!("debsign {changes}"),
             &format!("dput ftp-master {changes}"),
         ]
@@ -174,11 +174,11 @@ fn a_new_package_uploads_the_binaries_with_the_orig() {
 #[test]
 fn a_new_binary_alone_suggests_experimental() {
     let dir = fixture(Some(ORIG));
-    let archive = "fnlfmt | 0.3.1-1 | unstable | source, all\\n";
+    let archive = "foofmt | 0.3.1-1 | unstable | source, all\\n";
     let (ok, out, calls) = upload(&dir, archive, 0, &[]);
     assert!(ok, "{out}");
     assert!(
-        out.contains("new to the archive: binary package libfnlfmt2"),
+        out.contains("new to the archive: binary package libfoofmt2"),
         "{out}"
     );
     assert!(out.contains("experimental"), "{out}");
@@ -193,7 +193,7 @@ fn a_known_package_stays_source_only() {
     assert!(!calls.contains("debsign"), "{calls}");
     assert!(
         calls.contains(&format!(
-            "dput ftp-master ../fnlfmt_{VERSION}_source.changes"
+            "dput ftp-master ../foofmt_{VERSION}_source.changes"
         )),
         "{calls}"
     );
@@ -226,7 +226,7 @@ fn a_new_package_without_a_build_names_the_build_stage() {
     let dir = fixture(None);
     let (ok, out, calls) = upload(&dir, "", 0, &[]);
     assert!(!ok);
-    assert!(out.contains("no binary .changes for fnlfmt"), "{out}");
+    assert!(out.contains("no binary .changes for foofmt"), "{out}");
     assert!(out.contains("--stage build,upload"), "{out}");
     assert!(!calls.contains("dput"), "{calls}");
 }
@@ -277,7 +277,7 @@ fn linted(dir: &tempfile::TempDir, extra: &[&str]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_dbranch"))
         .args(["--no-defaults", "update", "--dry-run", "--stage", "lint"])
         .args(extra)
-        .current_dir(dir.path().join("fnlfmt"))
+        .current_dir(dir.path().join("foofmt"))
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())
         .env("NO_COLOR", "1")
@@ -300,7 +300,7 @@ fn lint_reads_the_newest_build_whichever_run_made_it() {
 
     // Then by a scratch build, linted by a source-only upload.
     let results = dir.path().join("pbuilder");
-    let changes = format!("fnlfmt_{VERSION}_testarch.changes");
+    let changes = format!("foofmt_{VERSION}_testarch.changes");
     std::fs::create_dir(results.join("testing_result")).unwrap();
     std::fs::write(results.join("testing_result").join(&changes), ORIG).unwrap();
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
@@ -320,7 +320,7 @@ fn lint_reads_the_newest_build_whichever_run_made_it() {
 
 #[test]
 fn the_binary_changes_must_carry_the_orig() {
-    let dir = fixture(Some("Files:\n fnlfmt_0.3.2-1.dsc\n"));
+    let dir = fixture(Some("Files:\n foofmt_0.3.2-1.dsc\n"));
     let (ok, out, calls) = upload(&dir, "", 0, &[]);
     assert!(!ok);
     assert!(out.contains("offers no orig tarball"), "{out}");
@@ -333,7 +333,7 @@ fn a_dry_run_shows_the_check_without_running_it() {
     let (ok, out, calls) = upload(&dir, "", 0, &["--dry-run"]);
     assert!(ok, "{out}");
     assert!(
-        out.contains("rmadison -u debian -s unstable,experimental fnlfmt libfnlfmt2"),
+        out.contains("rmadison -u debian -s unstable,experimental foofmt libfoofmt2"),
         "{out}"
     );
     assert!(out.contains("--dry-run doesn't run the check"), "{out}");
@@ -360,11 +360,11 @@ fn a_run_that_uploads_builds_against_unstable() {
         out
     };
     let out = dry(&[]);
-    assert!(out.contains("pbuilder-dist unstable ../fnlfmt"), "{out}");
+    assert!(out.contains("pbuilder-dist unstable ../foofmt"), "{out}");
     assert!(!out.contains("warning:"), "{out}");
 
     let out = dry(&["--build-suite", "testing"]);
-    assert!(out.contains("pbuilder-dist testing ../fnlfmt"), "{out}");
+    assert!(out.contains("pbuilder-dist testing ../foofmt"), "{out}");
     assert!(out.contains("--build-suite unstable"), "{out}");
 }
 
@@ -383,7 +383,7 @@ fn sid_builds_in_the_unstable_chroot_unless_only_its_own_exists() {
     };
     let (ok, out, _) = upload(&dir, "", 0, &args("sid"));
     assert!(ok, "{out}");
-    assert!(out.contains("pbuilder-dist unstable ../fnlfmt"), "{out}");
+    assert!(out.contains("pbuilder-dist unstable ../foofmt"), "{out}");
     assert!(
         out.contains("sid and unstable are the same suite; using the unstable chroot"),
         "{out}"
@@ -394,7 +394,7 @@ fn sid_builds_in_the_unstable_chroot_unless_only_its_own_exists() {
     std::fs::write(dir.path().join("pbuilder/sid-base.tgz"), "").unwrap();
     let (ok, out, _) = upload(&dir, "", 0, &args("unstable"));
     assert!(ok, "{out}");
-    assert!(out.contains("pbuilder-dist sid ../fnlfmt"), "{out}");
+    assert!(out.contains("pbuilder-dist sid ../foofmt"), "{out}");
     assert!(out.contains("using the sid chroot"), "{out}");
     assert!(!out.contains("warning:"), "{out}");
 }
@@ -421,7 +421,7 @@ fn a_dput_default_other_than_the_archive_is_not_checked() {
     // host check.
     let out = Command::new(env!("CARGO_BIN_EXE_dbranch"))
         .args(["--no-defaults", "update", "--stage", "upload", "--dry-run"])
-        .current_dir(dir.path().join("fnlfmt"))
+        .current_dir(dir.path().join("foofmt"))
         .env("PATH", bin.path())
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())
@@ -434,7 +434,7 @@ fn a_dput_default_other_than_the_archive_is_not_checked() {
     assert!(out.status.success(), "{text}");
     assert!(!text.contains("rmadison"), "{text}");
     assert!(
-        text.contains("dput ../fnlfmt_0.3.2-1_source.changes"),
+        text.contains("dput ../foofmt_0.3.2-1_source.changes"),
         "{text}"
     );
 
@@ -442,7 +442,7 @@ fn a_dput_default_other_than_the_archive_is_not_checked() {
     std::fs::remove_file(dir.path().join(".dput.cf")).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_dbranch"))
         .args(["--no-defaults", "update", "--stage", "upload", "--dry-run"])
-        .current_dir(dir.path().join("fnlfmt"))
+        .current_dir(dir.path().join("foofmt"))
         .env("PATH", bin.path())
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())
@@ -459,11 +459,11 @@ fn a_dput_default_other_than_the_archive_is_not_checked() {
 /// result directory holds when `built` is set.
 fn with_deb(dir: &tempfile::TempDir, built: bool) -> PathBuf {
     let changes = PathBuf::from(binary_changes(dir));
-    let name = format!("fnlfmt_{VERSION}_all.deb");
+    let name = format!("foofmt_{VERSION}_all.deb");
     std::fs::write(
         &changes,
         format!(
-            "Files:\n 1 1 devel optional {name}\n 1 1 devel optional fnlfmt_0.3.2.orig.tar.gz\n"
+            "Files:\n 1 1 devel optional {name}\n 1 1 devel optional foofmt_0.3.2.orig.tar.gz\n"
         ),
     )
     .unwrap();
@@ -478,7 +478,7 @@ fn with_deb(dir: &tempfile::TempDir, built: bool) -> PathBuf {
 /// `dbranch check` calls a blocker.
 fn add_blocker(dir: &tempfile::TempDir) {
     std::fs::write(
-        dir.path().join("fnlfmt/Cargo.toml"),
+        dir.path().join("foofmt/Cargo.toml"),
         "[package]\nversion = \"9.9.9\"\n",
     )
     .unwrap();
@@ -505,7 +505,7 @@ fn a_blocker_stops_a_new_upload_before_the_push_even_with_yes() {
         &["init", "-q", "--bare", "remote.git"],
     );
     git(
-        dir.path().join("fnlfmt"),
+        dir.path().join("foofmt"),
         &["remote", "add", "origin", "../remote.git"],
     );
     let (ok, out, calls) = upload(&dir, "", 0, &["--stage", "push", "--nowait", "--yes"]);
@@ -513,7 +513,7 @@ fn a_blocker_stops_a_new_upload_before_the_push_even_with_yes() {
     assert!(out.contains(CHECK), "{out}");
     assert!(out.contains("the source is 9.9.9"), "{out}");
     assert!(
-        out.contains("found a blocker, so fnlfmt 0.3.2-1 was not uploaded"),
+        out.contains("found a blocker, so foofmt 0.3.2-1 was not uploaded"),
         "{out}"
     );
     assert!(out.contains("--skip-new-check"), "{out}");
@@ -594,11 +594,11 @@ fn upload_program(
         format!(
             "echo \"dpkg-deb $*\" >> {}\ncase \"$1 $3\" in\n\
              '-f Version') echo {VERSION} ;;\n\
-             '-f Source') echo 'Package: fnlfmt' ;;\n\
-             '-f Package') echo fnlfmt ;;\n\
+             '-f Source') echo 'Package: foofmt' ;;\n\
+             '-f Package') echo foofmt ;;\n\
              '-f Depends') echo 'libfoo (>= 2.0) | libbar' ;;\n\
-             '-c ') echo '-rwxr-xr-x root/root 1 2026-06-17 17:28 ./usr/bin/fnlfmt' ;;\n\
-             '-x '*) mkdir -p \"$3/usr/bin\" && cp -p {} \"$3/usr/bin/fnlfmt\" ;;\n\
+             '-c ') echo '-rwxr-xr-x root/root 1 2026-06-17 17:28 ./usr/bin/foofmt' ;;\n\
+             '-x '*) mkdir -p \"$3/usr/bin\" && cp -p {} \"$3/usr/bin/foofmt\" ;;\n\
              esac",
             calls.display(),
             source.display()
@@ -612,7 +612,7 @@ fn upload_program(
     let out = Command::new(env!("CARGO_BIN_EXE_dbranch"))
         .args(["--no-defaults", "update", "--stage", "upload"])
         .args(["--upload-target", "ftp-master"])
-        .current_dir(dir.path().join("fnlfmt"))
+        .current_dir(dir.path().join("foofmt"))
         .env("PATH", bin.path())
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())
@@ -630,7 +630,7 @@ fn upload_program(
 fn a_new_uploads_warnings_are_shown_and_it_goes_on() {
     let dir = fixture(Some(ORIG));
     std::fs::write(
-        dir.path().join("fnlfmt/debian/copyright"),
+        dir.path().join("foofmt/debian/copyright"),
         "License: TODO\n",
     )
     .unwrap();
@@ -655,7 +655,7 @@ fn a_program_that_fails_stops_a_new_upload_unless_the_host_lacks_something() {
     let (ok, out, calls) = upload_program(&dir, fails, has, 0);
     assert!(!ok, "{out}");
     assert!(
-        out.contains("/usr/bin/fnlfmt --help exited 1: no module"),
+        out.contains("/usr/bin/foofmt --help exited 1: no module"),
         "{out}"
     );
     assert!(!calls.contains("dput"), "{calls}");

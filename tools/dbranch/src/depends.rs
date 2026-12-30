@@ -184,9 +184,9 @@ gone|deinstall ok config-files|1.0|
             version: version.map(|(r, v)| (r.into(), v.into())),
         };
         assert_eq!(
-            dependencies("fennel,\n libc6 (>= 2.34), python3:any, a (<<1:2~) | b"),
+            dependencies("foolib,\n libc6 (>= 2.34), python3:any, a (<<1:2~) | b"),
             [
-                ("fennel".to_string(), vec![dep("fennel", None)]),
+                ("foolib".to_string(), vec![dep("foolib", None)]),
                 (
                     "libc6 (>= 2.34)".to_string(),
                     vec![dep("libc6", Some((">=", "2.34")))]
@@ -208,10 +208,10 @@ gone|deinstall ok config-files|1.0|
                 "foo",
                 &[(
                     "foo",
-                    "libc6 (>= 2.34), libc6 (>= 2.43), fennel, gone, perl | b"
+                    "libc6 (>= 2.34), libc6 (>= 2.43), foolib, gone, perl | b"
                 )]
             ),
-            ["libc6 (>= 2.43)", "fennel", "gone"]
+            ["libc6 (>= 2.43)", "foolib", "gone"]
         );
     }
 
