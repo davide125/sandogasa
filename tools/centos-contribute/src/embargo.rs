@@ -679,8 +679,9 @@ fn hand_over(mail: &Mail, mode: Mode, tools: &Tools) -> Result<bool, String> {
     let open = match &tools.xdg_email {
         Some(_) if tools.desktop && mode.interactive => {
             mode.yes
+                // No answer is no: the mail is printed, and not lost.
                 || crate::ask::yes_no("Open this mail in your mail client to send?", true)
-                    .map_err(|e| e.to_string())?
+                    .unwrap_or(false)
         }
         _ => false,
     };

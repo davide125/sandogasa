@@ -40,12 +40,13 @@ pub struct JiraClient {
 #[non_exhaustive]
 pub enum CreateError {
     /// Nothing was filed: no connection could be made, or Jira answered
-    /// that it does not take the request (a 4xx status), with its own
-    /// complaint.
+    /// that it does not take the request (a 4xx status but 408), with
+    /// its own complaint.
     NotFiled(String),
     /// The request was sent and what became of it is not known: no
-    /// answer came, or a server error did (a 5xx status), which a
-    /// gateway also answers with while Jira is still at work.
+    /// answer came, or a server error or a timeout did (a 5xx status, or
+    /// 408), which a gateway also answers with while Jira is still at
+    /// work.
     Unknown(String),
     /// Jira filed the issue, and the answer carrying its key could not
     /// be read.
@@ -383,7 +384,8 @@ impl JiraClient {
         }
         let body = resp.text().await.unwrap_or_default();
         let complaint = jira_errors(&body);
-        Err(match status.is_client_error() {
+        let refused = status.is_client_error() && status != reqwest::StatusCode::REQUEST_TIMEOUT;
+        Err(match refused {
             true => {
                 CreateError::NotFiled(format!("Jira refused the issue ({status}): {complaint}"))
             }
@@ -1281,24 +1283,30 @@ mod tests {
         );
         assert!(!err.may_have_filed());
 
-        // A gateway's error can come while Jira is still at work.
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/rest/api/2/issue"))
-            .respond_with(ResponseTemplate::new(502).set_body_string("Bad Gateway"))
-            .mount(&server)
-            .await;
-        let err = token(&server.uri())
-            .try_create_issue(&issue)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, CreateError::Unknown(why) if why.contains("502")),
-            "{err:?}"
-        );
-        assert!(err.may_have_filed());
+        // A gateway's error or timeout can come while Jira is still at
+        // work.
+        let mut server = MockServer::start().await;
+        for status in [408, 502] {
+            server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/rest/api/2/issue"))
+                .respond_with(ResponseTemplate::new(status).set_body_string("Bad Gateway"))
+                .mount(&server)
+                .await;
+            let err = token(&server.uri())
+                .try_create_issue(&issue)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, CreateError::Unknown(why) if why.contains(&status.to_string())),
+                "{err:?}"
+            );
+            assert!(err.may_have_filed());
+        }
         // The text is what `create_issue` gives.
-        let text = token(&server.uri()).create_issue(&issue).await.unwrap_err();
+        let filing = token(&server.uri());
+        let err = filing.try_create_issue(&issue).await.unwrap_err();
+        let text = filing.create_issue(&issue).await.unwrap_err();
         assert_eq!(text, err.to_string());
 
         // Filed, with an answer that is no JSON.

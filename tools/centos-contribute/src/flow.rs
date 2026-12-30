@@ -863,7 +863,8 @@ fn public(
         [] => {
             // Not public after all, and the person took the path by
             // mail.
-            if !all_public(args, &cves, interactive)? {
+            let embargoed_cves = not_public(args, &cves, interactive)?;
+            if !embargoed_cves.is_empty() {
                 let unused = left_out(args);
                 if !unused.is_empty() {
                     let flags: String = unused.iter().map(|f| format!("  {f}\n")).collect();
@@ -876,14 +877,15 @@ fn public(
                     );
                 }
                 let about = (package, Some(branch));
-                return embargoed(args, env, interactive, about, &cves, text);
+                // Those already public are not what the report is about.
+                return embargoed(args, env, interactive, about, &embargoed_cves, text);
             }
             outcome.cves = cves.clone();
             issue_for(
                 args,
                 interactive,
                 &login,
-                (&package, &branch, major),
+                (&package, &branch, major, settled.assumed),
                 (kind, &cves),
                 text,
                 &mut outcome,
@@ -954,15 +956,14 @@ fn public(
     Ok(outcome)
 }
 
-/// Whether every one of `cves`, which a security fix names as public,
-/// is. `Ok(false)` when one is not and the person, asked, took the path
-/// by mail instead; an error when one is not and nobody could be
+/// Which of `cves`, which a security fix names as public, are not:
+/// none, or those the person, asked, took the path by mail for; an error when one is not and nobody could be
 /// asked, or when no source could say: an issue is public, so nothing
 /// is searched or drafted for a CVE that may not be. With no CVE there
 /// is nothing to ask.
-fn all_public(args: &RunArgs, cves: &[String], interactive: bool) -> Result<bool, String> {
+fn not_public(args: &RunArgs, cves: &[String], interactive: bool) -> Result<Vec<String>, String> {
     if cves.is_empty() {
-        return Ok(true);
+        return Ok(Vec::new());
     }
     let agree = |many: usize| match many {
         1 => ("is", "it"),
@@ -993,7 +994,7 @@ fn all_public(args: &RunArgs, cves: &[String], interactive: bool) -> Result<bool
         }
     }
     if held.is_empty() && unknown.is_empty() {
-        return Ok(true);
+        return Ok(Vec::new());
     }
     let mut why = String::new();
     if !held.is_empty() {
@@ -1037,7 +1038,11 @@ fn all_public(args: &RunArgs, cves: &[String], interactive: bool) -> Result<bool
         ),
     };
     if ask::yes_no(question, default).map_err(|e| e.to_string())? {
-        return Ok(false);
+        return Ok([held, unknown]
+            .concat()
+            .into_iter()
+            .map(String::from)
+            .collect());
     }
     Err(match unknown.as_slice() {
         [] => {
@@ -1117,11 +1122,16 @@ fn search_failure(
 /// once filed; otherwise one the person picks of those found, or the
 /// draft once filed. Empty when a draft was shown and not filed, with
 /// how to file it by hand said.
+///
+/// `assumed` says that nothing confirmed that `package` is the source
+/// package the release builds, such as when the lookup failed. A name
+/// can be wrong and still have a branch there, as `zlib` has in c10s, so
+/// only the person filing can answer for it, and `--file` does not.
 fn issue_for(
     args: &RunArgs,
     interactive: bool,
     login: &(Option<String>, Option<String>),
-    (package, branch, major): (&str, &str, u32),
+    (package, branch, major, assumed): (&str, &str, u32, bool),
     (kind, cves): (Kind, &[String]),
     text: Option<String>,
     outcome: &mut Outcome,
@@ -1236,7 +1246,12 @@ fn issue_for(
     if args.verbose {
         eprintln!("[centos-contribute] reading {PROJECT}'s create metadata for Bug");
     }
-    let checks = sandogasa_cli::block_on(check_against_metadata(&client, &issue, SET_UP))?;
+    let mut checks = sandogasa_cli::block_on(check_against_metadata(&client, &issue, SET_UP))?;
+    let unconfirmed =
+        format!("nothing confirmed that CentOS Stream builds {branch}'s package from {package}");
+    if assumed {
+        checks.push(format!("{unconfirmed}: check that before filing"));
+    }
     say(args, "Draft, exactly as it would be filed:\n\n");
     say(
         args,
@@ -1270,6 +1285,12 @@ fn issue_for(
     }
     if !logged_in {
         return not_filed(&format!("no Jira login is set up (`{SET_UP}`)"));
+    }
+    if args.yes && args.file && assumed {
+        return Err(format!(
+            "{unconfirmed}, and an issue cannot be taken back, so --file did not file it. \
+             Run without --yes to be asked, or again once the package can be looked up.\n{by_hand}"
+        ));
     }
     let go = match (args.yes, interactive) {
         (true, _) => args.file,
@@ -2419,7 +2440,7 @@ mod tests {
             }),
             "RHEL-777",
         );
-        let env = world.env(false);
+        let env = confirming(&world);
         let args = RunArgs {
             priority: Some("Major".to_string()),
             upstream: vec!["https://example.org/fix".to_string()],
@@ -2540,6 +2561,45 @@ mod tests {
         assert!(world.asked().is_empty(), "{:?}", world.asked());
     }
 
+    /// `zlib` keeps a c10s branch, and CentOS Stream 10 builds `zlib-ng`:
+    /// a name nothing confirmed can be the wrong one, and an issue cannot
+    /// be taken back.
+    #[test]
+    #[serial_test::serial]
+    fn a_package_nothing_confirmed_is_filed_for_only_by_the_person_asked() {
+        let world = world(Some("tok"));
+        world.search(json!([]));
+        world.files(json!({"components": [{"name": "zlib"}]}), "RHEL-777");
+        let filing = RunArgs {
+            file: true,
+            yes: true,
+            ..bugfix()
+        };
+        let failing = Env {
+            lookup: Some(Repositories::stream().failing("c10s").shared()),
+            ..resolving(&world, false).0
+        };
+        for env in [&world.env(false), &failing] {
+            let err = run(&filing, env).unwrap_err();
+            assert!(
+                err.starts_with("nothing confirmed that CentOS Stream builds c10s's package"),
+                "{err}"
+            );
+            assert!(err.contains("To file it by hand: https://"), "{err}");
+        }
+        assert_eq!(world.posted(), 0);
+        // Asked, with the same said first, the person can.
+        let answers = Answers::new(&["", "y"]);
+        let outcome = run(&bugfix(), &world.env(true));
+        let asked = answers.asked().join("|");
+        assert_eq!(
+            outcome.unwrap().filed.as_deref(),
+            Some("RHEL-777"),
+            "{asked}"
+        );
+        assert!(asked.contains("File this issue?"), "{asked}");
+    }
+
     #[test]
     #[serial_test::serial]
     fn an_issue_jira_refuses_is_an_error_that_keeps_the_way_to_file_by_hand() {
@@ -2559,7 +2619,7 @@ mod tests {
                 yes: true,
                 ..bugfix()
             },
-            &world.env(false),
+            &confirming(&world),
         )
         .unwrap_err();
         assert!(err.starts_with("Jira refused the issue (400"), "{err}");
@@ -2605,7 +2665,7 @@ mod tests {
                     .expect(1)
                     .mount(&world.server),
             );
-            let err = run(&filing, &world.env(false)).unwrap_err();
+            let err = run(&filing, &confirming(&world)).unwrap_err();
             assert!(err.contains(said), "{err}");
             assert!(!err.contains("was not filed"), "{err}");
             let look = err.find("Look for it before filing it again").unwrap();
@@ -2778,7 +2838,7 @@ mod tests {
                 verbose: true,
                 ..cve_fix()
             },
-            &world.env(false),
+            &confirming(&world),
         )
         .unwrap();
         assert_eq!(outcome.filed.as_deref(), Some("RHEL-1001"));
@@ -2825,7 +2885,7 @@ mod tests {
             }),
             "RHEL-1002",
         );
-        let env = world.env(false);
+        let env = confirming(&world);
         // A dry run drafts for the one with no issue on the release,
         // and has nothing to open a merge request under yet.
         let outcome = run(
@@ -3283,6 +3343,22 @@ mod tests {
             "{}",
             mail.body
         );
+        // With a public one next to it, the mail names the other alone.
+        let both = RunArgs {
+            cve: vec![CVE.to_string(), OTHER.to_string()],
+            ..args
+        };
+        let mixed = self::world(Some("tok"));
+        mixed.public_cve(rated("Low", "a small leak"));
+        mixed.held(OTHER);
+        let _answers = Answers::new(&["", "y", "", "", ".", ".", "", ""]);
+        let mail = run(&both, &mixed.env(true)).unwrap().mail.unwrap();
+        assert!(
+            mail.body.contains(&format!("CVE: {OTHER}\n")),
+            "{}",
+            mail.body
+        );
+        assert!(!mail.body.contains(CVE), "{}", mail.body);
         assert!(world.asked().iter().all(|r| !r.contains("/rest/api/2/")));
     }
 
@@ -3709,6 +3785,22 @@ mod tests {
             ..world.env(terminal)
         };
         (env, repositories)
+    }
+
+    /// Where `fedrq` says that CentOS Stream 10 builds `zlib` from the
+    /// source package of that name, so an issue can be filed for it.
+    fn confirming(world: &World) -> Env {
+        let build = |name: &str, arch: &str, source: Option<&str>| {
+            sandogasa_pkgref::resolve::Provider::new(name, arch, source, "1.el10", Some("CentOS"))
+        };
+        let zlib = vec![
+            build("zlib", "src", None),
+            build("zlib", "x86_64", Some("zlib")),
+        ];
+        Env {
+            lookup: Some(Repositories::stream().with("c10s", "zlib", zlib).shared()),
+            ..resolving(world, false).0
+        }
     }
 
     /// The flags of a change to `package` whose issue is there

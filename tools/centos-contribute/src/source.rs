@@ -201,8 +201,12 @@ pub fn settle(
     // The releases to ask: the one wanted, or all of them. One that
     // cannot be asked, and no way to ask any, leave the name as typed.
     let named = "name the source package";
+    // Nothing answers for the other release then, and the source package
+    // a header names for its own is nearer than the binary package.
+    let named_there = placed.header.as_ref().map(|h| h.source_name().to_string());
     let leave = |why: String, needs: &str, said: Vec<String>| {
-        unasked(typed, &sought, wanted.clone(), (why, needs), said)
+        let name = named_there.as_ref().unwrap_or(&sought);
+        unasked(typed, name, wanted.clone(), (why, needs), said)
     };
     let Some(lookup) = lookup else {
         let install =
@@ -1292,6 +1296,19 @@ pub mod tests {
         let settled = ok(settle(&placed, None, &released(), None, &QUIET));
         assert_eq!(settled.package, "zlib-devel");
         assert_eq!(settled.branch.as_deref(), Some("c9s"));
+        // A file's header names the source package for its own release:
+        // nearer than the binary package's name when another is wanted.
+        let source = place("zlib-1.2.11-40.el9.src", None, false).unwrap();
+        let mut header = Header::new(placed.reference.build().unwrap().clone());
+        header.source = source.reference.build().cloned();
+        header.vendor = Some("CentOS".to_string());
+        let placed = Placed {
+            header: Some(header),
+            ..placed
+        };
+        let settled = ok(settle(&placed, Some("c10s"), &released(), None, &QUIET));
+        assert_eq!(settled.package, "zlib");
+        assert!(settled.assumed);
         // A file names no package, and neither does a Provide.
         let placed = place("/usr/bin/python3", None, false).unwrap();
         let e = settle(&placed, None, &released(), None, &QUIET).unwrap_err();

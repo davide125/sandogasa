@@ -172,6 +172,12 @@ pub fn steps(
              needs `git add` first."
                 .to_string(),
         );
+    } else {
+        commit.notes.push(
+            "If you added a file, such as a patch, `git add` it first: `git commit -a` \
+             commits the changes to files git has already."
+                .to_string(),
+        );
     }
     steps.push(commit);
     let remote = prepared
@@ -306,9 +312,9 @@ mod tests {
             ]
         );
         assert!(steps[1].what.starts_with("Make the change in zlib.spec"));
-        // An enhancement changes the spec file, which git has: no patch.
+        // An enhancement may be the spec file alone, or have a patch too.
         assert_eq!(steps[3].what, "Commit, naming the issue in the message");
-        assert!(steps[3].notes.is_empty());
+        assert!(steps[3].notes[0].starts_with("If you added a file, such as a patch"));
         // A fork that could not be made is still a step.
         let unforked = Prepared {
             fork_remote: None,

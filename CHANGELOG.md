@@ -47,7 +47,8 @@ package for the release it was built for: given with another branch
 (`zlib-devel-1.2.11-40.el9.x86_64.rpm` and `--branch c10s`), the package
 is looked up in that release. Without `fedrq` a name is taken as
 the source package's, and so is one whose lookup fails once the branch
-is known. The packages looked among are those built for
+is known; the draft then says that nothing confirmed it, and `--file
+--yes` does not file it. The packages looked among are those built for
 this machine's architecture, or for `--arch`'s, for a package only
 another one has (`grub2-efi-aa64`).
 

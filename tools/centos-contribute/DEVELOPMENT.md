@@ -196,6 +196,10 @@ Keep these when changing it:
   message must not send the person to flags that run the same failing
   step again. `Settled::assumed` records that the name was taken
   unchecked, for the message when it has no repository.
+- **What nothing confirmed is filed only by a person who is asked**
+  (`Settled::assumed`): `--file --yes` refuses it. A name can be wrong and
+  still have a branch for the release, as `zlib` has in c10s, which
+  builds `zlib-ng`, and an issue cannot be taken back.
 - **The repositories asked are one architecture's**: this machine's, or
   `--arch`'s (`FedrqLookup::with_arch`, in `flow::Env::detect`). It is
   never taken from a build's own name, which may end `noarch` or

@@ -148,7 +148,10 @@ branch whose release is not out yet cannot be looked in: with
 When `fedrq` fails to answer, the run stops and names `--package` and
 `--branch`. With the branch known, from `--branch` or a build's
 release, a lookup that fails is passed over instead: the name is taken
-as the source package's, and the tool says so.
+as the source package's, or for an RPM file the one its header names, and
+the tool says so. As nothing then confirmed that CentOS Stream builds the
+release's package from it, the draft says that too, and `--file --yes`
+does not file it.
 
 The header of an RPM file, of a build typed exactly when it is
 installed, and of the installed package that owns a file is read with
@@ -258,7 +261,8 @@ commented on. The draft is shown exactly as it would be filed, field by
 field, with what Jira's own metadata says it lacks, and:
 
 - at a terminal, filing is confirmed, and Enter answers no;
-- in a script, `--file --yes` files; `--yes` alone does not;
+- in a script, `--file --yes` files, once the package was looked up;
+  `--yes` alone does not;
 - `--dry-run` files nothing.
 
 A draft that is not filed comes with the link that files it by hand and
@@ -351,7 +355,8 @@ It asks for a description and, each optional, the affected version, the
 environment, the steps to reproduce, how the issue is exploited, whether
 a disclosure is public or planned, and the impact. The description, the
 steps and the exploit take as many lines as they need, up to a line
-holding only a full stop, and each line keeps its indentation. The
+holding only a full stop or to Ctrl-D, and each line keeps its
+indentation. The
 subject line says nothing about the issue.
 
 With `gpg` installed the report is encrypted to Red Hat Product

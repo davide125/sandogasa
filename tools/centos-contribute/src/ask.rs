@@ -128,18 +128,29 @@ pub fn unpadded(text: &str) -> String {
 }
 
 /// Several lines typed after `intro`, up to a line holding only a full
-/// stop, as [`unpadded`] keeps them. Empty when nothing was typed
-/// before the full stop.
+/// stop, as [`unpadded`] keeps them, or up to the end of the input:
+/// Ctrl-D is how many end a text, which must not lose it. Empty when
+/// nothing was typed.
 pub fn text(intro: &str) -> io::Result<String> {
     println!("{intro}");
     println!("(as many lines as it takes; finish with a line holding only a full stop)");
+    read_text(|| sandogasa_config::read_text_line_from_terminal("| "))
+}
+
+/// [`text`], given what reads a line.
+fn read_text(mut read: impl FnMut() -> io::Result<String>) -> io::Result<String> {
     let mut lines: Vec<String> = Vec::new();
     loop {
-        let typed = sandogasa_config::read_text_line_from_terminal("| ")?;
-        if typed.trim() == "." {
-            break;
+        match read() {
+            // Not an indented one, which can be part of the text.
+            Ok(typed) if typed == "." => break,
+            Ok(typed) => lines.push(typed),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                println!();
+                break;
+            }
+            Err(e) => return Err(e),
         }
-        lines.push(typed);
     }
     Ok(unpadded(&lines.join("\n")))
 }
@@ -250,9 +261,27 @@ mod tests {
         assert_eq!(text("Describe the bug.").unwrap(), "");
         let _answers = Answers::new(&["", "  ", "."]);
         assert_eq!(text("Describe the bug.").unwrap(), "");
-        // Input that ends before the full stop is an error.
+        // A line that cannot be read is an error.
         let _answers = Answers::new(&["half"]);
         assert!(text("Describe the bug.").is_err());
+    }
+
+    #[test]
+    fn the_end_of_the_input_ends_a_text_and_an_indented_full_stop_does_not() {
+        // The answers run out, as input does at Ctrl-D.
+        let given = |answers: &[&str], end: io::ErrorKind| {
+            let mut answers = answers.iter();
+            read_text(|| match answers.next() {
+                Some(answer) => Ok(answer.to_string()),
+                None => Err(end.into()),
+            })
+        };
+        let here = ["cat <<EOF", "  .", "EOF"];
+        let ended = given(&here, io::ErrorKind::UnexpectedEof).unwrap();
+        assert_eq!(ended, "cat <<EOF\n  .\nEOF");
+        assert_eq!(given(&[], io::ErrorKind::UnexpectedEof).unwrap(), "");
+        // Any other error is one.
+        assert!(given(&here, io::ErrorKind::Other).is_err());
     }
 
     /// A reproducer in Python or YAML is filed as it was typed.
