@@ -37,6 +37,8 @@ External tools:
   review service.
 - `tar` — to read `Cargo.toml` from a Rust crate or the `.cabal` file
   from a Haskell source tarball.
+- `pygmentize` (`sudo dnf install python3-pygments`) — optional, to show
+  specs and their differences in color.
 
 For `--post` (writing the review back to Bugzilla) you also need a
 Bugzilla API key and your Bugzilla email (the login the bug is claimed
@@ -98,7 +100,8 @@ Two things have to be settled before such a review can be approved:
 
 - **Have you inspected the package?** The tool lists what to read, and
   offers to show the spec, the license scan and the list of files in
-  `$PAGER` (`less` by default). It then asks once whether to mark the
+  `$PAGER` (`less` by default). In `less`, the spec is in color when
+  `pygmentize` is installed and `NO_COLOR` is not set. It then asks once whether to mark the
   build as inspected, and Enter means no; later runs show the date it was
   marked. Say no to look around in the directory first, and run it again.
 - **Is the package on the bug still the one the service built?** The tool

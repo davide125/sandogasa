@@ -10,6 +10,7 @@
 
 pub mod bugzilla;
 pub mod checklist;
+pub mod color;
 pub mod config;
 pub mod cratesio;
 pub mod hackage;

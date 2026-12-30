@@ -13,7 +13,7 @@ use fedora_review_digest::review::{Generator, Issue, Review};
 use fedora_review_digest::service::Found;
 use fedora_review_digest::service::linked::Current;
 use fedora_review_digest::service::record::Record;
-use fedora_review_digest::{config, cratesio, hackage, pyp2spec, pypi, runner, service};
+use fedora_review_digest::{color, config, cratesio, hackage, pyp2spec, pypi, runner, service};
 use sandogasa_bugzilla::BzClient;
 
 use sandogasa_review::resolve_interactive;
@@ -416,7 +416,9 @@ fn not_current(
             return None;
         }
         Current::Different { what, details } => {
-            eprintln!("This is {build}, but {what}:\n{details}");
+            let colors = color::wanted() && std::io::stderr().is_terminal();
+            let shown = colors.then(|| color::colored(&details, "diff")).flatten();
+            eprintln!("This is {build}, but {what}:\n{}", shown.unwrap_or(details));
             (
                 "Does this review still hold for the package on the bug?",
                 what,
@@ -470,14 +472,51 @@ fn to_read(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Show `files` one after the other in `$PAGER`, or `less`.
-fn page(files: &[PathBuf]) -> Result<(), String> {
+/// `files` with a copy in color in `dir` in place of each spec that
+/// could be colored, under the same name, which a pager shows.
+fn with_color(files: &[PathBuf], dir: &Path) -> Vec<PathBuf> {
+    let copy = |file: &PathBuf| {
+        let name = file.file_name()?;
+        file.extension().filter(|e| *e == "spec")?;
+        let text = std::fs::read_to_string(file).ok()?;
+        let copy = dir.join(name);
+        std::fs::write(&copy, color::colored(&text, "spec")?).ok()?;
+        Some(copy)
+    };
+    files
+        .iter()
+        .map(|file| copy(file).unwrap_or_else(|| file.clone()))
+        .collect()
+}
+
+/// Show `files` one after the other in `$PAGER`, or `less`, the spec in
+/// color where it can be. `wait` lets the reviewer read why it is not
+/// before the pager covers that.
+fn page(files: &[PathBuf], colors: bool, wait: &mut dyn FnMut()) -> Result<(), String> {
     let pager = std::env::var("PAGER").ok().filter(|p| !p.trim().is_empty());
     let pager = pager.unwrap_or_else(|| "less".to_string());
+    let colors = colors && color::is_less(&pager);
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let mut shown = files.to_vec();
+    if colors && color::installed() {
+        shown = with_color(files, tmp.path());
+    } else if colors {
+        eprint!("{}\nPress Enter to continue: ", color::NOT_INSTALLED);
+        let _ = std::io::stderr().flush();
+        wait();
+    }
     // Through a shell, as `$PAGER` can carry options.
-    let status = std::process::Command::new("sh")
+    let mut command = std::process::Command::new("sh");
+    command
         .args(["-c", &format!("{pager} \"$@\""), "sh"])
-        .args(files)
+        .args(&shown);
+    if shown != files {
+        // `-R` has it show the colors. First, as an option with a text
+        // of its own, such as the prompt, takes in what comes after it.
+        let options = std::env::var("LESS").unwrap_or_default();
+        command.env("LESS", format!("-R {options}"));
+    }
+    let status = command
         .status()
         .map_err(|e| format!("running {pager}: {e}"))?;
     match status.success() {
@@ -620,7 +659,12 @@ fn service_review(
     }
     // An answer from an earlier run counts under `-y` too, and is said.
     let inspected = (interactive || record.inspected.is_some())
-        && mark_inspected(&dir, &mut record, &mut confirm, &mut page)?;
+        && mark_inspected(&dir, &mut record, &mut confirm, &mut |files| {
+            let colors = color::wanted() && std::io::stdout().is_terminal();
+            page(files, colors, &mut || {
+                read_answer();
+            })
+        })?;
     if !inspected {
         review.issues.insert(0, unread_issue());
     }
@@ -1597,10 +1641,49 @@ mod tests {
         std::fs::write(&file, "text").unwrap();
         let tee = format!("cat -- >'{}'", out.display());
         let _env = sandogasa_config::test_support::EnvGuard::new(&[("PAGER", &tee)]);
-        page(&[file]).unwrap();
+        let mut never = || panic!("waited");
+        // Colors are for `less`, so another pager changes nothing.
+        page(&[file], true, &mut never).unwrap();
         assert_eq!(std::fs::read_to_string(out).unwrap(), "text");
         let _env = sandogasa_config::test_support::EnvGuard::new(&[("PAGER", "false")]);
-        assert!(page(&[]).unwrap_err().starts_with("false failed"));
+        let err = page(&[], false, &mut never).unwrap_err();
+        assert!(err.starts_with("false failed"), "{err}");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_spec_is_shown_in_color_or_the_reviewer_told_why_not() {
+        use sandogasa_config::test_support::{EnvGuard, install_stand_in};
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        for tool in ["sh", "cat"] {
+            std::os::unix::fs::symlink(format!("/bin/{tool}"), bin.join(tool)).unwrap();
+        }
+        let out = dir.path().join("out");
+        let less = format!(
+            "#!/bin/sh\n{{ echo \"$LESS\"; cat \"$@\"; }} > '{}'",
+            out.display()
+        );
+        install_stand_in(&bin.join("less"), &less);
+        let files = [dir.path().join("a.spec"), dir.path().join("files.dir")];
+        std::fs::write(&files[0], "%build\n").unwrap();
+        std::fs::write(&files[1], "/usr/bin/a\n").unwrap();
+        let path = bin.display().to_string();
+        let _env = EnvGuard::new(&[("PATH", &path), ("PAGER", ""), ("LESS", "-F")]);
+        let shown = |colors: bool| {
+            let mut waited = 0;
+            page(&files, colors, &mut || waited += 1).unwrap();
+            (std::fs::read_to_string(&out).unwrap(), waited)
+        };
+        let plain = "-F\n%build\n/usr/bin/a\n".to_string();
+        assert_eq!(shown(false), (plain.clone(), 0));
+        // Not installed: said, and waited for, before the pager covers it.
+        assert_eq!(shown(true), (plain, 1));
+        let color = "#!/bin/sh\nfor file; do :; done; printf '\\033[34m'; cat \"$file\"; printf '\\033[39m'";
+        install_stand_in(&bin.join("pygmentize"), color);
+        let colored = "-R -F\n\u{1b}[34m%build\n\u{1b}[39m/usr/bin/a\n".to_string();
+        assert_eq!(shown(true), (colored, 0));
     }
 
     #[test]

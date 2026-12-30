@@ -174,6 +174,18 @@ on the bug is the same.
 `bsdtar` is needed for this, in place of `rpm2cpio` and `cpio` (Resolves
 #443).
 
+### fedora-review-digest shows specs in color
+
+The spec of a review service build, and the differences when the package
+on the bug has changed, were shown as plain text, which is hard to read
+for a long spec. They are now in color when `pygmentize` is installed: it
+is in `python3-pygments`, which packages should recommend but not
+require. Without it, the tool says how to install it before showing the
+spec.
+
+The spec is only colored in `less`, the default pager, as others may show
+the color codes instead. `NO_COLOR` turns colors off (Resolves #474).
+
 ### New crate: sandogasa-archive
 
 `ebranch`, `fedora-review-digest` and `specport` each take files out of

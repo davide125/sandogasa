@@ -370,7 +370,7 @@ fn url_of(spec: &str) -> Option<String> {
 }
 
 /// Where `program` is on `$PATH`.
-fn which(program: &str) -> Option<PathBuf> {
+pub(crate) fn which(program: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
             .map(|d| d.join(program))
