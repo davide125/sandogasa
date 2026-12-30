@@ -54,6 +54,9 @@ triaging …". The bug and feature forms ask for these.
 - a `tool::<name>` or `crate::<name>` label for each tool or library
   crate it touches, added by a maintainer.
 
+An issue or pull request about making something faster also carries
+`performance`.
+
 **Milestones** say which release an issue is planned for. Three roll
 forward: `Next patch`, `Next minor`, and `1.0` (the API work tracked in
 #216). An issue gets at most one, when it is filed if it is planned at
