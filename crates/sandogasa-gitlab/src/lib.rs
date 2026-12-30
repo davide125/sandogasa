@@ -1267,6 +1267,8 @@ impl GroupClient {
                 ("simple", "true"),
                 ("archived", "false"),
                 ("include_subgroups", "true"),
+                // Not other groups' projects that this one was invited to.
+                ("with_shared", "false"),
             ],
             &[],
         )
@@ -2413,6 +2415,7 @@ mod tests {
                 mockito::Matcher::UrlEncoded("archived".into(), "false".into()),
                 mockito::Matcher::UrlEncoded("include_subgroups".into(), "true".into()),
                 mockito::Matcher::UrlEncoded("simple".into(), "true".into()),
+                mockito::Matcher::UrlEncoded("with_shared".into(), "false".into()),
                 mockito::Matcher::UrlEncoded("page".into(), "1".into()),
             ]))
             .with_status(200)
