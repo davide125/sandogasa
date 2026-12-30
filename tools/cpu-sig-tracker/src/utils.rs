@@ -38,14 +38,11 @@ pub fn gitlab_base() -> String {
         .unwrap_or_else(|_| "https://gitlab.com".to_string())
 }
 
-/// Red Hat JIRA base URL — the Atlassian Cloud site
-/// `https://redhat.atlassian.net` (`issues.redhat.com` redirects to
-/// it) — overridable via `CPU_SIG_TRACKER_JIRA_BASE` for tests
-/// pointing at mock servers. API calls and the links written into
-/// tracking issues both use it.
+/// Red Hat JIRA base URL — [`sandogasa_jira::SITE`] — overridable via
+/// `CPU_SIG_TRACKER_JIRA_BASE` for tests pointing at mock servers. API
+/// calls and the links written into tracking issues both use it.
 pub fn jira_base() -> String {
-    std::env::var("CPU_SIG_TRACKER_JIRA_BASE")
-        .unwrap_or_else(|_| "https://redhat.atlassian.net".to_string())
+    std::env::var("CPU_SIG_TRACKER_JIRA_BASE").unwrap_or_else(|_| sandogasa_jira::SITE.to_string())
 }
 
 /// Every key in the body's `- **JIRA**: [KEY](...)` lines, in order,
