@@ -123,7 +123,7 @@ pub enum Answer {
         key: char,
         arg: Option<String>,
     },
-    /// `a`: the default, here and for the rest.
+    /// `a`: the caller's default, here and for the rest.
     All,
     /// `q`, or end of input.
     Quit,
@@ -181,8 +181,8 @@ fn menu_line(menu: &Menu) -> String {
 }
 
 /// Ask about one item: `summary` on its own line (when not empty), then
-/// the menu, re-asking on anything unrecognized and asking for a
-/// required argument that was not given. End of input is
+/// the menu, repeating the menu alone on anything unrecognized and
+/// asking for a required argument that was not given. End of input is
 /// [`Answer::Quit`]. Prompts on stderr and reads stdin.
 pub fn ask(summary: &str, menu: &Menu) -> Result<Answer, String> {
     ask_with(summary, menu, &mut read_line, &mut std::io::stderr())
@@ -195,10 +195,10 @@ fn ask_with(
     err: &mut impl Write,
 ) -> Result<Answer, String> {
     let line = menu_line(menu);
+    if !summary.is_empty() {
+        let _ = writeln!(err, "{summary}");
+    }
     loop {
-        if !summary.is_empty() {
-            let _ = writeln!(err, "{summary}");
-        }
         let _ = write!(err, "{line}");
         let _ = err.flush();
         let answer = match read() {
@@ -207,10 +207,10 @@ fn ask_with(
             Err(e) => return Err(e),
         };
         let Some(answer) = parse_answer(&answer, menu) else {
-            let keys: Vec<String> = menu
-                .choices
-                .iter()
-                .map(|c| c.word.key.to_string())
+            let keys: Vec<String> = (menu.choices.iter().map(|c| c.word.key))
+                .chain(menu.all.then_some('a'))
+                .chain(menu.quit.then_some('q'))
+                .map(String::from)
                 .collect();
             let _ = writeln!(err, "  answer one of {}", keys.join(", "));
             continue;
@@ -510,6 +510,7 @@ mod tests {
             ..act_menu()
         };
         assert_eq!(parse_answer("", &no_default), None);
+        assert_eq!(parse_answer("all of them", &open), None);
     }
 
     #[test]
@@ -554,6 +555,50 @@ mod tests {
         )
         .unwrap();
         assert_eq!(a, Answer::Quit);
+    }
+
+    #[test]
+    fn asking_again_repeats_the_menu_but_not_the_summary() {
+        let menu = Menu {
+            default: None,
+            all: true,
+            quit: true,
+            ..act_menu()
+        };
+        let mut err = Vec::new();
+        let a = ask_with("a long diff", &menu, &mut reader(&["", "a"]), &mut err).unwrap();
+        assert_eq!(a, Answer::All);
+        let shown = String::from_utf8(err).unwrap();
+        assert_eq!(shown.matches("a long diff").count(), 1, "{shown}");
+        assert_eq!(shown.matches(&menu_line(&menu)).count(), 2, "{shown}");
+        assert!(shown.contains(", a, q\n"), "{shown}");
+    }
+
+    #[test]
+    fn input_that_ends_or_fails_picks_nothing() {
+        let ask = |lines: &[&str]| {
+            ask_with("pkg", &act_menu(), &mut reader(lines), &mut Vec::new()).unwrap()
+        };
+        assert_eq!(ask(&[]), Answer::Quit);
+        // After an answer whose argument is still missing, too.
+        assert_eq!(ask(&["g"]), Answer::Quit);
+        let mut broken = || Err("reading answer: broken".to_string());
+        let e = ask_with("pkg", &act_menu(), &mut broken, &mut Vec::new());
+        assert_eq!(e, Err("reading answer: broken".to_string()));
+    }
+
+    #[test]
+    fn resolve_keeps_what_was_not_answered() {
+        let out = resolve_with(
+            vec!["a", "b"],
+            |s| s.to_string(),
+            &Prompt::default(),
+            reader(&["r"]),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let resolutions: Vec<_> = out.into_iter().map(|(_, r, _)| r).collect();
+        assert_eq!(resolutions, [Resolution::Removed, Resolution::Keep]);
     }
 
     #[test]

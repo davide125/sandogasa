@@ -354,6 +354,52 @@ impl CheckResult {
     }
 }
 
+#[cfg(test)]
+impl CheckResult {
+    /// A result for `package` tracked against `reference`, with these
+    /// `(release, testing)` versions of its Hyperscale 9 builds.
+    pub(crate) fn for_test(
+        package: &str,
+        reference: &str,
+        release: Option<&str>,
+        testing: Option<&str>,
+    ) -> Self {
+        let build = |version: &str, build_id| crate::cbs::Build {
+            build_id,
+            name: package.into(),
+            version: version.into(),
+            release: "1.hs.el9".into(),
+            nvr: format!("{package}-{version}-1.hs.el9"),
+        };
+        let newest = release.or(testing).map(|v| v == reference);
+        CheckResult {
+            package: package.into(),
+            upstream: Some(reference.into()),
+            fedora_rawhide: None,
+            fedora_stable: None,
+            centos_stream: None,
+            hs9: Some(HyperscaleResult {
+                summary: HyperscaleSummary {
+                    release: release.map(|v| build(v, 1)),
+                    testing: testing.map(|v| build(v, 2)),
+                },
+                newest_version: newest,
+            }),
+            hs10: None,
+            issue: None,
+            ref_version: Some(reference.into()),
+            builds: Vec::new(),
+            repology_refused: false,
+            repology_rows: Vec::new(),
+            ref_from_repology: false,
+            matched_refs: HashMap::new(),
+            unbuilt: None,
+            unbuilt_targets: Vec::new(),
+            unbuilt_checked: false,
+        }
+    }
+}
+
 /// Whether an issue matches the given status/assignee filters.
 ///
 /// `"none"` as assignee matches issues with no assignees.

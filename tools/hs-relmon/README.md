@@ -23,10 +23,12 @@ fedrq`), and ask Repology for them instead when it is not installed.
 
 ```
 hs-relmon check-latest <package> [--distros <list>] [--track <distro>]
-    [--repology-name <project>] [--json] [--file-issue [<url>]]
+    [--repology-name <project>] [--json]
+    [--file-issue [<url>] [--apply [--yes]]]
 hs-relmon check-manifest <manifest> [--package <list>] [--json]
     [--distros <list>] [--track <distro>]
     [--issue-status <status>] [--issue-assignee <username>]
+    [--apply [--yes]]
 hs-relmon check-repos <manifest> [--package <list>] [--gitlab-group <url>]
     [--apply] [--yes] [--json] [--verbose]
 hs-relmon check-stock <manifest> [--repositories <list>] [--skip <list>]
@@ -124,16 +126,45 @@ $ hs-relmon check-latest ethtool --json
 
 ### Filing GitLab issues
 
-Automatically file or update a GitLab issue when a package is outdated:
+`--file-issue` compares a package with its GitLab issue, the one labeled
+`rfe::new-version` in `https://gitlab.com/CentOS/Hyperscale/rpms/<package>`,
+and shows what would change:
 
 ```
-$ hs-relmon check-latest ethtool --file-issue
+$ hs-relmon check-latest tmux --file-issue
+[…]
+tmux: update https://gitlab.com/CentOS/Hyperscale/rpms/tmux/-/issues/2
+  title: tmux-3.8 is available -> tmux-3.8a is available
+  description:
+      ```
+      tmux
+        Distribution    Version  Detail               Status
+        ──────────────  ───────  ───────────────────  ──────
+    -   Upstream        3.8
+    +   Upstream        3.8a
+        Hyperscale 9    3.7b     tmux-3.7b-3.hs.el9   outdated
+      ```
+
+1 issue(s) would change; nothing was written. Pass --apply to change them.
 ```
 
-This creates (or updates) an issue labeled `rfe::new-version` in the
-default project `https://gitlab.com/CentOS/Hyperscale/rpms/ethtool`.
-If a closed issue with the same title already exists, it is reopened
-and labeled `reopened` instead of creating a duplicate.
+`--apply` makes the change, after asking; `--apply --yes` makes it
+without asking, as a scheduled run or one with `--json` needs. An issue
+whose title, description, state or status was changed after the check
+read it is not written: run the check again.
+
+What happens to the issue depends on the package:
+
+- **Outdated**: its open issue gets the new title and table. Without an
+  open one, a closed issue for the same version is reopened and labeled
+  `reopened`, or else a new one is filed.
+- **An up-to-date build in testing**: an open issue is set to
+  `In progress`.
+- **Released for every Hyperscale release checked**: an open issue is
+  closed, with a comment linking the builds. One that asks for a newer
+  version stays open.
+
+A closed issue is otherwise left alone.
 
 When the package's branches have merged commits its newest builds lack,
 the newest of them over three days old, the issue also says so on a
@@ -153,17 +184,25 @@ $ hs-relmon check-latest ethtool --file-issue https://gitlab.com/other/project
 
 ### Checking a manifest
 
-Check all packages listed in a TOML manifest file:
+Check all packages listed in a TOML manifest file, and show what that
+would change in their issues:
 
 ```
 $ hs-relmon check-manifest packages.toml
 ```
 
+The issues are those of the packages with `file_issue = true`, handled
+as [above](#filing-gitlab-issues): `--apply` changes them, asking about
+each one (`y` changes it, `s` skips it, `a` changes the rest, `q`
+stops, and Enter asks again), and `--apply --yes` changes them all
+without asking. Without a GitLab token, only the versions are checked.
+
 `--package` checks only the packages listed. `--distros` and `--track`
 replace every package's own for the run: `--distros hs --track none`
 shows the Hyperscale columns alone and asks Repology nothing, for when
-it is unavailable. A run with either files, updates and closes no
-issue, since a narrowed check is not what the issue is about.
+it is unavailable. A run with either leaves the issues alone and can't
+be given `--apply`, since a narrowed check is not what the issue is
+about.
 
 The manifest uses `[defaults]` for shared settings and `[[package]]` entries
 for each package:
@@ -187,7 +226,8 @@ track = "fedora-rawhide"
 file_issue = false
 ```
 
-Filter by GitLab issue status or assignee:
+Filter by GitLab issue status or assignee. An issue that doesn't match
+is not changed, and no new one is filed:
 
 ```
 $ hs-relmon check-manifest packages.toml --issue-status "To do"
@@ -206,10 +246,10 @@ fast-forward so branch history stays linear: the same one `cbspkg
 sig-repo` sets, including an override in `cbspkg`'s config
 (`[sigs.hyperscale] merge_method` in `~/.config/cbspkg/config.toml`). `check-repos <manifest>`
 reads every manifest package's repo under `--gitlab-group` and reports
-what differs; `--apply` then asks per repo — `y` sets it, `s` (Enter)
-skips it, `a` sets the rest, `q` stops — and `--yes` sets every one
-unasked, since a change right for most repos can be wrong for one
-whose builds have moved elsewhere:
+what differs; `--apply` then asks per repo — `y` sets it, `s` skips
+it, `a` sets the rest, `q` stops, Enter asks again — and `--yes` sets
+every one unasked, since a change right for most repos can be wrong for
+one whose builds have moved elsewhere:
 
 ```
 $ hs-relmon check-repos packages.toml

@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH hs-relmon 1 2026-12-29 "sandogasa 0.29.2" "Sandogasa Manual"
+.TH hs-relmon 1 2026-12-30 "sandogasa 0.29.2" "Sandogasa Manual"
 .SH NAME
 hs\-relmon \- Release monitoring tool for CentOS Hyperscale SIG packages
 .SH SYNOPSIS
@@ -16,9 +16,16 @@ Print help
 Print version
 .SH COMMANDS
 .SS hs-relmon check-latest
-\fBhs\-relmon check\-latest\fR [\fB\-d\fR|\fB\-\-distros\fR] [\fB\-\-file\-issue\fR] [\fB\-\-json\fR] [\fB\-\-repology\-name\fR] [\fB\-\-track\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPACKAGE\fR>
+\fBhs\-relmon check\-latest\fR [\fB\-d\fR|\fB\-\-distros\fR] [\fB\-\-file\-issue\fR] [\fB\-\-repology\-name\fR] [\fB\-\-track\fR] [\fB\-\-json\fR] [\fB\-\-apply\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPACKAGE\fR>
 .PP
 Check the latest version of a package across distributions
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fIPACKAGE\fR>
+Source package name (e.g. ethtool)
+.SH SELECTION
 .TP
 \fB\-d\fR, \fB\-\-distros\fR \fI<DISTROS>\fR
 Comma\-separated list of distros to check.
@@ -35,16 +42,15 @@ Valid names:
   hs10             Hyperscale EL10 only
 .TP
 \fB\-\-file\-issue\fR [\fI<URL>\fR]
-File or update a GitLab issue if the package is
-outdated. Searches for an open issue labeled
-rfe::new\-version and updates its title, or creates
-a new one. Defaults to
+Compare with the package\*(Aqs GitLab issue, the one
+labeled rfe::new\-version, and show what would
+change: an issue to file or reopen for an outdated
+package, a new title, table or status, or an issue
+to close. Nothing is written without \-\-apply.
+Defaults to
 https://gitlab.com/CentOS/Hyperscale/rpms/PKG.
 Uses the token from \*(Aqhs\-relmon config\*(Aq, or
 GITLAB_TOKEN env var as an override.
-.TP
-\fB\-\-json\fR
-Output as JSON instead of a table
 .TP
 \fB\-\-repology\-name\fR \fI<PROJECT>\fR
 Override Repology project name when it differs
@@ -63,19 +69,33 @@ Valid names:
                          c9s), on version and release; needs fedrq,
                          and files no issue yet
   none                   Nothing: no freshness check, no issue
+.SH OUTPUT
+.TP
+\fB\-\-json\fR
+Output as JSON instead of a table
+.SH WRITING
+.TP
+\fB\-\-apply\fR
+Make the changes, asking about each one first; without this they are only shown
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+With \-\-apply, make every change without asking
+.SS hs-relmon check-manifest
+\fBhs\-relmon check\-manifest\fR [\fB\-\-distros\fR] [\fB\-\-issue\-assignee\fR] [\fB\-\-issue\-status\fR] [\fB\-\-package\fR] [\fB\-\-track\fR] [\fB\-\-json\fR] [\fB\-\-apply\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIMANIFEST\fR>
+.PP
+Check all packages listed in a manifest file, and show what that changes in their GitLab issues; `\-\-apply` changes them.
+.PP
+Only the packages with `file_issue = true` in the manifest have an issue: one to file or reopen when the package is outdated, to bring up to date, or to close once every build is released.
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
-<\fIPACKAGE\fR>
-Source package name (e.g. ethtool)
-.SS hs-relmon check-manifest
-\fBhs\-relmon check\-manifest\fR [\fB\-\-distros\fR] [\fB\-\-issue\-assignee\fR] [\fB\-\-issue\-status\fR] [\fB\-\-json\fR] [\fB\-\-package\fR] [\fB\-\-track\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIMANIFEST\fR>
-.PP
-Check all packages listed in a manifest file
+<\fIMANIFEST\fR>
+Path to the TOML manifest file
+.SH SELECTION
 .TP
 \fB\-\-distros\fR \fI<LIST>\fR
-Comma\-separated distros to check for every package, in place of each one\*(Aqs (e.g. `hs` for the Hyperscale columns alone)
+Comma\-separated distros to check for every package, in place of each one\*(Aqs (e.g. `hs` for the Hyperscale columns alone). Such a run leaves the issues alone
 .TP
 \fB\-\-issue\-assignee\fR \fI<USERNAME>\fR
 Only show packages whose GitLab issue is assigned
@@ -86,7 +106,7 @@ matching assignee are excluded.
 \fB\-\-issue\-status\fR \fI<STATUS>\fR
 Only show packages whose GitLab issue matches this
 work\-item status. Packages without an issue are
-excluded. Issues that do not match are not updated.
+excluded. Issues that do not match are left alone.
 
 Default statuses:
   To do          Planned but not started
@@ -94,20 +114,22 @@ Default statuses:
   Done           Completed
   Canceled       Will not be done
 .TP
-\fB\-\-json\fR
-Output as JSON instead of tables
-.TP
 \fB\-\-package\fR \fI<LIST>\fR
 Comma\-separated packages to check (default: all)
 .TP
 \fB\-\-track\fR \fI<REF>\fR
-What to compare every package\*(Aqs builds with, in place of each one\*(Aqs; `none` compares nothing, so with `\-\-distros hs` Repology is not asked at all
+What to compare every package\*(Aqs builds with, in place of each one\*(Aqs; `none` compares nothing, so with `\-\-distros hs` Repology is not asked at all. Such a run leaves the issues alone
+.SH OUTPUT
 .TP
-\fB\-h\fR, \fB\-\-help\fR
-Print help (see a summary with \*(Aq\-h\*(Aq)
+\fB\-\-json\fR
+Output as JSON instead of tables
+.SH WRITING
 .TP
-<\fIMANIFEST\fR>
-Path to the TOML manifest file
+\fB\-\-apply\fR
+Make the changes, asking about each one first; without this they are only shown
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+With \-\-apply, make every change without asking
 .SS hs-relmon check-repos
 \fBhs\-relmon check\-repos\fR [\fB\-\-apply\fR] [\fB\-\-gitlab\-group\fR] [\fB\-\-json\fR] [\fB\-\-package\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIMANIFEST\fR>
 .PP

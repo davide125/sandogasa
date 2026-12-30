@@ -2,6 +2,7 @@
 
 //! Shared CLI utilities for sandogasa tools.
 
+pub mod apply;
 pub mod cache;
 pub mod claim;
 pub mod credential;
@@ -44,6 +45,7 @@ pub mod retry;
 pub mod runtime;
 pub mod style;
 
+pub use apply::{Apply, Writes, line_diff};
 pub use defaults::{DefaultsTable, parse_with_defaults, parse_with_defaults_and};
 #[cfg(feature = "http")]
 pub use runtime::block_on;

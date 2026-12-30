@@ -11,8 +11,10 @@ use hs_relmon::check_latest::{self, Distros, TrackRef};
 use hs_relmon::config;
 use hs_relmon::distro_versions;
 use hs_relmon::dupe_subpkgs;
+use hs_relmon::each;
 use hs_relmon::file_conflicts;
 use hs_relmon::gitlab;
+use hs_relmon::issue_sync;
 use hs_relmon::list_issues;
 use hs_relmon::manifest;
 use hs_relmon::prune_archived;
@@ -53,6 +55,7 @@ enum Command {
         #[arg(
             short,
             long,
+            help_heading = "Selection",
             long_help = "\
 Comma-separated list of distros to check.
 
@@ -69,26 +72,26 @@ Valid names:
         )]
         distros: Option<String>,
 
-        /// File a GitLab issue if outdated.
+        /// Compare with the package's GitLab issue, and show what would
+        /// change.
         #[arg(long, num_args = 0..=1, default_missing_value = "",
-            value_name = "URL", long_help = "\
-File or update a GitLab issue if the package is
-outdated. Searches for an open issue labeled
-rfe::new-version and updates its title, or creates
-a new one. Defaults to
+            value_name = "URL", help_heading = "Selection", long_help = "\
+Compare with the package's GitLab issue, the one
+labeled rfe::new-version, and show what would
+change: an issue to file or reopen for an outdated
+package, a new title, table or status, or an issue
+to close. Nothing is written without --apply.
+Defaults to
 https://gitlab.com/CentOS/Hyperscale/rpms/PKG.
 Uses the token from 'hs-relmon config', or
 GITLAB_TOKEN env var as an override.")]
         file_issue: Option<String>,
 
-        /// Output as JSON instead of a table.
-        #[arg(long)]
-        json: bool,
-
         /// Override Repology project name.
         #[arg(
             long,
             value_name = "PROJECT",
+            help_heading = "Selection",
             long_help = "\
 Override Repology project name when it differs
 from the package (e.g. linux for perf)."
@@ -99,6 +102,7 @@ from the package (e.g. linux for perf)."
         #[arg(
             long,
             default_value = "upstream",
+            help_heading = "Selection",
             long_help = "\
 Distribution to compare Hyperscale builds against.
 
@@ -114,22 +118,41 @@ Valid names:
   none                   Nothing: no freshness check, no issue"
         )]
         track: String,
+
+        /// Output as JSON instead of a table.
+        #[arg(long, help_heading = "Output")]
+        json: bool,
+
+        #[command(flatten)]
+        writing: sandogasa_cli::Apply,
     },
 
-    /// Check all packages listed in a manifest file.
+    /// Check all packages listed in a manifest file, and show what that
+    /// changes in their GitLab issues; `--apply` changes them.
+    ///
+    /// Only the packages with `file_issue = true` in the manifest have
+    /// an issue: one to file or reopen when the package is outdated, to
+    /// bring up to date, or to close once every build is released.
     CheckManifest {
         /// Path to the TOML manifest file.
         manifest: PathBuf,
 
         /// Comma-separated distros to check for every package, in place
         /// of each one's (e.g. `hs` for the Hyperscale columns alone).
-        #[arg(long, value_name = "LIST")]
+        /// Such a run leaves the issues alone.
+        #[arg(
+            long,
+            value_name = "LIST",
+            conflicts_with = "apply",
+            help_heading = "Selection"
+        )]
         distros: Option<String>,
 
         /// Only show packages whose issue is assigned to this user.
         #[arg(
             long,
             value_name = "USERNAME",
+            help_heading = "Selection",
             long_help = "\
 Only show packages whose GitLab issue is assigned
 to this username. Use \"none\" to match unassigned
@@ -142,10 +165,11 @@ matching assignee are excluded."
         #[arg(
             long,
             value_name = "STATUS",
+            help_heading = "Selection",
             long_help = "\
 Only show packages whose GitLab issue matches this
 work-item status. Packages without an issue are
-excluded. Issues that do not match are not updated.
+excluded. Issues that do not match are left alone.
 
 Default statuses:
   To do          Planned but not started
@@ -155,19 +179,27 @@ Default statuses:
         )]
         issue_status: Option<String>,
 
-        /// Output as JSON instead of tables.
-        #[arg(long)]
-        json: bool,
-
         /// Comma-separated packages to check (default: all).
-        #[arg(long, value_name = "LIST")]
+        #[arg(long, value_name = "LIST", help_heading = "Selection")]
         package: Option<String>,
 
         /// What to compare every package's builds with, in place of each
         /// one's; `none` compares nothing, so with `--distros hs` Repology
-        /// is not asked at all.
-        #[arg(long, value_name = "REF")]
+        /// is not asked at all. Such a run leaves the issues alone.
+        #[arg(
+            long,
+            value_name = "REF",
+            conflicts_with = "apply",
+            help_heading = "Selection"
+        )]
         track: Option<String>,
+
+        /// Output as JSON instead of tables.
+        #[arg(long, help_heading = "Output")]
+        json: bool,
+
+        #[command(flatten)]
+        writing: sandogasa_cli::Apply,
     },
 
     /// Check every manifest package's GitLab repo against the SIG's
@@ -722,7 +754,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             track,
             json,
             file_issue,
+            writing,
         } => {
+            if writing.apply && file_issue.is_none() {
+                return Err("--apply writes the package's issue: it needs --file-issue".into());
+            }
+            let writes = writing.writes(json)?;
+            // Looked for before the long part.
+            if file_issue.is_some() {
+                gitlab::load_token(keyring())?;
+            }
             let distros = match distros {
                 Some(s) => Distros::parse(&s)?,
                 None => Distros::all(),
@@ -751,6 +792,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // issue that is filed or updated.
             check_unbuilt_into(&mut result);
 
+            let mut change = None;
+            let mut compared = 0;
             if let Some(url_override) = &file_issue {
                 let project_url = if url_override.is_empty() {
                     default_issue_url(&package)
@@ -758,53 +801,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     url_override.clone()
                 };
                 if let Some(reason) = project_issue_block_reason(&project_url) {
-                    eprintln!("{package}: skipping issue filing ({reason})");
+                    eprintln!("{package}: leaving its issue alone ({reason})");
                 } else if track == TrackRef::Untracked {
-                    eprintln!("{package}: skipping issue filing (--track none)");
+                    eprintln!("{package}: leaving its issue alone (--track none)");
                 } else if track == TrackRef::CentosStreamMatched {
                     eprintln!("{package}: {MATCHED_NO_ISSUES}");
-                } else if result.repology_refused
-                    && result.ref_from_repology
-                    && result.ref_version().is_none()
-                {
-                    return Err(format!(
-                        "{package}: cannot file/update the issue: Repology refused this \
-                         network, so the version to track is unknown"
-                    )
-                    .into());
                 } else if result.ref_version().is_none() {
                     // Without a reference version nothing counts as
                     // outdated, so the issue can never be filed or
-                    // updated — that's a failed check, not "fresh".
-                    return Err(format!(
-                        "{package}: cannot file/update the issue: the \
-                         --track reference version is unresolved (see \
-                         warning above); pass --repology-name if the \
-                         repology project is named differently"
-                    )
-                    .into());
-                } else {
-                    if result.is_outdated() {
-                        let issue_ref = maybe_file_issue(&package, &mut result, &project_url)?;
-                        result.issue = Some(issue_ref);
+                    // updated: that's a failed check, not "fresh".
+                    let why = if result.repology_refused && result.ref_from_repology {
+                        "Repology refused this network, so the version to track is unknown"
                     } else {
-                        result.issue = lookup_issue(&project_url)?;
+                        "the --track reference version is unresolved (see warning above); pass \
+                         --repology-name if the repology project is named differently"
+                    };
+                    return Err(format!("{package}: cannot compare with its issue: {why}").into());
+                } else {
+                    // Fewer releases can read as all of them released,
+                    // which closes the issue.
+                    if distros.hyperscale_9 != distros.hyperscale_10 {
+                        eprintln!(
+                            "note: only the Hyperscale release in --distros counts for the issue"
+                        );
                     }
-                    if result.is_in_testing() {
-                        let mut errors = 0u32;
-                        maybe_set_in_progress(&mut result, &project_url, &package, &mut errors);
-                        if errors > 0 {
-                            return Err("failed to set issue status".into());
-                        }
-                    }
-                    if result.is_released() {
-                        let mut errors = 0u32;
-                        maybe_close_issue(&mut result, &project_url, &package, &mut errors);
-                        if errors > 0 {
-                            return Err("failed to close issue".into());
-                        }
-                    }
+                    compared = 1;
+                    let client = gitlab::client_from_project_url(keyring(), &project_url)?;
+                    change = issue_sync::plan(
+                        &client,
+                        &project_url,
+                        &mut result,
+                        &issue_sync::Filter::default(),
+                        not_built_line,
+                    )?;
                 }
+            }
+            let changes: Vec<issue_sync::Change> = change.into_iter().collect();
+            let mut failed = 0;
+            // The issue in the JSON is the one the run leaves behind.
+            if json && file_issue.is_some() {
+                failed = sync_issues(&changes, compared, writes, |_, issue| {
+                    result.issue = Some(issue)
+                })?;
             }
 
             if json {
@@ -825,6 +863,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
+                if file_issue.is_some() {
+                    failed = sync_issues(&changes, compared, writes, |_, _| {})?;
+                }
+            }
+            if failed > 0 {
+                return Err(format!("{package}: its issue could not be changed").into());
             }
         }
         Command::CheckManifest {
@@ -835,7 +879,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             issue_assignee,
             package,
             track,
+            writing,
         } => {
+            let writes = writing.writes(json)?;
             let m = manifest::Manifest::load(&manifest)?;
             let mut packages = m.resolve()?;
             let only: Vec<String> = package
@@ -862,10 +908,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let track = track.as_deref().map(TrackRef::parse).transpose()?;
             // A narrowed check is not the issue's: one distro up to date
             // is not every one released, and another reference is not the
-            // package's. Such a run writes no issue.
+            // package's. Such a run leaves the issues alone.
             let overridden = distros.is_some() || track.is_some();
             if overridden {
-                eprintln!("note: with --distros or --track, no issue is filed, updated or closed");
+                eprintln!("note: with --distros or --track, the issues are left alone");
             }
             for p in &mut packages {
                 if let Some(d) = &distros {
@@ -878,7 +924,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     p.file_issue = false;
                 }
             }
-            let filtering = issue_status.is_some() || issue_assignee.is_some();
+            let filter = issue_sync::Filter {
+                status: issue_status.as_deref(),
+                assignee: issue_assignee.as_deref(),
+            };
+            // The token is looked for before the long part. Without one,
+            // the versions can still be shown.
+            if packages.iter().any(|p| p.file_issue)
+                && let Err(e) = gitlab::load_token(keyring())
+            {
+                if writing.apply || filter.is_set() {
+                    return Err(e);
+                }
+                eprintln!("warning: the issues are not compared: {e}");
+                packages.iter_mut().for_each(|p| p.file_issue = false);
+            }
 
             let repology_client = repology::Client::new();
             let cbs_client = cbs::Client::new();
@@ -891,7 +951,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 stream_major(),
             );
             let mut results = Vec::new();
-            let mut errors = 0u32;
+            let mut changes = Vec::new();
+            let mut compared = 0;
+            let mut errors = 0usize;
 
             for pkg in &packages {
                 let repology_name = pkg.repology_name.as_deref().unwrap_or(&pkg.name);
@@ -937,89 +999,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .map(String::from)
                         .unwrap_or_else(|| default_issue_url(&pkg.name));
                     if let Some(reason) = project_issue_block_reason(&project_url) {
-                        eprintln!("{}: skipping issue filing ({reason})", pkg.name);
-                    } else if result.repology_refused
-                        && result.ref_from_repology
-                        && result.ref_version().is_none()
-                    {
-                        // Said once already; the issue is left as it is.
-                        errors += 1;
+                        eprintln!("{}: leaving its issue alone ({reason})", pkg.name);
                     } else if result.ref_version().is_none() {
-                        // Failed reference resolution, not "fresh" —
-                        // count it and move on (batch keeps going).
-                        eprintln!(
-                            "{}: cannot file/update the issue: the track \
-                             reference version is unresolved (see warning \
-                             above)",
-                            pkg.name
-                        );
-                        errors += 1;
-                    } else {
-                        if result.is_outdated() && !filtering {
-                            match maybe_file_issue(&pkg.name, &mut result, &project_url) {
-                                Ok(issue_ref) => {
-                                    result.issue = Some(issue_ref);
-                                }
-                                Err(e) => {
-                                    eprintln!("{}: filing issue: {e}", pkg.name);
-                                    errors += 1;
-                                }
-                            }
-                        } else {
-                            // Look up existing issue first so
-                            // we can check filters before
-                            // deciding whether to file/update.
-                            match lookup_issue(&project_url) {
-                                Ok(found) => {
-                                    result.issue = found;
-                                }
-                                Err(e) => {
-                                    eprintln!(
-                                        "{}: looking up issue: \
-                                    {e}",
-                                        pkg.name
-                                    );
-                                    errors += 1;
-                                }
-                            }
-                            if result.is_outdated()
-                                && result.matches_issue_filter(
-                                    issue_status.as_deref(),
-                                    issue_assignee.as_deref(),
-                                )
-                            {
-                                match maybe_file_issue(&pkg.name, &mut result, &project_url) {
-                                    Ok(issue_ref) => {
-                                        result.issue = Some(issue_ref);
-                                    }
-                                    Err(e) => {
-                                        eprintln!(
-                                            "{}: filing issue: \
-                                        {e}",
-                                            pkg.name
-                                        );
-                                        errors += 1;
-                                    }
-                                }
-                            }
-                        }
-                        // When the build is in testing,
-                        // transition the issue to
-                        // "In progress" so it is not
-                        // mistaken for un-started work.
-                        if result.is_in_testing() {
-                            maybe_set_in_progress(
-                                &mut result,
-                                &project_url,
-                                &pkg.name,
-                                &mut errors,
+                        // Failed reference resolution, not "fresh":
+                        // count it and move on (batch keeps going). A
+                        // refusal by Repology is said once already.
+                        if !(result.repology_refused && result.ref_from_repology) {
+                            eprintln!(
+                                "{}: cannot compare with its issue: the track reference version \
+                                 is unresolved (see warning above)",
+                                pkg.name
                             );
                         }
-                        // When every distro has an
-                        // up-to-date release build, close
-                        // the issue with a comment.
-                        if result.is_released() {
-                            maybe_close_issue(&mut result, &project_url, &pkg.name, &mut errors);
+                        errors += 1;
+                    } else {
+                        match gitlab::client_from_project_url(keyring(), &project_url).and_then(
+                            |c| {
+                                issue_sync::plan(
+                                    &c,
+                                    &project_url,
+                                    &mut result,
+                                    &filter,
+                                    not_built_line,
+                                )
+                            },
+                        ) {
+                            Ok(change) => {
+                                compared += 1;
+                                changes.extend(change);
+                            }
+                            Err(e) => {
+                                eprintln!("{}: reading its issue: {e}", pkg.name);
+                                errors += 1;
+                            }
                         }
                     }
                 }
@@ -1027,18 +1039,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 results.push(result);
             }
 
-            let results: Vec<_> = if filtering {
-                results
-                    .into_iter()
-                    .filter(|r| {
-                        r.matches_issue_filter(issue_status.as_deref(), issue_assignee.as_deref())
-                    })
-                    .collect()
-            } else {
-                results
-            };
+            if filter.is_set() {
+                results.retain(|r| r.matches_issue_filter(filter.status, filter.assignee));
+            }
 
+            let issues = packages.iter().any(|p| p.file_issue);
             if json {
+                // The issues in the JSON are the ones the run leaves
+                // behind.
+                if issues {
+                    errors += sync_issues(&changes, compared, writes, |package, issue| {
+                        if let Some(r) = results.iter_mut().find(|r| r.package == package) {
+                            r.issue = Some(issue);
+                        }
+                    })?;
+                }
                 check_latest::print_json_array(&results)?;
             } else {
                 for (i, r) in results.iter().enumerate() {
@@ -1046,6 +1061,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         println!();
                     }
                     check_latest::print_table(r);
+                }
+                if issues {
+                    errors += sync_issues(&changes, compared, writes, |_, _| {})?;
                 }
             }
 
@@ -1161,7 +1179,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             add_missing,
         } => {
             let client = gitlab::group_client_from_group_url(keyring(), &group)?;
-            let issues = client.list_issues(ISSUE_LABEL, None)?;
+            let issues = client.list_issues(issue_sync::LABEL, None)?;
 
             let manifest_names = match &manifest {
                 Some(path) => {
@@ -1796,68 +1814,11 @@ fn default_issue_url(package: &str) -> String {
     )
 }
 
-const IN_PROGRESS: &str = "In progress";
-
-/// Transition an existing issue to "In progress" if it is not already.
-///
-/// When there is no issue yet this is a no-op.
-fn maybe_set_in_progress(
-    result: &mut check_latest::CheckResult,
-    project_url: &str,
-    package: &str,
-    errors: &mut u32,
-) {
-    let issue = match &result.issue {
-        Some(i) => i,
-        None => return,
-    };
-    if issue.status == IN_PROGRESS {
-        return;
-    }
-    let client = match gitlab::client_from_project_url(keyring(), project_url) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("{package}: setting status: {e}");
-            *errors += 1;
-            return;
-        }
-    };
-    match client.set_work_item_status(issue.iid, IN_PROGRESS) {
-        Ok(()) => {
-            eprintln!("Set issue #{} to {IN_PROGRESS}: {}", issue.iid, issue.url);
-            if let Some(ref mut issue) = result.issue {
-                issue.status = IN_PROGRESS.to_string();
-            }
-        }
-        Err(e) => {
-            eprintln!("{package}: setting status: {e}");
-            *errors += 1;
-        }
-    }
-}
-
-/// `result`'s table as it goes in an issue description.
-fn issue_table(result: &check_latest::CheckResult) -> String {
-    format!("```\n{}```", check_latest::format_table(result))
-}
-
 /// Why a `centos-stream-matched` package's issue is left alone: one
 /// issue per Hyperscale release, with the version-release it asks for in
 /// its title, is still to come (#209).
 const MATCHED_NO_ISSUES: &str = "no issue is filed, updated or closed for \
      centos-stream-matched yet: issues per Hyperscale release are still to come (#209)";
-
-/// The rows an issue keeps from its current table when this run could
-/// not read them: the ones Repology was asked for, when it refused
-/// this network. A row fedrq read stays as fedrq read it, absent
-/// included.
-fn kept_rows(result: &check_latest::CheckResult) -> &[&'static str] {
-    if result.repology_refused {
-        &result.repology_rows
-    } else {
-        &[]
-    }
-}
 
 /// What is read from fedrq for a run's `(distros, track)` pairs: a
 /// column any of them shows, or a reference any of them is tracked
@@ -1888,108 +1849,6 @@ fn stream_major() -> u32 {
         .unwrap_or(10)
 }
 
-/// Close an open issue with a comment linking to the
-/// CBS release build(s), refreshing its table in the same edit.
-///
-/// No-op when there is no issue or the issue is already
-/// closed. An issue whose title asks for a newer version than a
-/// release build has stays open, with its table refreshed.
-fn maybe_close_issue(
-    result: &mut check_latest::CheckResult,
-    project_url: &str,
-    package: &str,
-    errors: &mut u32,
-) {
-    let issue = match &result.issue {
-        Some(i) => i,
-        None => return,
-    };
-    if issue.state != "opened" {
-        return;
-    }
-    let client = match gitlab::client_from_project_url(keyring(), project_url) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("{package}: closing issue: {e}");
-            *errors += 1;
-            return;
-        }
-    };
-    let iid = issue.iid;
-    let current = match client.issue(iid) {
-        Ok(i) => i,
-        Err(e) => {
-            eprintln!("{package}: reading issue #{iid}: {e}");
-            *errors += 1;
-            return;
-        }
-    };
-    // The table this run computed, so the issue does not keep the
-    // builds from before (closed or left open, it is read later).
-    let description = issue_description(
-        &issue_table(result),
-        &not_built_line(result),
-        current.description.as_deref(),
-        kept_rows(result),
-    );
-    let refreshed =
-        (current.description.as_deref() != Some(description.as_str())).then(|| description.clone());
-    if let Some(why) = result.short_of_request(&current.title) {
-        eprintln!("Left issue #{iid} open: {why}: {}", current.web_url);
-        if let Some(description) = refreshed {
-            let updates = gitlab::IssueUpdate {
-                description: Some(description),
-                ..Default::default()
-            };
-            match client.edit_issue(iid, &updates) {
-                Ok(u) => eprintln!("Updated issue #{}: {}", u.iid, u.web_url),
-                Err(e) => {
-                    eprintln!("{package}: updating issue: {e}");
-                    *errors += 1;
-                }
-            }
-        }
-        return;
-    }
-    let comment = result.close_comment();
-    if let Err(e) = client.add_note(iid, &comment) {
-        eprintln!("{package}: adding comment: {e}");
-        *errors += 1;
-        return;
-    }
-    let updates = gitlab::IssueUpdate {
-        description: refreshed,
-        state_event: Some("close".to_string()),
-        ..Default::default()
-    };
-    match client.edit_issue(iid, &updates) {
-        Ok(closed) => {
-            eprintln!("Closed issue #{}: {}", closed.iid, closed.web_url);
-            if let Some(ref mut issue) = result.issue {
-                issue.status = "closed".to_string();
-            }
-        }
-        Err(e) => {
-            eprintln!("{package}: closing issue: {e}");
-            *errors += 1;
-        }
-    }
-}
-
-fn maybe_file_issue(
-    package: &str,
-    result: &mut check_latest::CheckResult,
-    project_url: &str,
-) -> Result<check_latest::IssueRef, Box<dyn std::error::Error>> {
-    let ref_ver = result
-        .ref_version()
-        .ok_or("no reference version available")?;
-    let title = format!("{package}-{ref_ver} is available");
-    let table = issue_table(result);
-    let not_built = not_built_line(result);
-    file_or_update_issue(project_url, &title, &table, not_built, kept_rows(result))
-}
-
 /// `check-unbuilt --update-issues`: the open `rfe::new-version` issues
 /// under `group`, read in one listing, each given the `Not built` line
 /// `outcome` says for its package ([`unbuilt::line_changes`]), shown
@@ -2004,7 +1863,7 @@ fn update_not_built_lines(
     use std::io::IsTerminal;
     let client = gitlab::group_client_from_group_url(keyring(), group)?;
     let issues: Vec<unbuilt::OpenIssue> = client
-        .list_issues(ISSUE_LABEL, Some("opened"))?
+        .list_issues(issue_sync::LABEL, Some("opened"))?
         .into_iter()
         .filter_map(|i| {
             let path = gitlab::project_path_from_issue_url(&i.web_url)?;
@@ -2019,7 +1878,10 @@ fn update_not_built_lines(
         .collect();
     let changes = unbuilt::line_changes(outcome, targets, &issues);
     if changes.is_empty() {
-        eprintln!("No open {ISSUE_LABEL} issue's Not built line needs changing.");
+        eprintln!(
+            "No open {} issue's Not built line needs changing.",
+            issue_sync::LABEL
+        );
         return Ok(());
     }
     let show = |c: &unbuilt::LineChange| {
@@ -2145,169 +2007,83 @@ fn not_built_line(result: &mut check_latest::CheckResult) -> Option<Option<Strin
         .then(|| shared::body_line(&outcome.unbuilt))
 }
 
-/// `table` as an issue's description, with the not-built line
-/// `not_built` gives, or for `None` (not told) the one `existing`
-/// (the issue's current description) has.
-///
-/// The rows in `keep` that `table` lacks are taken from `existing`
-/// ([`sandogasa_cbs::issue_table::carry_rows`]): a run Repology refused
-/// keeps the issue's upstream row rather than dropping it.
-fn issue_description(
-    table: &str,
-    not_built: &Option<Option<String>>,
-    existing: Option<&str>,
-    keep: &[&str],
-) -> String {
-    let table = match existing {
-        Some(e) if !keep.is_empty() => sandogasa_cbs::issue_table::carry_rows(table, e, keep),
-        _ => table.to_string(),
-    };
-    let table = table.as_str();
-    let line = match not_built {
-        Some(line) => line.clone(),
-        None => existing.and_then(|d| {
-            d.lines()
-                .find(|l| l.trim_start().starts_with(sandogasa_cbs::unbuilt::LINE))
-                .map(|l| l.trim().to_string())
-        }),
-    };
-    sandogasa_cbs::unbuilt::with_body_line(table, line.as_deref())
-}
-
-const ISSUE_LABEL: &str = "rfe::new-version";
-
-fn resolve_issue_ref(
-    client: &gitlab::Client,
-    issue: &gitlab::Issue,
-) -> Result<check_latest::IssueRef, Box<dyn std::error::Error>> {
-    let status = client.get_work_item_status(issue.iid)?;
-    Ok(check_latest::IssueRef::from_gitlab_issue(issue, status))
-}
-
+/// The issue in `project_url` a package is listed by.
 fn lookup_issue(
     project_url: &str,
 ) -> Result<Option<check_latest::IssueRef>, Box<dyn std::error::Error>> {
     let client = gitlab::client_from_project_url(keyring(), project_url)?;
-    let issues = client.list_issues(ISSUE_LABEL, None)?;
-    match issues.first() {
-        Some(issue) => Ok(Some(resolve_issue_ref(&client, issue)?)),
-        None => Ok(None),
-    }
-}
-
-fn file_or_update_issue(
-    project_url: &str,
-    title: &str,
-    table: &str,
-    not_built: Option<Option<String>>,
-    keep: &[&str],
-) -> Result<check_latest::IssueRef, Box<dyn std::error::Error>> {
-    let client = gitlab::client_from_project_url(keyring(), project_url)?;
-    let description = |existing: Option<&gitlab::Issue>| {
-        issue_description(
-            table,
-            &not_built,
-            existing.and_then(|e| e.description.as_deref()),
-            keep,
-        )
+    let issues = client.list_issues(issue_sync::LABEL, None)?;
+    let Some(issue) = issue_sync::newest(&issues) else {
+        return Ok(None);
     };
-
-    // Check for an existing open issue first.
-    let open_issues = client.list_issues(ISSUE_LABEL, Some("opened"))?;
-    if let Some(existing) = open_issues.first() {
-        return update_existing_issue(&client, existing, title, &description(Some(existing)));
-    }
-
-    // Check for a closed issue with the same title that we can reopen.
-    let closed_issues = client.list_issues(ISSUE_LABEL, Some("closed"))?;
-    if let Some(existing) = closed_issues.iter().find(|i| i.title == title) {
-        return reopen_issue(&client, existing, title, &description(Some(existing)));
-    }
-
-    // No existing issue — create a new one.
-    let description = description(None);
-    let issue = client.create_issue(title, Some(&description), Some(ISSUE_LABEL))?;
-    eprintln!("Created issue #{}: {}", issue.iid, issue.web_url);
-    resolve_issue_ref(&client, &issue)
+    let status = client.get_work_item_status(issue.iid)?;
+    Ok(Some(check_latest::IssueRef::from_gitlab_issue(
+        issue, status,
+    )))
 }
 
-fn update_existing_issue(
-    client: &gitlab::Client,
-    existing: &gitlab::Issue,
-    title: &str,
-    description: &str,
-) -> Result<check_latest::IssueRef, Box<dyn std::error::Error>> {
-    let title_changed = existing.title != title;
-    let desc_changed = existing.description.as_deref() != Some(description);
-    if title_changed || desc_changed {
-        let updates = gitlab::IssueUpdate {
-            title: if title_changed {
-                Some(title.to_string())
-            } else {
-                None
-            },
-            description: if desc_changed {
-                Some(description.to_string())
-            } else {
-                None
-            },
-            ..Default::default()
-        };
-        let updated = client.edit_issue(existing.iid, &updates)?;
-        eprintln!("Updated issue #{}: {}", updated.iid, updated.web_url);
-        resolve_issue_ref(client, &updated)
-    } else {
+/// Show what `changes` do to the packages' issues and make them as
+/// `writes` says, passing each issue written to `written` with its
+/// package. Returns how many could not be made. `compared` is how many
+/// issues were looked at, as without any nothing can be said of them.
+fn sync_issues(
+    changes: &[issue_sync::Change],
+    compared: usize,
+    writes: sandogasa_cli::Writes,
+    mut written: impl FnMut(&str, check_latest::IssueRef),
+) -> Result<usize, Box<dyn std::error::Error>> {
+    use sandogasa_cli::Writes;
+    if changes.is_empty() {
+        if compared > 0 {
+            eprintln!("\n{compared} issue(s) compared, none needs changing.");
+        }
+        return Ok(0);
+    }
+    if writes == Writes::Preview {
+        for c in changes {
+            eprint!("\n{}", issue_sync::render(c));
+        }
         eprintln!(
-            "Issue #{} already up to date: {}",
-            existing.iid, existing.web_url
+            "\n{} issue(s) would change; nothing was written. Pass --apply to change them.",
+            changes.len()
         );
-        resolve_issue_ref(client, existing)
+        return Ok(0);
     }
-}
-
-fn reopen_issue(
-    client: &gitlab::Client,
-    existing: &gitlab::Issue,
-    title: &str,
-    description: &str,
-) -> Result<check_latest::IssueRef, Box<dyn std::error::Error>> {
-    let updates = gitlab::IssueUpdate {
-        title: Some(title.to_string()),
-        description: Some(description.to_string()),
-        add_labels: Some("reopened".to_string()),
-        state_event: Some("reopen".to_string()),
-        ..Default::default()
-    };
-    let updated = client.edit_issue(existing.iid, &updates)?;
-    eprintln!("Reopened issue #{}: {}", updated.iid, updated.web_url);
-    resolve_issue_ref(client, &updated)
+    let unasked = writes == Writes::Unasked;
+    let outcome = each::apply(
+        changes,
+        unasked,
+        |c| format!("\n{}", issue_sync::render(c).trim_end()),
+        |c| {
+            if unasked {
+                eprint!("\n{}", issue_sync::render(c));
+            }
+            match gitlab::client_from_project_url(keyring(), &c.project_url)
+                .and_then(|client| issue_sync::write(&client, c))
+            {
+                Ok(w) => {
+                    written(&c.package, w.issue);
+                    for p in &w.problems {
+                        eprintln!("error: {p}");
+                    }
+                    w.problems.is_empty()
+                }
+                Err(e) => {
+                    eprintln!("error: {}: {e}", c.package);
+                    false
+                }
+            }
+        },
+    )?;
+    eprintln!(
+        "\n{} issue(s) changed, {} skipped, {} failed",
+        outcome.set, outcome.skipped, outcome.failed
+    );
+    Ok(outcome.failed)
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_refused_run_keeps_the_issues_repology_rows() {
-        use sandogasa_cbs::issue_table::{Row, render};
-        let fence = |rows: &[Row]| format!("```\n{}```", render("foo", rows));
-        let existing = fence(&[
-            Row::new("Upstream", "2.0", "", ""),
-            Row::new("Hyperscale 9", "1.0", "foo-1.0-1.hs.el9", "outdated"),
-        ]);
-        let now = fence(&[
-            Row::new("Fedora Rawhide", "2.0", "", ""),
-            Row::new("Hyperscale 9", "2.0", "foo-2.0-1.hs.el9", "newest"),
-        ]);
-        let kept = super::issue_description(&now, &None, Some(&existing), &["Upstream"]);
-        assert!(kept.contains("Upstream"));
-        assert!(kept.contains("Fedora Rawhide"));
-        assert!(kept.contains("foo-2.0-1.hs.el9"));
-        // A run Repology answered draws its own table.
-        assert_eq!(
-            super::issue_description(&now, &None, Some(&existing), &[]),
-            now
-        );
-    }
-
     #[test]
     fn fedrq_reads_what_a_run_shows_or_tracks() {
         use hs_relmon::check_latest::{Distros, TrackRef};
@@ -2326,25 +2102,6 @@ mod tests {
         let w = super::wanted_versions([(&hs, &TrackRef::CentosStreamMatched)].into_iter());
         assert!(w.centos_stream_matched && !w.centos_stream);
         assert_eq!(super::stream_major(), 10);
-    }
-
-    #[test]
-    fn an_issue_keeps_its_not_built_line_when_it_cannot_be_told() {
-        let table = "```\nethtool 7.1\n```";
-        let existing = "```\nold\n```\n\n- **Not built**: 9 commit(s) on `c9s-hs`";
-        assert_eq!(
-            super::issue_description(table, &None, Some(existing), &[]),
-            format!("{table}\n\n- **Not built**: 9 commit(s) on `c9s-hs`")
-        );
-        assert_eq!(
-            super::issue_description(table, &Some(None), Some(existing), &[]),
-            table
-        );
-        assert_eq!(
-            super::issue_description(table, &Some(Some("- **Not built**: 1".into())), None, &[]),
-            format!("{table}\n\n- **Not built**: 1")
-        );
-        assert_eq!(super::issue_description(table, &None, None, &[]), table);
     }
 
     /// `--token` names gitlab.com, where the token is kept; another

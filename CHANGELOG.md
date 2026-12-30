@@ -2,6 +2,54 @@
 
 ## Unreleased
 
+### hs-relmon changes GitLab issues only with --apply (breaking CLI)
+
+`hs-relmon check-manifest` filed, updated and closed the packages'
+GitLab issues on every run, without a flag asking for it or a word
+about what it was going to change. Running it to look at a few packages
+changed their issues: `check-manifest --package kexec-tools,openssh`
+rewrote the description of `openssh`'s and set it to In progress.
+
+It now shows what would change in each issue, with the description as a
+diff, and writes nothing. `--apply` makes the changes, asking about each
+one, and `--apply --yes` makes them without asking. `check-latest
+--file-issue` works the same way.
+
+To keep the old behavior, for example in a scheduled run:
+
+- `check-manifest <manifest>` becomes
+  `check-manifest <manifest> --apply --yes`
+- `check-latest <package> --file-issue` becomes
+  `check-latest <package> --file-issue --apply --yes`
+
+Without a terminal, or with `--json`, `--apply` needs `--yes`, and says so
+before the check starts.
+
+Also changed:
+
+- `--issue-status` and `--issue-assignee` now leave alone every issue
+  they don't match, and file no new one. Such an issue could still be
+  closed or set to In progress.
+- A closed issue is no longer set to In progress when a rebuild of the
+  same version is in testing.
+- An issue is closed before the comment is added, so a close that fails
+  no longer adds one more comment on every run.
+- An issue changed after the check read it is not written, and nor is a
+  new one when another was filed meanwhile.
+- Without a GitLab token, `check-manifest` checks the versions and says
+  once that the issues are not compared, instead of failing for each
+  package.
+- Enter answers none of these questions, so one typed before a change was
+  shown neither makes nor skips it. In `check-repos --apply`, it skipped
+  the repository.
+- A question asked again, here and in the other tools that use
+  `sandogasa-review`, no longer repeats the text above it, and the
+  answers it lists include `a` and `q`.
+
+`sandogasa-cli` gains the flags as `sandogasa_cli::Apply`, for other
+tools to use (part of #224), and `line_diff`, which shows a changed text
+(Fixes #225).
+
 ### fedora-cve-triage compares epochs for EPEL Next (breaking)
 
 `fedora-cve-triage` judges an `[epel-all]` bug on EPEL Next only when

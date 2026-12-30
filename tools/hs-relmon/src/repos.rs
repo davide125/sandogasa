@@ -27,6 +27,7 @@
 use sandogasa_gitlab::{Client, ProjectUpdate};
 
 use crate::cbs::Build;
+use crate::each;
 
 /// The merge method Hyperscale's repos should have, from cbspkg's
 /// config (`[sigs.hyperscale] merge_method`, read from `table`, the
@@ -303,68 +304,30 @@ pub fn render(plan: &RepoPlan) -> String {
     format!("{}: {}{archived}\n", plan.package, changes(plan))
 }
 
-/// What `apply` did.
-#[derive(Debug, Default, PartialEq)]
-pub struct ApplyOutcome {
-    pub set: usize,
-    pub skipped: usize,
-    pub failed: usize,
-}
-
-/// Set the repos that need it, one question each unless `assume_yes`:
-/// `y` sets this one, `s` (Enter) skips it, `a` sets this and every
-/// remaining one, `q` skips the rest. `set` performs one repo's change;
-/// it is injected so tests need no GitLab.
+/// Set the repos that need it, one question each unless `assume_yes`
+/// ([`each::apply`]). `set` performs one repo's change; it is injected
+/// so tests need no GitLab.
 pub fn apply(
     plans: &[RepoPlan],
     assume_yes: bool,
     set: impl Fn(&RepoPlan) -> Result<(), Box<dyn std::error::Error>>,
-) -> Result<ApplyOutcome, Box<dyn std::error::Error>> {
-    use sandogasa_review::{Answer, Choice, Menu};
-    const CHOICES: [Choice; 2] = [Choice::new('y', "yes"), Choice::new('s', "skip")];
-    let mut out = ApplyOutcome::default();
-    let mut all = assume_yes;
-    let mut pending = plans.iter().filter(|p| p.needs_change()).peekable();
-    while let Some(plan) = pending.next() {
-        let go = all || {
-            match sandogasa_review::ask(
-                &format!("{}: set {}?", plan.package, changes(plan)),
-                &Menu {
-                    choices: &CHOICES,
-                    default: Some('s'),
-                    all: true,
-                    quit: true,
-                    default_arg: None,
-                },
-            )? {
-                Answer::Pick { key: 'y', .. } => true,
-                Answer::All => {
-                    all = true;
-                    true
-                }
-                Answer::Quit => {
-                    out.skipped += 1 + pending.count();
-                    return Ok(out);
-                }
-                _ => false,
-            }
-        };
-        if !go {
-            out.skipped += 1;
-            continue;
-        }
-        match set(plan) {
+) -> Result<each::Outcome, String> {
+    let pending: Vec<&RepoPlan> = plans.iter().filter(|p| p.needs_change()).collect();
+    each::apply(
+        &pending,
+        assume_yes,
+        |p| format!("{}: set {}?", p.package, changes(p)),
+        |p| match set(p) {
             Ok(()) => {
-                eprintln!("{}: set", plan.package);
-                out.set += 1;
+                eprintln!("{}: set", p.package);
+                true
             }
             Err(e) => {
-                eprintln!("{}: {e}", plan.package);
-                out.failed += 1;
+                eprintln!("{}: {e}", p.package);
+                false
             }
-        }
-    }
-    Ok(out)
+        },
+    )
 }
 
 /// Fetch a repo's settings and branches and judge them against the
@@ -705,7 +668,7 @@ mod tests {
         assert_eq!(*touched.borrow(), ["tar", "broken"]);
         assert_eq!(
             outcome,
-            ApplyOutcome {
+            each::Outcome {
                 set: 1,
                 skipped: 0,
                 failed: 1
