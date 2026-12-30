@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -158,25 +158,32 @@ fn by_path(archive: &Archive, ignore_top: bool) -> BTreeMap<PathBuf, &Entry> {
         .collect()
 }
 
-/// Whether two files of the same size hold the same.
+/// Whether two files hold the same, read a buffer at a time.
 fn same_contents(a: &Path, b: &Path) -> Result<bool, Error> {
+    let reading = |path: &Path| Error::io(format!("reading {}", path.display()));
     let open = |path: &Path| {
-        let file = File::open(path).map_err(Error::io(format!("reading {}", path.display())))?;
-        Ok(BufReader::new(file).bytes())
+        let file = File::open(path).map_err(reading(path))?;
+        Ok(BufReader::with_capacity(BLOCK, file))
     };
-    let (mut a_bytes, mut b_bytes) = (open(a)?, open(b)?);
+    let (mut a_file, mut b_file) = (open(a)?, open(b)?);
     loop {
-        let (x, y) = (a_bytes.next().transpose(), b_bytes.next().transpose());
-        let x = x.map_err(Error::io(format!("reading {}", a.display())))?;
-        let y = y.map_err(Error::io(format!("reading {}", b.display())))?;
-        if x != y {
+        let x = a_file.fill_buf().map_err(reading(a))?;
+        let y = b_file.fill_buf().map_err(reading(b))?;
+        // One read can return less than the other.
+        let both = x.len().min(y.len());
+        if x[..both] != y[..both] {
             return Ok(false);
         }
-        if x.is_none() {
-            return Ok(true);
+        if both == 0 {
+            return Ok(x.len() == y.len());
         }
+        a_file.consume(both);
+        b_file.consume(both);
     }
 }
+
+/// How much of a file is read at once, in bytes.
+const BLOCK: usize = 64 << 10;
 
 /// Whether `block` is a tar's first, which has no fixed bytes in the
 /// oldest form of it, but a sum of its own bytes in all.
@@ -280,6 +287,32 @@ mod tests {
 
     fn paths(entries: &[Entry]) -> Vec<&str> {
         entries.iter().map(|e| e.path.to_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_difference_is_found_anywhere_in_a_file_longer_than_a_buffer() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let long = vec![7; 2 * BLOCK + 10];
+        let a = file("a", &long);
+        assert!(same_contents(&a, &file("same", &long)).unwrap());
+        for at in [0, BLOCK - 1, BLOCK, long.len() - 1] {
+            let mut other = long.clone();
+            other[at] = 8;
+            assert!(!same_contents(&a, &file("b", &other)).unwrap(), "{at}");
+        }
+        for len in [0, BLOCK, long.len() - 1] {
+            let short = file("short", &long[..len]);
+            assert!(!same_contents(&a, &short).unwrap(), "{len}");
+            assert!(!same_contents(&short, &a).unwrap(), "{len}");
+        }
+        assert!(same_contents(&file("a0", b""), &file("b0", b"")).unwrap());
+        let gone = same_contents(&a, &dir.path().join("gone")).unwrap_err();
+        assert!(gone.to_string().contains("gone"), "{gone}");
     }
 
     #[test]
