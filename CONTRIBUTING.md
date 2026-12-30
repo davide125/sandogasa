@@ -59,10 +59,23 @@ forward: `Next patch`, `Next minor`, and `1.0` (the API work tracked in
 #216). An issue gets at most one, when it is filed if it is planned at
 all. At a release, the milestone it cuts is renamed to the version and
 closed, so closed milestones list what each release shipped. An issue
-that is not planned carries one label saying why instead: `blocked` (it
-waits on something outside this repository, which it names),
-`exploratory` (too large or undecided to plan yet) or `priority::low`
-(nothing waits on it).
+without a milestone carries a label saying why: `blocked` (it waits on
+something outside this repository, which it names), `exploratory` (too
+undecided to plan or size yet) or `priority::low` (nothing waits on it).
+
+**Priority and size** help decide what goes into a release. An issue
+with a milestone has a size, and a priority when it isn't a normal one:
+
+- `priority::high`: the release waits for it;
+- `priority::low`: nothing waits on it, so it is the first to move out
+  of a release that gets too full;
+- `size::small`: one tool, and nothing to decide;
+- `size::medium`: one pull request that needs a decision, a change to a
+  shared crate, or a test on real data;
+- `size::large`: a design first, or several pull requests.
+
+The size counts what an issue needs from the maintainers, in decisions,
+reviews and tests, not how much code it takes.
 
 Contributors only need the kind, and the forms set it. The rest is the
 maintainers' bookkeeping, done when an issue is filed or triaged;

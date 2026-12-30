@@ -570,11 +570,15 @@ General fedrq pitfalls (side tags, `@koji-src:`, `-F source`, `(none)`, `--force
   - The issue sweep also looks for unlabeled issues:
     `gh issue list --state all --json number,labels -q '[.[]|select(.labels|length==0)|.number]'`.
   - Background: on 2026-11-10, 35 issues from #1 to #123 had none.
-- **Give a new issue a milestone when it is filed, if it is planned for
-  a release**, or else one of the labels saying why not.
+- **Give a new issue a milestone and a size when it is filed, if it is
+  planned for a release**, or else one of the labels saying why not.
   CONTRIBUTING.md, "Issues and labels", has the milestones and labels
   and what each means, and RELEASING.md what happens to milestones at
   release time.
+  - Add `priority::high` or `priority::low` when the priority isn't
+    normal; a planned issue can have either.
+  - Propose the size and priority with the issue's text, for the human
+    to correct.
 - **When a commit implements or obsoletes a tracked issue that its own
   `Fixes #N` or `Resolves #N` does not close, close the issue in the
   same sitting**, rather than leaving it for the next sweep. Name the
