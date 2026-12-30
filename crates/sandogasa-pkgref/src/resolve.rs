@@ -56,10 +56,10 @@ pub trait Lookup: Send + Sync + fmt::Debug {
 /// it, so they answer for `bash` too, and for `c9s` they take in EPEL 9
 /// Next. A release with no EPEL is an error.
 ///
-/// A path is asked for under every directory the merges of `/usr` make
-/// one with its own, whichever it was typed with: `/usr/bin/ip`, as a
-/// machine with `/usr/sbin` merged into `/usr/bin` shows it, is
-/// `/usr/sbin/ip` in a release from before that merge.
+/// A path nothing ships is asked for under every directory the merges of
+/// `/usr` make one with its own, whichever it was typed with:
+/// `/usr/bin/ip`, as a machine with `/usr/sbin` merged into `/usr/bin`
+/// shows it, is `/usr/sbin/ip` in a release from before that merge.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FedrqLookup {
@@ -77,7 +77,10 @@ impl FedrqLookup {
     }
 
     /// The same lookup, of the packages built for `arch` (`x86_64`,
-    /// `aarch64`) instead of this machine's.
+    /// `aarch64`) instead of this machine's. It has to be an
+    /// architecture the release has repositories of, not whatever a
+    /// build's own name ends in: a `noarch` package is in every one's,
+    /// and an `i686` library in x86_64's.
     pub fn with_arch(mut self, arch: impl Into<String>) -> Self {
         self.arch = Some(arch.into());
         self
@@ -248,13 +251,11 @@ impl Default for Options {
 
 impl Lookup for FedrqLookup {
     fn providers(&self, release: &str, repos: Repos, what: &str) -> Result<Vec<Provider>, Error> {
-        self.query(release, repos)?
-            .providers(&operands(what))
-            .map_err(|source| Error::Fedrq {
-                release: release.to_string(),
-                what: what.to_string(),
-                source,
-            })
+        providers_of(&self.query(release, repos)?, what).map_err(|source| Error::Fedrq {
+            release: release.to_string(),
+            what: what.to_string(),
+            source,
+        })
     }
 }
 
@@ -361,11 +362,24 @@ const MERGED: &[&[&str]] = &[
     &["/usr/lib64/", "/lib64/"],
 ];
 
-/// What to ask about for `what`: a name as it is, a path as given and
-/// then under every directory the merges of `/usr` make one with its
-/// own ([`MERGED`]), whichever of them it was typed with.
-fn operands(what: &str) -> Vec<String> {
-    let mut paths = vec![what.to_string()];
+/// What answers to `what`: a name, or a path as it was given. Only a path
+/// nothing ships is asked about under the directories merged with its
+/// own, in a second query: a release from before a merge can have
+/// another file of the same name there. In CentOS Stream 10,
+/// `/usr/bin/sievec` is Dovecot's and `/usr/sbin/sievec` Cyrus's.
+fn providers_of(fedrq: &Fedrq, what: &str) -> Result<Vec<Provider>, sandogasa_fedrq::Error> {
+    let given = fedrq.providers(&[what])?;
+    if !given.is_empty() {
+        return Ok(given);
+    }
+    fedrq.providers(&merged_with(what))
+}
+
+/// The other paths of the file at `what`: under every directory the
+/// merges of `/usr` make one with its own ([`MERGED`]), whichever of
+/// them it was typed with. None for a name.
+fn merged_with(what: &str) -> Vec<String> {
+    let mut paths = Vec::new();
     let merged = MERGED.iter().find_map(|dirs| {
         let rest = dirs.iter().find_map(|dir| what.strip_prefix(dir))?;
         Some((dirs, rest))
@@ -375,7 +389,7 @@ fn operands(what: &str) -> Vec<String> {
     {
         for dir in dirs.iter() {
             let path = format!("{dir}{rest}");
-            if !paths.contains(&path) {
+            if path != what {
                 paths.push(path);
             }
         }
@@ -483,10 +497,10 @@ mod tests {
             binary("php-cli", "php", "1.el10", "CentOS"),
         ];
         assert_eq!(found(&c10s, "php-cli"), Found::BuiltFrom(strings(&["php"])));
-        // Asked by the Provide only the other one has, it is that one.
+        // Where no package has the name, it is the one providing it.
         let compat = [binary("php8.4-cli", "php8.4", "1.el10", "CentOS")];
         assert_eq!(
-            found(&compat, "php8.4-cli"),
+            found(&compat, "php-cli"),
             Found::BuiltFrom(strings(&["php8.4"]))
         );
         // A source package of the name still comes first.
@@ -762,45 +776,67 @@ mod tests {
     }
 
     #[test]
-    fn a_path_is_asked_about_under_every_directory_merged_with_its_own() {
-        assert_eq!(operands("zlib-devel"), ["zlib-devel"]);
-        // As typed first, then the rest: c10s ships `/usr/sbin/ip`, and
-        // c9s lists `/sbin/mount.nfs`.
-        assert_eq!(
-            operands("/usr/bin/ip"),
-            ["/usr/bin/ip", "/usr/sbin/ip", "/bin/ip", "/sbin/ip"]
-        );
-        assert_eq!(
-            operands("/usr/sbin/mount.nfs"),
-            [
+    fn a_path_has_others_under_every_directory_merged_with_its_own() {
+        // c10s ships `/usr/sbin/ip`, and c9s lists `/sbin/mount.nfs`.
+        for (what, others) in [
+            ("/usr/bin/ip", &["/usr/sbin/ip", "/bin/ip", "/sbin/ip"][..]),
+            (
                 "/usr/sbin/mount.nfs",
-                "/usr/bin/mount.nfs",
-                "/bin/mount.nfs",
-                "/sbin/mount.nfs"
-            ]
-        );
-        assert_eq!(
-            operands("/sbin/ip"),
-            ["/sbin/ip", "/usr/bin/ip", "/usr/sbin/ip", "/bin/ip"]
-        );
-        assert_eq!(
-            operands("/bin/sh"),
-            ["/bin/sh", "/usr/bin/sh", "/usr/sbin/sh", "/sbin/sh"]
-        );
-        // A library's directory is one with its own under `/usr` only.
-        assert_eq!(
-            operands("/usr/lib64/libz.so.1"),
-            ["/usr/lib64/libz.so.1", "/lib64/libz.so.1"]
-        );
-        assert_eq!(
-            operands("/lib/modules/6.12/vmlinuz"),
-            ["/lib/modules/6.12/vmlinuz", "/usr/lib/modules/6.12/vmlinuz"]
-        );
-        // What is under no merged directory is asked as it is, and so
-        // is a merged directory itself.
-        assert_eq!(operands("/etc/passwd"), ["/etc/passwd"]);
-        assert_eq!(operands("/usr/bin/"), ["/usr/bin/"]);
-        assert_eq!(operands("/usr/libexec/x"), ["/usr/libexec/x"]);
+                &["/usr/bin/mount.nfs", "/bin/mount.nfs", "/sbin/mount.nfs"],
+            ),
+            ("/sbin/ip", &["/usr/bin/ip", "/usr/sbin/ip", "/bin/ip"]),
+            ("/bin/sh", &["/usr/bin/sh", "/usr/sbin/sh", "/sbin/sh"]),
+            // A library's directory is one with its own under `/usr` only.
+            ("/usr/lib64/libz.so.1", &["/lib64/libz.so.1"]),
+            (
+                "/lib/modules/6.12/vmlinuz",
+                &["/usr/lib/modules/6.12/vmlinuz"],
+            ),
+            // What is under no merged directory has none, and nor has a
+            // merged directory itself, or a name.
+            ("/etc/passwd", &[]),
+            ("/usr/bin/", &[]),
+            ("/usr/libexec/x", &[]),
+            ("zlib-devel", &[]),
+        ] {
+            assert_eq!(merged_with(what), others, "{what}");
+        }
+    }
+
+    /// The other directories are asked only about a path nothing ships:
+    /// a file of the same name there is another package's.
+    #[test]
+    fn a_path_as_given_is_asked_about_before_the_merged_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fedrq");
+        let seen = dir.path().join("seen");
+        std::fs::write(
+            &script,
+            format!(
+                "echo \"$*\" >> '{}'\n\
+                 for a; do case $a in\n\
+                 /usr/bin/sievec) echo 'pigeonhole : testarch : dovecot : 1.el10 : CentOS';;\n\
+                 /usr/sbin/sievec) echo 'cyrus : testarch : cyrus-imapd : 1.el10 : CentOS';;\n\
+                 /usr/sbin/ip) echo 'iproute : testarch : iproute : 1.el10 : CentOS';;\n\
+                 esac; done\n",
+                seen.display()
+            ),
+        )
+        .unwrap();
+        let fedrq = Fedrq::for_branch("c10s").with_stand_in(&script);
+        let asked = |what: &str| {
+            std::fs::write(&seen, "").unwrap();
+            let sources = found(&providers_of(&fedrq, what).unwrap(), what);
+            let queries = std::fs::read_to_string(&seen).unwrap().lines().count();
+            (sources, queries)
+        };
+        let from = |source: &str| Found::BuiltFrom(strings(&[source]));
+        assert_eq!(asked("/usr/bin/sievec"), (from("dovecot"), 1));
+        assert_eq!(asked("/usr/sbin/sievec"), (from("cyrus-imapd"), 1));
+        assert_eq!(asked("/usr/bin/ip"), (from("iproute"), 2));
+        // A name, or a path with no other, is asked about once.
+        assert_eq!(asked("no-such-package"), (Found::Nothing, 1));
+        assert_eq!(asked("/etc/none"), (Found::Nothing, 1));
     }
 
     #[test]

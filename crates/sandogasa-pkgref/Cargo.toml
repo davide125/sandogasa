@@ -12,4 +12,5 @@ repository.workspace = true
 sandogasa-fedrq = { workspace = true }
 
 [dev-dependencies]
+sandogasa-fedrq = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }

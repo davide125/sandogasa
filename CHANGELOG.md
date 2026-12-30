@@ -184,9 +184,9 @@ the source package behind a file or a binary package for a release.
 - `resolve` asks a release's repositories through `fedrq`
   (`FedrqLookup`, behind the `Lookup` trait a test replaces), its own
   or EPEL's alone, for this machine's architecture or another one's
-  (`with_arch`). A path is asked for under every directory the `/usr`
-  merges make one with its own, whichever it was typed with:
-  `/usr/bin/ip` finds `iproute` in CentOS Stream 10, which ships
+  (`with_arch`). A path nothing ships is asked for under every
+  directory the `/usr` merges make one with its own, whichever it was
+  typed with: `/usr/bin/ip` finds `iproute` in CentOS Stream 10, which ships
   `/usr/sbin/ip`, and `/usr/sbin/mount.nfs` finds `nfs-utils` in
   CentOS Stream 9, which lists `/sbin/mount.nfs`. `found` reads an
   answer as a source package, the source packages that build the name,

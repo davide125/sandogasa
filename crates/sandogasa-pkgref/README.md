@@ -94,8 +94,8 @@ is asked alone, as its own branch (`epel10` for `c10s` and for `al10`,
 `epel10.1` for `al10.1`), so it has nothing for `bash`; a release EPEL
 is not built for is an error. A failed lookup is a `resolve::Error`.
 
-A path is asked for under every directory the merges of `/usr` make one
-with its own, in one query. `/usr/bin`, `/usr/sbin`, `/bin` and `/sbin`
+A path nothing ships is asked for again under every directory the merges
+of `/usr` make one with its own. `/usr/bin`, `/usr/sbin`, `/bin` and `/sbin`
 are one directory on a machine with every merge, so `/usr/bin/ip` finds
 `iproute` in CentOS Stream 10, which ships `/usr/sbin/ip`, and
 `/usr/sbin/mount.nfs` finds `nfs-utils` in CentOS Stream 9, which lists
@@ -105,7 +105,9 @@ and `/lib64`.
 `FedrqLookup::new()` asks about the packages built for this machine's
 architecture, and `with_arch("x86_64")` about another one's: a package
 built for that one alone, such as `grub2-efi-x64`, is in no repository
-an aarch64 machine reads.
+an aarch64 machine reads. It has to be an architecture the release has
+repositories of: not `noarch`, whose packages are in every one's, nor
+`i686`, whose libraries are in x86_64's.
 
 `resolve::found` reads an answer:
 
