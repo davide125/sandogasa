@@ -1616,6 +1616,28 @@ them before they were looked up.
 - **`debian/source/local-options` never ships.** dpkg-source
   excludes it from the generated source package by design, so
   recommending `unapply-patches` cannot affect anyone else's build.
+- **With `single-debian-patch`, changes to upstream's files are
+  committed directly** (`singlepatch.rs`, #449), and most advice about
+  patches is wrong. Tried on a toy package with dpkg on forky,
+  2026-12-30, where "reverted" means that the work tree lost the
+  committed change, not the source package built from it:
+
+  | Tree | Direct change after a build |
+  |---|---|
+  | The option alone, built repeatedly | kept |
+  | With `unapply-patches` too | reverted |
+  | With a quilt patch in `series` too | reverted |
+  | Generated patch deleted, `.pc` left | kept, then reverted by the next build |
+  | Generated patch and `.pc` deleted | kept |
+
+  dpkg unapplies after a build whatever quilt records as applied, if it
+  applied any patch before it or `unapply-patches` is set, and the
+  generated patch is among them.
+- **The generated patch says which kind of tree this is.** In a source
+  package from the archive `local-options` is missing, so a patch named
+  `debian-changes` in `series` without the option means that a direct
+  change stops the build there. A committed one with the option set is
+  the maintainer's choice, and not reported.
 - **An unpacked VCS tree records its upstream version nowhere.**
   There is no file to read it from, which is why the version check
   needs a `.deb` to compare the changelog against, and why the

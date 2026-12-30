@@ -313,6 +313,12 @@ const DPKG_SOURCE_QUILT: Citation = cite(Source::Man {
     under: Some("Format: 3.0 (quilt)"),
 });
 
+const DPKG_SOURCE_SINGLE: Citation = cite(Source::Man {
+    page: "dpkg-source",
+    section: 1,
+    under: Some("--single-debian-patch"),
+});
+
 const DPKG_SOURCE_UNAPPLY: Citation = cite(Source::Man {
     page: "dpkg-source",
     section: 1,
@@ -340,6 +346,7 @@ const TABLE: &[(&str, &[Citation])] = &[
                   at release; nothing documents it beyond those scripts",
         })],
     ),
+    ("changes-kept-in-git", &[DPKG_SOURCE_SINGLE, DEVREF_NMU]),
     (
         "copyright-holder-near-match",
         &[POLICY_COPYRIGHT, DFSG_AUTHOR_CHECK],
@@ -407,6 +414,7 @@ const TABLE: &[(&str, &[Citation])] = &[
             }),
         ],
     ),
+    ("generated-patch-left-over", &[DPKG_SOURCE_SINGLE]),
     (
         "installed-copy-differs",
         &[
@@ -487,6 +495,11 @@ const TABLE: &[(&str, &[Citation])] = &[
     ),
     ("standards-version-behind", &[POLICY_STANDARDS]),
     (
+        "unapply-reverts-direct-changes",
+        &[DPKG_SOURCE_SINGLE, DPKG_SOURCE_UNAPPLY],
+    ),
+    ("uncommitted-change-would-ship", &[DPKG_SOURCE_SINGLE]),
+    (
         "unscoped-lintian-override",
         // The manual ships with lintian, and there is no public copy
         // to link to, so the citation says where it is installed.
@@ -525,6 +538,7 @@ mod tests {
             include_str!("check.rs"),
             include_str!("copyright.rs"),
             include_str!("policychecklist.rs"),
+            include_str!("singlepatch.rs"),
         ];
         let code: String = sources
             .iter()

@@ -87,6 +87,24 @@ the sponsee has pushed newer commits. `--sponsor` asks for this and
 `--no-sponsor` turns it off, for example on a team's package whose last
 entry a colleague signed (Resolves #336).
 
+### dbranch check knows packages that keep their changes in git
+
+For a package that commits its changes to upstream's files directly and
+has `dpkg-source` record them in one generated patch
+(`single-debian-patch`), such as `anacron`, `dbranch check` said that a
+changed file would stop the build and belongs in a patch. It builds, and
+the maintainer wants no separate patch. `check` could also suggest
+`unapply-patches`, with which each build takes the committed changes out
+of the work tree.
+
+It no longer says either for these packages. Instead it lists files
+outside `debian/` that aren't committed, as a build puts them in the
+source package anyway, and warns when `unapply-patches` is set. For an
+NMU, it notes how the package keeps its changes and how to add a fix,
+both in the maintainer's repository and in a source package from the
+archive. It warns when a build has left the generated `debian-changes`
+patch in the tree, where it can be committed by mistake (Refs #449).
+
 ### New crate: sandogasa-rhel-jira
 
 `cpu-sig-tracker jira` knows what Red Hat expects of an issue for a

@@ -30,6 +30,7 @@ pub mod rebuild;
 pub mod rstdoc;
 pub mod salsaci;
 pub mod since;
+pub mod singlepatch;
 pub mod sponsor;
 pub mod ui;
 pub mod upstream;

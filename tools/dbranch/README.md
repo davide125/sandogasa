@@ -284,6 +284,20 @@ with a temporary directory as their home. One that fails while a package
 it depends on is missing here, or older than it asks for, gets a note
 rather than a blocker, as does one that gives no answer in 10 seconds.
 
+Some packages keep their changes to upstream's files directly in git and
+have `dpkg-source` record them all in one generated patch,
+`debian/patches/debian-changes` (`single-debian-patch` in
+`debian/source/options` or `local-options`). For these, `check` doesn't
+ask for a changed file to become a patch, or for `unapply-patches`,
+which would take the changes out of the work tree after a build: it warns
+when that is set. Such a build also takes along what isn't committed, so
+`check` lists the changed and untracked files outside `debian/`. It
+warns when a build has left the generated patch in the tree and it isn't
+committed, and tells how to remove it. For an NMU, a note says to change
+the file directly, one commit per fix. In a source package from the
+archive, which has the generated patch but may lack the option, the note
+names `dpkg-source --commit` instead.
+
 It also checks `debian/copyright` with the tools the `copyright` stage
 of `update` uses, but only reports: it doesn't edit the file or offer
 to. Each tool runs if it is installed, and a note names the ones that

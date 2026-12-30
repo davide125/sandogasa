@@ -827,21 +827,42 @@ pub fn override_findings(path: &str, text: &str) -> Vec<Finding> {
 ///
 /// gbp ships the fix as an example script, which is what the command
 /// points at rather than two hand-typed lines.
+///
+/// `kept_in_git` is a package with `single-debian-patch`, whose patches
+/// include one of all its committed changes: unapplying that one takes
+/// them out of the tree, so there the option is the mistake.
 pub fn unapply_findings(
     format: Option<&str>,
     has_patches: bool,
     local_options: Option<&str>,
     pc_ignored: bool,
+    kept_in_git: bool,
 ) -> Vec<Finding> {
-    if !has_patches || !format.is_some_and(|f| f.contains("3.0 (quilt)")) {
+    // A package that keeps its changes in git has a patch once it is
+    // built, if not before.
+    if !(has_patches || kept_in_git) || !format.is_some_and(|f| f.contains("3.0 (quilt)")) {
         return Vec::new();
     }
     let mut found = Vec::new();
-    let configured = local_options.is_some_and(|o| {
-        o.lines()
-            .any(|l| matches!(l.trim(), "unapply-patches" | "--unapply-patches"))
-    });
-    if !configured {
+    let configured =
+        local_options.is_some_and(|o| crate::singlepatch::sets_option(o, "unapply-patches"));
+    if configured && kept_in_git {
+        found.push(
+            Finding::new(
+                "unapply-reverts-direct-changes",
+                Severity::Warning,
+                "debian/source/local-options sets unapply-patches as well as \
+                 single-debian-patch, so after a build dpkg-source takes the \
+                 generated patch, and with it the changes committed in git, \
+                 out of the work tree again. To drop unapply-patches:"
+                    .into(),
+            )
+            .with_command(
+                "sed -i -E '/^(--)?unapply-patches$/d' debian/source/local-options".into(),
+            ),
+        );
+    }
+    if !configured && !kept_in_git {
         found.push(
             Finding::new(
                 "patches-left-applied-after-build",
@@ -1413,12 +1434,19 @@ pub fn run(opts: &CheckOptions, ui: &crate::ui::Ui) -> Result<Vec<Finding>, Stri
 
     ui.step("Compare debian/patches against the series file");
     let series_path = debian.join("patches/series");
+    let kept = kept_in_git(&debian);
+    let direct_changes = kept == Some(crate::singlepatch::KeptInGit::Option);
     if series_path.is_file() {
-        let series = read(&series_path)?;
+        let mut series = read(&series_path)?;
+        if direct_changes {
+            series = crate::singlepatch::without_generated(&series);
+        }
         findings.extend(patch_findings(
             &patch_states(&series, refuses_fuzz(&debian), ui, &opts.repo)?,
             quilt_records_applied(&opts.repo),
-            on_patch_queue,
+            // Popping them, the remedy for a patched tree, would take
+            // the direct changes with it.
+            on_patch_queue || direct_changes,
         ));
     }
 
@@ -1433,7 +1461,22 @@ pub fn run(opts: &CheckOptions, ui: &crate::ui::Ui) -> Result<Vec<Finding>, Stri
     findings.extend(copyright_findings(&opts.repo, ui));
 
     ui.step("Look for upstream changes that belong in a patch");
-    if debian.join("source/format").is_file()
+    if let Some(kept) = kept {
+        let control = std::fs::read_to_string(debian.join("control")).unwrap_or_default();
+        let generated = "debian/patches/debian-changes";
+        findings.extend(crate::singlepatch::findings(
+            kept,
+            crate::nmu::detect(&changelog, &control).is_some(),
+            opts.repo.join(generated).is_file()
+                && crate::git::rev_parse(&opts.repo, "HEAD").is_some()
+                && !crate::git::tree_has_path(&opts.repo, "HEAD", generated),
+        ));
+    }
+    if direct_changes {
+        findings.extend(crate::singlepatch::uncommitted_findings(&git_changed(
+            &opts.repo, ui,
+        )));
+    } else if debian.join("source/format").is_file()
         && std::fs::read_to_string(debian.join("source/format"))
             .is_ok_and(|f| f.trim_start().starts_with("3.0 (quilt)"))
     {
@@ -1463,6 +1506,7 @@ pub fn run(opts: &CheckOptions, ui: &crate::ui::Ui) -> Result<Vec<Finding>, Stri
             .ok()
             .as_deref(),
         pc_is_ignored(&opts.repo),
+        direct_changes,
     ));
 
     ui.step("Check that something runs the installed programs");
@@ -1780,6 +1824,8 @@ fn git_changed(repo: &std::path::Path, ui: &crate::ui::Ui) -> Vec<String> {
     out.lines()
         // Porcelain v1: two status columns, a space, then the path.
         .filter_map(|l| l.get(3..))
+        // A renamed file has both names.
+        .flat_map(|p| p.split(" -> "))
         .map(|p| p.trim_matches('"').to_string())
         .collect()
 }
@@ -1825,6 +1871,19 @@ fn quilt_records_applied(repo: &std::path::Path) -> bool {
 fn refuses_fuzz(debian: &std::path::Path) -> bool {
     std::fs::read_to_string(debian.join("source/format"))
         .is_ok_and(|format| format.trim() == "3.0 (quilt)")
+}
+
+/// Whether the `3.0 (quilt)` package keeps its changes in git.
+fn kept_in_git(debian: &std::path::Path) -> Option<crate::singlepatch::KeptInGit> {
+    if !refuses_fuzz(debian) {
+        return None;
+    }
+    let text = |file: &str| std::fs::read_to_string(debian.join(file)).unwrap_or_default();
+    crate::singlepatch::detect(
+        &text("source/options"),
+        &text("source/local-options"),
+        &text("patches/series"),
+    )
 }
 
 /// Whether `debian/patches/series` lists a patch.
@@ -3790,7 +3849,7 @@ mod tests {
         // fnlfmt's state: 3.0 (quilt) with patches and no
         // local-options, so dpkg-source applies them at build and
         // never puts them back.
-        let found = unapply_findings(Some("3.0 (quilt)\n"), true, None, true);
+        let found = unapply_findings(Some("3.0 (quilt)\n"), true, None, true, false);
         assert_eq!(names(&found), ["patches-left-applied-after-build"]);
         assert_eq!(found[0].severity, Severity::Warning);
         // A command that can be read and run, not a path to a
@@ -3808,14 +3867,15 @@ mod tests {
     #[test]
     fn a_package_that_already_sets_it_is_quiet() {
         let opts = "unapply-patches\nabort-on-upstream-changes\n";
-        assert!(unapply_findings(Some("3.0 (quilt)\n"), true, Some(opts), true).is_empty());
+        assert!(unapply_findings(Some("3.0 (quilt)\n"), true, Some(opts), true, false).is_empty());
         // dpkg's own long spelling counts too.
         assert!(
             unapply_findings(
                 Some("3.0 (quilt)\n"),
                 true,
                 Some("--unapply-patches\n"),
-                true
+                true,
+                false
             )
             .is_empty()
         );
@@ -3824,10 +3884,10 @@ mod tests {
     #[test]
     fn the_question_only_arises_for_a_quilt_package_with_patches() {
         // Nothing to apply, so nothing is left applied.
-        assert!(unapply_findings(Some("3.0 (quilt)\n"), false, None, true).is_empty());
+        assert!(unapply_findings(Some("3.0 (quilt)\n"), false, None, true, false).is_empty());
         // A native package has no patch system at all.
-        assert!(unapply_findings(Some("3.0 (native)\n"), true, None, true).is_empty());
-        assert!(unapply_findings(None, true, None, true).is_empty());
+        assert!(unapply_findings(Some("3.0 (native)\n"), true, None, true, false).is_empty());
+        assert!(unapply_findings(None, true, None, true, false).is_empty());
     }
 
     #[test]
@@ -3836,6 +3896,7 @@ mod tests {
             Some("3.0 (quilt)\n"),
             true,
             Some("unapply-patches\n"),
+            false,
             false,
         );
         assert_eq!(names(&found), ["pc-directory-not-ignored"]);
