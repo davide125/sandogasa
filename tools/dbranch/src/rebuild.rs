@@ -785,6 +785,7 @@ pub fn fixup(
                 remote,
                 fetched.as_deref(),
                 RestoreFor::Fixup,
+                &mut None,
             )?;
             continue;
         }
@@ -814,10 +815,30 @@ pub fn fixup(
 /// plain new-upstream Debian version (no `~codename+N` suffix) and the
 /// build suite (testing/unstable) is decoupled from the changelog
 /// distribution.
+///
+/// When it restored an earlier import, it ends by saying what of that
+/// is still to be published, also when a stage failed: only then is it
+/// known what the stages pushed, and where.
 pub fn update(
     ui: &Ui,
     repo: &Path,
     opts: &UpdateOptions,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut restored = None;
+    let result = update_stages(ui, repo, opts, &mut restored);
+    if let Some(restored) = restored {
+        note_unpublished(ui, repo, &restored);
+    }
+    result
+}
+
+/// The stages of [`update`]. `restored` is set once the import stage
+/// starts restoring an earlier import.
+fn update_stages(
+    ui: &Ui,
+    repo: &Path,
+    opts: &UpdateOptions,
+    restored: &mut Option<Restored>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Uploading to the dput default (the Debian archive) or to Debusine
     // needs a Debian host — Ubuntu's dput doesn't understand the
@@ -988,6 +1009,7 @@ pub fn update(
             opts.upstream_version.as_deref(),
             &opts.urgency,
             opts.assume_yes,
+            restored,
         )?;
     } else if opts.stages.any_tail() {
         ensure_on_branch(ui, repo, &branch)?;
@@ -1391,6 +1413,7 @@ fn import_stage(
     upstream_version: Option<&str>,
     urgency: &str,
     assume_yes: bool,
+    restored: &mut Option<Restored>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     ensure_on_branch(ui, repo, branch)?;
     // Packaged from upstream's git: merge the release tag instead of
@@ -1402,7 +1425,7 @@ fn import_stage(
     // linked to upstream's tag the same way.
     fetch_upstream_vcs_tags(ui, repo, branch, remote, fetched)?;
     let purpose = RestoreFor::Update { assume_yes };
-    restore_upstream(ui, repo, branch, remote, fetched, purpose)?;
+    restore_upstream(ui, repo, branch, remote, fetched, purpose, restored)?;
     ui.step(&format!("Import the new upstream release onto {branch}"));
     if import_orig(ui, repo)? == Import::Earlier {
         return Ok(());
@@ -2153,6 +2176,21 @@ enum RestoreFor {
     Update { assume_yes: bool },
 }
 
+/// An earlier upstream import that `dbranch update` restored here, for
+/// [`note_unpublished`].
+#[derive(Debug)]
+struct Restored {
+    /// The packaging remote, which lacked it too.
+    remote: Option<String>,
+    version: String,
+    tag: String,
+    /// The upstream branch's name.
+    upstream: String,
+    /// How its `pristine-tar` entries' names begin, when gbp.conf turns
+    /// that on.
+    entries: Option<String>,
+}
+
 /// Restore what the top changelog version's upstream import left out
 /// of this repository: the upstream tag, the upstream branch at it, and
 /// the `pristine-tar` entry for the orig tarball, without touching the
@@ -2181,7 +2219,9 @@ enum RestoreFor {
 ///
 /// From `update` (`purpose`), before the next upstream is imported on
 /// top, it asks first (see [`RestoreFor`]). `fetched` is the remote
-/// this run has fetched, which is not fetched again.
+/// this run has fetched, which is not fetched again. `restored` is set
+/// before anything is made, so that it tells of a restore that failed
+/// halfway too.
 fn restore_upstream(
     ui: &Ui,
     repo: &Path,
@@ -2189,6 +2229,7 @@ fn restore_upstream(
     remote: Option<&str>,
     fetched: Option<&str>,
     purpose: RestoreFor,
+    restored: &mut Option<Restored>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (package, version) = top_package_version(repo)?;
     if !version.contains('-') || upstream::detect(repo, None)?.is_some() {
@@ -2298,12 +2339,6 @@ fn restore_upstream(
         (None, Some(r)) if pushed_elsewhere => format!(" --remote {r}"),
         (None, Some(_)) => String::new(),
     };
-    // The branches the tag stage would push somewhere else.
-    let branches = match (pushed_elsewhere, pristine_tar) {
-        (false, _) => String::new(),
-        (true, true) => format!("{upstream} pristine-tar"),
-        (true, false) => upstream.clone(),
-    };
     let assume_yes = match purpose {
         RestoreFor::Fixup => false,
         RestoreFor::Update { assume_yes } => assume_yes,
@@ -2326,6 +2361,14 @@ fn restore_upstream(
             return Ok(());
         }
     }
+
+    *restored = Some(Restored {
+        remote: remote.clone(),
+        version: upstream_version.clone(),
+        tag: tag.clone(),
+        upstream: upstream.clone(),
+        entries: pristine_tar.then(|| prefix.clone()),
+    });
 
     let needs_orig = commit.is_none() || tag_commit.is_none() || !has_pristine_tar;
     let orig = match needs_orig {
@@ -2363,7 +2406,7 @@ fn restore_upstream(
              leaving {branch} alone"
         ));
         ui.run_required(&plan::gbp_import_orig_no_merge_argv(&orig), repo)?;
-        restored_note(purpose, &flag, remote.as_deref(), &tag, true, &branches);
+        restored_note(purpose, &flag);
         return Ok(());
     };
     let date = git::commit_date_raw(repo, &commit).ok_or("no commit date")?;
@@ -2407,53 +2450,111 @@ fn restore_upstream(
         ));
         ui.run_required(&plan::pristine_tar_commit_argv(orig, &tag, &date), repo)?;
     }
-    restored_note(
-        purpose,
-        &flag,
-        remote.as_deref(),
-        &tag,
-        tag_commit.is_none(),
-        &branches,
-    );
+    restored_note(purpose, &flag);
     Ok(())
 }
 
-/// What [`restore_upstream`] says once it has restored, on either path:
-/// how to publish what it made. `flag` is `--remote` for the tag stage
-/// to push there, `remote` the one looked at, `tagged` whether `tag` was
-/// made, and `branches` those the tag stage pushes to another remote.
-fn restored_note(
-    purpose: RestoreFor,
-    flag: &str,
-    remote: Option<&str>,
-    tag: &str,
-    tagged: bool,
-    branches: &str,
-) {
-    match purpose {
-        RestoreFor::Fixup => eprintln!(
+/// How to publish what `dbranch fixup` restored, which pushes nothing
+/// itself. `flag` is `--remote` for the tag stage to push there. An
+/// `update` says it at its end ([`note_unpublished`]).
+fn restored_note(purpose: RestoreFor, flag: &str) {
+    if purpose == RestoreFor::Fixup {
+        eprintln!(
             "note: to publish them, and the Debian tag if it is missing too: \
              dbranch update --stage tag{flag}"
-        ),
-        RestoreFor::Update { .. } if !branches.is_empty() => {
-            let push = remote.unwrap_or("<remote>");
-            let tag = match tagged {
-                true => format!(" tag {tag}"),
-                false => String::new(),
-            };
-            eprintln!("note: to publish them on {push}: git push {push} {branches}{tag}")
-        }
-        // The new release's push takes the branches along, but only its
-        // own tags.
-        RestoreFor::Update { .. } if tagged => {
-            let push = remote.unwrap_or("<remote>");
-            eprintln!(
-                "note: the tag stage pushes the branches with the new release, but \
-                 not {tag}: git push {push} tag {tag}"
-            )
-        }
-        RestoreFor::Update { .. } => {}
+        )
     }
+}
+
+/// Say what of a restored import the packaging remote still lacks, and
+/// the command that publishes it. The remote is asked, as what the run
+/// pushed, and where, depends on its stages, a `pushRemote`, whose
+/// release it is, and how far it came.
+fn note_unpublished(ui: &Ui, repo: &Path, restored: &Restored) {
+    let version = &restored.version;
+    if ui.dry_run {
+        eprintln!(
+            "note: a real run ends with the command that publishes what the packaging \
+             remote then still lacks of upstream {version}'s import"
+        );
+        return;
+    }
+    let refs = restored.remote.as_ref().and_then(|remote| {
+        ui.step(&format!(
+            "Ask {remote} what it still lacks of upstream {version}'s import"
+        ));
+        let argv = ["git", "ls-remote", remote].map(String::from);
+        match crate::check::query_harmless(ui, &argv, repo) {
+            Ok((0, out, _)) => Some(crate::archivecheck::remote_refs(&out)),
+            _ => {
+                eprintln!("warning: {remote} could not be asked what it has");
+                None
+            }
+        }
+    });
+    let unpublished = unpublished_refs(repo, restored, &refs.unwrap_or_default());
+    if unpublished.is_empty() {
+        return;
+    }
+    let remote = restored.remote.as_deref().unwrap_or("<remote>");
+    let lacks = match &restored.remote {
+        Some(remote) => format!("{remote} still lacks"),
+        None => "no remote has".to_string(),
+    };
+    eprintln!(
+        "note: {lacks} part of upstream {version}'s import; to publish it: \
+         git push {remote} {}",
+        crate::ui::command_line(&unpublished)
+    );
+}
+
+/// What of a restored import is here and not in `refs`, a remote's, as
+/// `git push` arguments. A branch there counts when it has the import,
+/// whatever else either has; a commit this repository doesn't have
+/// can't be looked into, and doesn't. A branch the new import has moved
+/// on is pushed only up to the restored one, as the new release is the
+/// tag stage's to publish.
+fn unpublished_refs(
+    repo: &Path,
+    restored: &Restored,
+    refs: &std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut unpublished = Vec::new();
+    let commit = git::rev_parse(repo, &format!("refs/tags/{}^{{commit}}", restored.tag));
+    if let Some(commit) = &commit {
+        let has = |rev: &str| git::is_ancestor(repo, commit, rev);
+        let ours = format!("refs/heads/{}", restored.upstream);
+        if has(&ours) && !refs.get(&ours).is_some_and(|theirs| has(theirs)) {
+            unpublished.push(match git::rev_parse(repo, &ours).as_ref() == Some(commit) {
+                true => restored.upstream.clone(),
+                false => format!("{}^{{commit}}:{ours}", restored.tag),
+            });
+        }
+    }
+    if let Some(prefix) = &restored.entries {
+        let entries = |rev: &str| -> Vec<String> {
+            let mut names = git::top_level_names(repo, rev);
+            names.retain(|name| name.starts_with(prefix));
+            names
+        };
+        let pristine_tar = "refs/heads/pristine-tar";
+        let theirs = refs.get(pristine_tar).map(|rev| entries(rev));
+        let theirs = theirs.unwrap_or_default();
+        let ours = entries(pristine_tar);
+        if ours.iter().any(|e| !theirs.contains(e)) {
+            let added = git::last_commit_on(repo, pristine_tar, &ours);
+            unpublished.push(match added {
+                Some(added) if git::rev_parse(repo, pristine_tar).as_ref() != Some(&added) => {
+                    format!("{added}:{pristine_tar}")
+                }
+                _ => "pristine-tar".to_string(),
+            });
+        }
+    }
+    if commit.is_some() && !refs.contains_key(&format!("refs/tags/{}", restored.tag)) {
+        unpublished.extend(["tag".to_string(), restored.tag.clone()]);
+    }
+    unpublished
 }
 
 /// The orig tarball to restore from: the archive's, downloaded and

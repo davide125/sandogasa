@@ -527,8 +527,9 @@ when something is missing here and on the remote, the stage lists it
 and offers to restore it first, as `fixup` does; it asks at a terminal
 (default yes) and restores under `--yes`. Without a terminal it stops,
 naming `dbranch fixup`; declined, the import goes on with a warning.
-The tag stage then pushes the restored branches with the new release,
-and prints the `git push <remote> tag <tag>` the restored tag needs.
+At the end of the run, or when a stage stops it, `update` asks the
+packaging remote what it still lacks of the restored import, and prints
+the `git push` that publishes just that, without the new release.
 
 When uscan finds nothing newer than the top changelog version (`gbp
 import-orig` exits with status 4), the import stage checks the tags.

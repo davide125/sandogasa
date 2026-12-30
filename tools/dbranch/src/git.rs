@@ -455,6 +455,18 @@ pub fn top_level_names(repo: &Path, rev: &str) -> Vec<String> {
     }
 }
 
+/// The last commit in `rev`'s history that changed one of `paths`.
+pub fn last_commit_on(repo: &Path, rev: &str, paths: &[String]) -> Option<String> {
+    let out = Command::new("git")
+        .args(["log", "-1", "--no-show-signature", "--format=%H", rev, "--"])
+        .args(paths)
+        .current_dir(repo)
+        .output()
+        .ok()?;
+    let commit = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !commit.is_empty()).then_some(commit)
+}
+
 /// Write the tree of `rev` without its top-level directories `names`
 /// to `repo`'s objects, and return its id.
 pub fn write_tree_without(repo: &Path, rev: &str, names: &[&str]) -> Option<String> {

@@ -226,7 +226,7 @@ fn in_unstable(rmadison: &str, source: &str) -> Result<Option<ao::ArchiveSource>
 }
 
 /// The refs `git ls-remote` lists, by name.
-fn remote_refs(out: &str) -> BTreeMap<String, String> {
+pub(crate) fn remote_refs(out: &str) -> BTreeMap<String, String> {
     out.lines()
         .filter_map(|line| line.split_once('\t'))
         .filter(|(_, name)| name.starts_with("refs/"))

@@ -87,6 +87,18 @@ and EPEL both end their releases so. `Origin::docs` gives where the
 project is documented: the SIG's page under <https://sigs.centos.org/>,
 or EPEL's documentation.
 
+### dbranch update says how to publish a restored import at the end
+
+When `dbranch update` restored a missing upstream import, it said right
+away how to publish it, before it was known what the rest of the run
+would push. With a fork as the branch's `pushRemote`, `--stage
+import,tag --remote origin` told you to push the upstream branch and
+`pristine-tar` by hand, although its tag stage did so.
+
+It now asks the packaging remote at the end of the run, or when a stage
+stops it, and prints the `git push` for just what is still missing
+there. When nothing is, it prints nothing (Resolves #445).
+
 ### cpu-sig-tracker sync-updates gets past a CVE source that is stuck
 
 `cpu-sig-tracker sync-updates` stopped for good, without a word, when a

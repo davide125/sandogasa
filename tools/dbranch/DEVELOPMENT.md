@@ -279,7 +279,13 @@ timestamp in the same session.
     upstream commit on the upstream branch as it is (#384). Its tag
     stage pushes only the new release's tags, so the restored one is
     printed as a `git push` rather than added to that push, which
-    stays what a release consists of.
+    stays what a release consists of;
+  - `update` prints that `git push` when it ends, also after a failure,
+    from what `git ls-remote` says the packaging remote has (#445).
+    Working it out beforehand went wrong twice: what gets pushed, and
+    where, depends on the stages, `--remote`, a `pushRemote`, whether
+    the import wrote an NMU entry, and where the run stops. `fixup`
+    pushes nothing, so it names the tag stage right away.
 - **"Up to date" from uscan is told apart by the tags** (#386).
   `gbp import-orig --uscan` exits with `ExitCodes.uscan_up_to_date`
   (4, gbp 0.9.43, import-orig only) when uscan finds nothing newer than

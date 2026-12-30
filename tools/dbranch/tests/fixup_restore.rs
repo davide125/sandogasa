@@ -175,6 +175,9 @@ fn stubs(state: &Path) -> tempfile::TempDir {
     // uscan finds nothing newer.
     let up_to_date = state.join("up-to-date");
     let up_to_date = up_to_date.display();
+    // With `makes-refs`, the restore's commands make what they would.
+    let makes_refs = state.join("makes-refs");
+    let makes_refs = makes_refs.display();
     for name in ["debuild", "dh", "dput", "gbp", "pristine-tar", "uscan"] {
         sandogasa_config::test_support::install_stand_in(
             &dir.path().join(name),
@@ -182,7 +185,19 @@ fn stubs(state: &Path) -> tempfile::TempDir {
                 "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n\
                  echo \"{name} $* [$GIT_AUTHOR_DATE]\" >> {calls}\n\
                  if [ \"$1\" = import-orig ] && [ -e {up_to_date} ]; then \
-                 echo 'gbp:info: package is up to date, nothing to do.'; exit 4; fi\n"
+                 echo 'gbp:info: package is up to date, nothing to do.'; exit 4; fi\n\
+                 [ -e {makes_refs} ] || exit 0\n\
+                 case \"$1 $2\" in\n\
+                 'import-orig --uscan') [ -e {makes_refs}-anew ] || exit 0\n\
+                 for b in upstream pristine-tar; do\n\
+                 git branch -f $b $(git commit-tree -m 2.0 -p $b $b^{{tree}})\n\
+                 done;;\n\
+                 'import-orig --no-merge') git tag upstream/1.0 upstream;;\n\
+                 'commit ../damo_1.0.orig.tar.gz')\n\
+                 blob=$(echo x | git hash-object -w --stdin)\n\
+                 tree=$(printf '100644 blob %s\\t%s\\n' $blob damo_1.0.orig.tar.gz.id | git mktree)\n\
+                 git branch -f pristine-tar $(git commit-tree -m x $tree);;\n\
+                 esac\n"
             ),
         );
     }
@@ -198,7 +213,7 @@ fn stubs(state: &Path) -> tempfile::TempDir {
             );
         }
     }
-    for tool in ["git", "tar", "gzip", "env"] {
+    for tool in ["git", "tar", "gzip", "env", "rm"] {
         std::os::unix::fs::symlink(which(tool), dir.path().join(tool)).unwrap();
     }
     // The archive, for a test that writes what rmadison and the .dsc say.
@@ -547,8 +562,7 @@ fn what_is_restored_is_published_where_it_was_missing_not_on_a_fork() {
         (&["fixup"][..], "dbranch update --stage tag --remote origin"),
         (
             &["update", "--stage", "import", "--yes"],
-            "note: to publish them on origin: git push origin upstream pristine-tar \
-             tag upstream/1.0",
+            "to publish it: git push origin upstream tag upstream/1.0",
         ),
     ] {
         let dir = fixture();
@@ -740,11 +754,6 @@ fn an_update_with_yes_restores_the_last_import_then_imports() {
     let restored = calls.find("pristine-tar commit").expect(&calls);
     let imported = calls.find("gbp import-orig --uscan").expect(&calls);
     assert!(restored < imported, "{calls}");
-    // The release's push leaves the old tag out, so it is named.
-    assert!(
-        out.contains("not upstream/1.0: git push origin tag upstream/1.0"),
-        "{out}"
-    );
 }
 
 #[test]
@@ -759,6 +768,131 @@ fn an_update_dry_run_narrates_the_restore_before_the_import() {
     let import = out.find("gbp import-orig --uscan").expect(&out);
     assert!(tag < import, "{out}");
     assert!(calls.is_empty(), "{calls}");
+    assert!(
+        out.contains("note: a real run ends with the command"),
+        "{out}"
+    );
+}
+
+/// An incomplete import, whose restore makes the refs it should, with
+/// the Debian tag made already, and a fork `main` is pushed to.
+fn incomplete_with_a_fork() -> tempfile::TempDir {
+    let dir = fixture();
+    merge_upstream(&dir, "Update upstream source from tag 'upstream/1.0'");
+    std::fs::write(dir.path().join("makes-refs"), "").unwrap();
+    let p = &dir.path().join("pkg");
+    git(p, &["tag", "debian/1.0-1"]);
+    git(dir.path(), &["init", "-q", "--bare", "fork.git"]);
+    let fork = dir.path().join("fork.git");
+    git(p, &["remote", "add", "fork", fork.to_str().unwrap()]);
+    git(p, &["config", "branch.main.pushRemote", "fork"]);
+    dir
+}
+
+/// The command that publishes all of the import on `origin`.
+const PUBLISH_ALL: &str = "note: origin still lacks part of upstream 1.0's import; to \
+                           publish it: git push origin upstream pristine-tar tag upstream/1.0";
+
+#[test]
+fn an_update_ends_with_what_its_push_left_unpublished() {
+    // Pushed to the fork: origin has nothing of it.
+    let dir = incomplete_with_a_fork();
+    let (ok, out, _) = run(&dir, "update", &["--stage", "import,tag", "--yes"]);
+    assert!(ok, "{out}");
+    let pushed = out.find("fork.git").expect(&out);
+    assert!(out.find(PUBLISH_ALL).expect(&out) > pushed, "{out}");
+
+    // Pushed to origin, which has all of it then.
+    let dir = incomplete_with_a_fork();
+    let args = ["--stage", "import,tag", "--yes", "--remote", "origin"];
+    let (ok, out, _) = run(&dir, "update", &args);
+    assert!(ok, "{out}");
+    assert!(out.contains("remote.git"), "{out}");
+    assert!(!out.contains("still lacks part"), "{out}");
+    let refs = git_out(&dir.path().join("remote.git"), &["show-ref"]).unwrap();
+    assert!(refs.contains("refs/tags/upstream/1.0"), "{refs}");
+
+    // No tag stage, so nothing is pushed.
+    let dir = incomplete_with_a_fork();
+    let (ok, out, _) = update(&dir, &["--yes", "--remote", "origin"]);
+    assert!(ok, "{out}");
+    assert!(out.contains(PUBLISH_ALL), "{out}");
+}
+
+#[test]
+fn an_update_of_an_nmu_says_how_to_publish_what_it_restored() {
+    // Its tag stage pushes nothing.
+    let dir = incomplete_with_a_fork();
+    let p = &dir.path().join("pkg");
+    let changelog = std::fs::read_to_string(p.join("debian/changelog")).unwrap();
+    let nmu = changelog
+        .replace("1.0-1", "1.0-1.1")
+        .replace("Initial release.", "Non-maintainer upload.")
+        .replace("T <t@x>", "N <n@x>");
+    std::fs::write(p.join("debian/changelog"), format!("{nmu}\n{changelog}")).unwrap();
+    git(p, &["commit", "-qam", "NMU"]);
+    git(p, &["tag", "debian/1.0-1.1"]);
+    let args = ["--stage", "import,tag", "--yes", "--remote", "origin"];
+    let (ok, out, _) = run(&dir, "update", &args);
+    assert!(ok, "{out}");
+    assert!(out.contains("an NMU's release is not pushed"), "{out}");
+    assert!(out.contains(PUBLISH_ALL), "{out}");
+}
+
+#[test]
+fn an_update_that_stops_after_the_restore_says_how_to_publish_it() {
+    // The stand-in for gbp makes no Debian tag, which stops the run.
+    let dir = incomplete_with_a_fork();
+    let p = &dir.path().join("pkg");
+    git(p, &["tag", "-d", "debian/1.0-1"]);
+    let args = ["--stage", "import,tag", "--yes", "--remote", "origin"];
+    let (ok, out, _) = run(&dir, "update", &args);
+    assert!(!ok, "{out}");
+    let note = out.find(PUBLISH_ALL).expect(&out);
+    assert!(
+        note < out.find("gbp tag did not make").expect(&out),
+        "{out}"
+    );
+}
+
+#[test]
+fn only_what_the_packaging_remote_lacks_is_named() {
+    // Someone pushed the upstream branch, and no more.
+    let dir = incomplete_with_a_fork();
+    let p = &dir.path().join("pkg");
+    let upstream = format!("{}:refs/heads/upstream", upstream_commit(&dir));
+    git(p, &["push", "-q", "origin", &upstream]);
+    let (ok, out, _) = update(&dir, &["--yes"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("git push origin pristine-tar tag upstream/1.0"),
+        "{out}"
+    );
+
+    // The new upstream, imported on top, isn't published along with it.
+    let dir = incomplete_with_a_fork();
+    std::fs::write(dir.path().join("makes-refs-anew"), "").unwrap();
+    let p = &dir.path().join("pkg");
+    let (ok, out, _) = update(&dir, &["--yes"]);
+    assert!(ok, "{out}");
+    let entry = git_out(p, &["rev-parse", "pristine-tar^"]).unwrap();
+    let publish = format!(
+        "git push origin 'upstream/1.0^{{commit}}:refs/heads/upstream' \
+         {entry}:refs/heads/pristine-tar tag upstream/1.0"
+    );
+    assert!(out.contains(&publish), "{out}");
+
+    // With no remote at all, there is none to ask.
+    let dir = incomplete_with_a_fork();
+    let p = &dir.path().join("pkg");
+    git(p, &["remote", "remove", "origin"]);
+    git(p, &["remote", "remove", "fork"]);
+    let (ok, out, _) = update(&dir, &["--yes"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("note: no remote has part of") && out.contains("git push <remote> upstream"),
+        "{out}"
+    );
 }
 
 /// The fixture with its upstream 1.0 import complete: tag, upstream
@@ -900,6 +1034,7 @@ fn an_update_on_a_complete_import_just_imports() {
 fn an_update_that_imports_the_last_upstream_afresh_names_its_tag_push() {
     // No merge names the tag, so the restore imports the tarball.
     let dir = fixture();
+    std::fs::write(dir.path().join("makes-refs"), "").unwrap();
     let p = &dir.path().join("pkg");
     git(p, &["branch", "upstream", "main~2"]);
     let (ok, out, calls) = update(&dir, &["--yes"]);
@@ -908,7 +1043,7 @@ fn an_update_that_imports_the_last_upstream_afresh_names_its_tag_push() {
     let imported = calls.find("gbp import-orig --uscan").expect(&calls);
     assert!(restored < imported, "{calls}");
     assert!(
-        out.contains("not upstream/1.0: git push origin tag upstream/1.0"),
+        out.contains("git push origin upstream tag upstream/1.0"),
         "{out}"
     );
     // And fixup says how to publish it, too.
