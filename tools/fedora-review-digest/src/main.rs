@@ -10,6 +10,8 @@ use sandogasa_config::{ConfigFile, identity};
 use fedora_review_digest::bugzilla::{self, Verdict};
 use fedora_review_digest::checklist::{self, Item, Mark, Resolution, ReviewedIssue};
 use fedora_review_digest::review::{Generator, Issue, Review};
+use fedora_review_digest::service::Found;
+use fedora_review_digest::service::linked::Current;
 use fedora_review_digest::service::record::Record;
 use fedora_review_digest::{config, cratesio, hackage, pyp2spec, pypi, runner, service};
 use sandogasa_bugzilla::BzClient;
@@ -393,23 +395,45 @@ fn cmd_run(args: &RunArgs) -> Result<(), String> {
     run(&digest, false).map(|text| print!("{text}"))
 }
 
-/// Whether the reviewer says that the package is still the one the review
-/// service built, which nothing checks. Not asked under `-y`, where it
-/// counts as no.
-fn still_current(review: &Review, opts: &DigestOpts) -> bool {
-    eprintln!(
-        "note: this is the review service's build of {} {}, reported {}. Compare its spec \
-         with the one linked on the bug.",
+/// What keeps the review from covering the package's current files, when
+/// something does. The files on the bug, compared with the build's, tell
+/// when they are the same; otherwise the reviewer does, to `confirm`,
+/// which Enter answers with no.
+fn not_current(
+    review: &Review,
+    found: Current,
+    confirm: &mut dyn FnMut(&str) -> bool,
+) -> Option<String> {
+    let build = format!(
+        "the review service's build of {} {}, reported {}",
         review.spec.name,
         review.spec.version,
         review.service_date.as_deref().unwrap_or("earlier")
     );
-    !opts.yes
-        && sandogasa_cli::confirm(
-            "Are the spec and SRPM on the bug still the ones it built?",
-            false,
-        )
-        .unwrap_or(false)
+    let (question, why) = match found {
+        Current::Same => {
+            eprintln!("The spec and SRPM on the bug are the same as in {build}.");
+            return None;
+        }
+        Current::Different { what, details } => {
+            eprintln!("This is {build}, but {what}:\n{details}");
+            (
+                "Does this review still hold for the package on the bug?",
+                what,
+            )
+        }
+        Current::Unknown(why) => {
+            eprintln!(
+                "note: this is {build}. It could not be compared with the package on the bug: \
+                 {why}. A manual comparison is needed."
+            );
+            (
+                "Are the spec and SRPM on the bug still the ones it built?",
+                "the spec and SRPM may have changed since".to_string(),
+            )
+        }
+    };
+    (!confirm(question)).then_some(why)
 }
 
 /// The issue that keeps a review from the service from being approved
@@ -427,12 +451,12 @@ fn stale_issue(review: &Review, since: &str) -> Issue {
 }
 
 /// The issue that keeps a review from the service from being approved
-/// until the reviewer has looked at the package themselves.
+/// until the reviewer has inspected the package themselves.
 fn unread_issue() -> Issue {
     Issue {
-        name: "ServiceReviewLookedAt".to_string(),
-        text: "The reviewer has looked at the package".to_string(),
-        note: Some("the Fedora review service built it, and nobody has read it yet".to_string()),
+        name: "ServiceReviewInspected".to_string(),
+        text: "The reviewer has inspected the package".to_string(),
+        note: Some("the Fedora review service's build is not marked as inspected".to_string()),
     }
 }
 
@@ -462,21 +486,21 @@ fn page(files: &[PathBuf]) -> Result<(), String> {
     }
 }
 
-/// Whether the reviewer has looked at the package in `dir`: what they
+/// Whether the reviewer has inspected the package in `dir`: what they
 /// said before of this build, or say now to `confirm`, which is kept in
 /// the directory. `confirm` takes a question and what Enter answers.
-fn looked_at(
+fn mark_inspected(
     dir: &Path,
     record: &mut Record,
     confirm: &mut dyn FnMut(&str, bool) -> bool,
     page: &mut dyn FnMut(&[PathBuf]) -> Result<(), String>,
 ) -> Result<bool, String> {
-    if record.looked.is_some() {
+    if let Some(day) = &record.inspected {
+        eprintln!("Build marked as inspected on {day}: {}", dir.display());
         return Ok(true);
     }
     eprintln!(
-        "The Fedora review service built this package, and you have not said yet that you \
-         looked at it. It is in {}:",
+        "Files to inspect, from the Fedora review service's build in {}:",
         dir.display()
     );
     let files = to_read(dir);
@@ -492,33 +516,71 @@ fn looked_at(
     {
         eprintln!("warning: {e}");
     }
-    if !confirm("Have you looked at the package?", false) {
-        eprintln!("Not approved until you have: run this again once you did.");
+    if !confirm("Mark this build as inspected?", false) {
+        eprintln!("Not approved: the build is not marked as inspected. Run this again to mark it.");
         return Ok(false);
     }
-    record.looked = Some(chrono::Local::now().format("%Y-%m-%d").to_string());
+    record.inspected = Some(chrono::Local::now().format("%Y-%m-%d").to_string());
     record.write(dir)?;
     Ok(true)
+}
+
+/// Why a package none of the generators made is not digested.
+fn nothing_to_digest(what: &str) -> String {
+    format!(
+        "{what} is neither a Python spec nor generated by rust2rpm or cabal-rpm — nothing to \
+         digest"
+    )
+}
+
+/// Refuse to post a review with these `issues` unasked when the package
+/// may not be the one on the bug, or nobody has inspected it.
+fn unattended(issues: &[Issue]) -> Result<(), String> {
+    let open: Vec<&str> = issues
+        .iter()
+        .filter(|issue| issue.name.starts_with("ServiceReview"))
+        .filter_map(|issue| issue.note.as_deref())
+        .collect();
+    match open.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "Not posted: with -y, a review from the Fedora review service is posted only when \
+             the build is marked as inspected and the package on the bug is unchanged:\n  {}\nTo post it, \
+             run without -y",
+            open.join("\n  ")
+        )),
+    }
 }
 
 /// The review in `dir`, made from the review service's build that
 /// `record` names, with an issue for each thing that keeps it from being
 /// approved: a newer build, a package that may have changed, or one the
-/// reviewer has not looked at.
+/// reviewer has not inspected. `found` is what the bug's comments tell,
+/// when they were read.
 fn service_review(
     input: &str,
     dir: PathBuf,
     mut record: Record,
+    found: Option<Result<Found, String>>,
     opts: &DigestOpts,
 ) -> Result<(PathBuf, Review), String> {
-    let interactive = !opts.yes && std::io::stdin().is_terminal();
+    // Known before anything is downloaded.
+    let interactive = interactive(opts, "print its digest")?;
+    if opts.yes && opts.post && record.inspected.is_none() {
+        unattended(&[unread_issue()])?;
+    }
     let mut confirm =
         |question: &str, default: bool| sandogasa_cli::confirm(question, default).unwrap_or(false);
     let mut dir = dir;
     // Why the build is known not to be of the package's current files.
     let mut outdated = None;
-    if let Some(bug) = bug_id(input, &dir).filter(|_| !opts.no_net) {
-        match service::find(bug) {
+    let mut links = Err("the bug's comments were not read".to_string());
+    if let (Some(bug), Some(found)) = (bug_id(input, &dir), found) {
+        let build = found.map(|found| {
+            links = found.links;
+            found.build
+        });
+        match build {
             Ok(Some(build)) if build.url != record.build => {
                 eprintln!(
                     "The Fedora review service has built the package again, reported {}; {} \
@@ -543,8 +605,9 @@ fn service_review(
             Ok(Some(_)) => {}
             Ok(None) => {
                 eprintln!(
-                    "The Fedora review service has tried to build the package again, and that \
-                     build failed."
+                    "The Fedora review service's latest build of the package failed; {} is of \
+                     an earlier one.",
+                    dir.display()
                 );
                 outdated = Some("the service's build of the package since then failed");
             }
@@ -552,17 +615,41 @@ fn service_review(
         }
     }
     let mut review = service::read(&dir, &record)?;
-    let looked = match interactive {
-        true => looked_at(&dir, &mut record, &mut confirm, &mut page)?,
-        false => record.looked.is_some(),
-    };
-    if !looked {
+    if review.spec.generator == Generator::Unknown {
+        return Err(nothing_to_digest(&dir.display().to_string()));
+    }
+    // An answer from an earlier run counts under `-y` too, and is said.
+    let inspected = (interactive || record.inspected.is_some())
+        && mark_inspected(&dir, &mut record, &mut confirm, &mut page)?;
+    if !inspected {
         review.issues.insert(0, unread_issue());
     }
-    // Not worth asking once the review cannot be approved anyway.
-    if outdated.is_some() || (interactive && !looked) || !still_current(&review, opts) {
-        let since = outdated.unwrap_or("the spec and SRPM may have changed since");
-        review.issues.insert(0, stale_issue(&review, since));
+    let stale = match outdated {
+        Some(why) => Some(why.to_string()),
+        // Not worth finding out once it cannot be approved anyway.
+        None if interactive && !inspected => {
+            Some("the spec and SRPM may have changed since".into())
+        }
+        None => {
+            let current = match links {
+                Ok(links) => {
+                    eprintln!("Comparing the package on the bug with the service's build…");
+                    let checked = service::check(&dir, &record, &links);
+                    review.suggestions.extend(checked.suggestions);
+                    checked.current
+                }
+                Err(why) => Current::Unknown(why),
+            };
+            not_current(&review, current, &mut |question| {
+                !opts.yes && confirm(question, false)
+            })
+        }
+    };
+    if let Some(since) = stale {
+        review.issues.insert(0, stale_issue(&review, &since));
+    }
+    if opts.yes && opts.post {
+        unattended(&review.issues)?;
     }
     Ok((dir, review))
 }
@@ -572,16 +659,16 @@ fn run(cli: &DigestArgs, allow_service: bool) -> Result<String, String> {
         .input
         .as_deref()
         .ok_or("provide a fedora-review result directory or a bug id")?;
-    let unattended = "-y does not post a review from the Fedora review service, as nothing \
-                      checks that the package has not changed since. Run it without -y";
     let (dir, mut review) = match resolve_input(input, &cli.opts.reviews_dir) {
         Ok(dir) => match Record::read(&dir)? {
             None => {
                 let review = Review::from_dir(&dir)?;
                 (dir, review)
             }
-            Some(_) if cli.opts.yes && cli.opts.post => return Err(unattended.to_string()),
-            Some(record) => service_review(input, dir, record, &cli.opts)?,
+            Some(record) => {
+                let bug = bug_id(input, &dir).filter(|_| !cli.opts.no_net);
+                service_review(input, dir, record, bug.map(service::find), &cli.opts)?
+            }
         },
         Err(e)
             if looks_like_bug_id(input)
@@ -590,8 +677,9 @@ fn run(cli: &DigestArgs, allow_service: bool) -> Result<String, String> {
             let hint = command_hint("run", input, &cli.opts);
             if allow_service && !cli.opts.no_net && cli.opts.yes && cli.opts.post {
                 return Err(format!(
-                    "{e}\nThe Fedora review service may have a review, but {unattended}, or \
-                     review locally:\n  {hint}"
+                    "{e}\nNot posted: with -y, a review from the Fedora review service is posted \
+                     only when the build is marked as inspected. Run without -y, or review \
+                     locally:\n  {hint}"
                 ));
             }
             if !allow_service || cli.opts.no_net {
@@ -609,28 +697,28 @@ fn run(cli: &DigestArgs, allow_service: bool) -> Result<String, String> {
                 .parse()
                 .map_err(|_| format!("invalid bug id: {input}"))?;
             eprintln!("Looking up the latest Fedora review service comment on bug {bug}…");
-            let made = service::find(bug).and_then(|build| {
-                let build = build.ok_or("latest Fedora review service build did not succeed")?;
-                let dir = service::fetch(bug, &build, &cli.opts.reviews_dir, None)?;
-                Ok((dir, Record::of(&build)))
-            });
-            let (dir, record) =
-                made.map_err(|why| format!("{e}\n{why}\nTo review locally:\n  {hint}"))?;
-            eprintln!("The build is in {}.", dir.display());
-            service_review(input, dir, record, &cli.opts)?
+            let local = |why: String| format!("{e}\n{why}\nTo review locally:\n  {hint}");
+            let found = service::find(bug).map_err(local)?;
+            let build = found.build.as_ref();
+            let failed = "latest Fedora review service build did not succeed";
+            let build = build.ok_or_else(|| local(failed.into()))?;
+            if service::generator(build).map_err(local)? == Generator::Unknown {
+                return Err(nothing_to_digest(&build.package));
+            }
+            let dir = service::fetch(bug, build, &cli.opts.reviews_dir, None).map_err(local)?;
+            let record = Record::of(build);
+            // Otherwise the files to inspect are listed next, with it.
+            if cli.opts.yes {
+                eprintln!("The build is in {}.", dir.display());
+            }
+            service_review(input, dir, record, Some(Ok(found)), &cli.opts)?
         }
         Err(e) => return Err(e),
     };
     match review.spec.generator {
         Generator::Rust2Rpm | Generator::CabalRpm => {}
         Generator::Pyp2Spec => return run_python(cli, input, &dir, &review),
-        Generator::Unknown => {
-            return Err(format!(
-                "{} is neither a Python spec nor generated by rust2rpm or \
-                 cabal-rpm — nothing to digest",
-                dir.display()
-            ));
-        }
+        Generator::Unknown => return Err(nothing_to_digest(&dir.display().to_string())),
     }
 
     // Evidence for the "latest version" item: the latest on the
@@ -875,14 +963,18 @@ fn run_python(
         eprintln!("\n── inferred checklist ──\n");
         eprint!(
             "{}",
-            checklist::render_python_review("", &items, &issues).trim_start()
+            checklist::render_python_review("", &items, &issues, &review.suggestions).trim_start()
         );
         eprintln!("\n── confirm each item ──");
         finalize(&mut items)?;
         finalize_issues(&mut issues)?;
     }
-    let review_block =
-        checklist::render_python_review(&compared(pyp2spec::Reader::Comment), &items, &issues);
+    let review_block = checklist::render_python_review(
+        &compared(pyp2spec::Reader::Comment),
+        &items,
+        &issues,
+        &review.suggestions,
+    );
     let post_block =
         checklist::render_post_import(review.spec.generator, &pypi_name, &review.spec.name);
     let verdict = if checklist::approved(&items, &issues) {
@@ -1406,12 +1498,60 @@ mod tests {
     }
 
     #[test]
-    fn having_looked_at_the_package_is_asked_once_for_a_build() {
+    fn a_service_review_is_posted_unasked_only_when_read_and_current() {
+        let (dir, record) = service_dir();
+        std::fs::write(dir.path().join("review.json"), r#"{"issues":[]}"#).unwrap();
+        let mut review = service::read(dir.path(), &record).unwrap();
+        // Another issue is in the review that is posted.
+        let mut other = unread_issue();
+        other.name = "Other".into();
+        review.issues = vec![other];
+        assert_eq!(unattended(&review.issues), Ok(()));
+        review.issues.push(unread_issue());
+        review.issues.push(stale_issue(&review, "it changed"));
+        let why = unattended(&review.issues).unwrap_err();
+        assert!(why.contains("is not marked as inspected"), "{why}");
+        assert!(why.contains("it changed"), "{why}");
+    }
+
+    #[test]
+    fn the_reviewer_is_asked_unless_the_package_is_the_same() {
+        let (dir, record) = service_dir();
+        let review = service::read(dir.path(), &record).unwrap();
+        let mut never = |question: &str| panic!("asked {question}");
+        assert_eq!(not_current(&review, Current::Same, &mut never), None);
+        let changed = || Current::Different {
+            what: "it has other files".into(),
+            details: String::new(),
+        };
+        let unknown = || Current::Unknown("the link is dead".into());
+        for (found, question, why) in [
+            (
+                changed as fn() -> Current,
+                "still hold",
+                "it has other files",
+            ),
+            (unknown, "still the ones it built", "may have changed"),
+        ] {
+            let mut asked = String::new();
+            let mut no = |question: &str| {
+                asked = question.to_string();
+                false
+            };
+            let open = not_current(&review, found(), &mut no).unwrap();
+            assert!(open.contains(why), "{open}");
+            assert!(asked.contains(question), "{asked}");
+            assert_eq!(not_current(&review, found(), &mut |_| true), None);
+        }
+    }
+
+    #[test]
+    fn a_build_is_marked_as_inspected_once() {
         let (dir, mut record) = service_dir();
         let mut shown = Vec::new();
         let mut asked = Vec::new();
-        // Shown what there is, and not looked at yet: asked again later.
-        let looked = looked_at(
+        // Shown what there is, and not marked yet: asked again later.
+        let inspected = mark_inspected(
             dir.path(),
             &mut record,
             &mut |question, default| {
@@ -1423,7 +1563,7 @@ mod tests {
                 Err("no pager".into())
             },
         );
-        assert_eq!(looked, Ok(false));
+        assert_eq!(inspected, Ok(false));
         assert_eq!(
             shown,
             [
@@ -1432,23 +1572,19 @@ mod tests {
             ]
         );
         let defaults: Vec<bool> = asked.iter().map(|(_, default)| *default).collect();
-        assert_eq!(
-            defaults,
-            [true, false],
-            "Enter does not say it was looked at"
-        );
-        assert_eq!(Record::read(dir.path()).unwrap().unwrap().looked, None);
+        assert_eq!(defaults, [true, false], "Enter does not mark it");
+        assert_eq!(Record::read(dir.path()).unwrap().unwrap().inspected, None);
         // Said once, it is kept with the build.
         let mut yes = |_: &str, _: bool| true;
         assert_eq!(
-            looked_at(dir.path(), &mut record, &mut yes, &mut |_| Ok(())),
+            mark_inspected(dir.path(), &mut record, &mut yes, &mut |_| Ok(())),
             Ok(true)
         );
         let mut kept = Record::read(dir.path()).unwrap().unwrap();
-        assert!(kept.looked.is_some());
+        assert!(kept.inspected.is_some());
         let mut never = |question: &str, _: bool| panic!("asked {question}");
         assert_eq!(
-            looked_at(dir.path(), &mut kept, &mut never, &mut |_| Ok(())),
+            mark_inspected(dir.path(), &mut kept, &mut never, &mut |_| Ok(())),
             Ok(true)
         );
     }

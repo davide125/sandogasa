@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### fedora-review-digest downloads a review service build to look at
+### fedora-review-digest downloads a review service build to inspect
 
 When nobody has run `fedora-review` for a bug,
 `fedora-review-digest digest <bug>` reads the build the Fedora review
@@ -15,17 +15,22 @@ It now downloads the whole build into a review directory,
 package and its files, the archives in it unpacked, the binary packages,
 the build log and `fedora-review`'s own results. It is digested like a
 local review from there. Before it can be approved, the tool lists what
-to read, offers to show it, and asks whether you have looked at the
-package. The answer is kept for that build. When the service has built
-the package again since, the tool says so and offers to download that. If
-that build failed, the older one cannot be approved.
+to read, offers to show it, and asks whether to mark the build as
+inspected, which is kept with it. When the service has built the package
+again since, the tool says so and offers to download that. If that build
+failed, the older one cannot be approved. `run` says when it
+finds such a directory, and reuses it only when told to, not on Enter.
 
-As before, `-y` never approves such a review, and `-y --post` stops. That
-now also holds on later runs, when the directory is there already. `run`
-says when it finds such a directory, and reuses it only when told to, not
-on Enter.
+The reviewer no longer has to compare the package with the one on the
+bug: the tool compares the spec and SRPM the submitter linked with the
+build's, and asks nothing when they are the same. If they differ, it
+shows how, and asks whether the review still holds.
 
-`bsdtar` is needed for this, in place of `rpm2cpio` and `cpio` (Refs
+`-y` approves such a review, and `-y --post` posts it, only when the
+reviewer marked that build as inspected on an earlier run, and the package
+on the bug is the same.
+
+`bsdtar` is needed for this, in place of `rpm2cpio` and `cpio` (Resolves
 #443).
 
 ### New crate: sandogasa-archive

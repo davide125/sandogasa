@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What a review directory made from the review service's build says of
-//! itself: which build it is, and whether the reviewer has looked at it.
+//! itself: which build it is, and whether the reviewer has inspected it.
 
 use std::path::Path;
 
@@ -18,10 +18,10 @@ pub struct Record {
     pub build: String,
     /// When the service reported it.
     pub reported: String,
-    /// When the reviewer said they had looked at the package. A newer
+    /// When the reviewer marked it as inspected. A newer
     /// build is a new directory, and is asked about again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub looked: Option<String>,
+    pub inspected: Option<String>,
 }
 
 impl Record {
@@ -29,7 +29,7 @@ impl Record {
         Self {
             build: build.url.clone(),
             reported: build.reported.clone(),
-            looked: None,
+            inspected: None,
         }
     }
 
@@ -73,7 +73,7 @@ mod tests {
         });
         record.write(dir.path()).unwrap();
         assert_eq!(Record::read(dir.path()), Ok(Some(record.clone())));
-        record.looked = Some("2026-12-30".into());
+        record.inspected = Some("2026-12-30".into());
         record.write(dir.path()).unwrap();
         assert_eq!(Record::read(dir.path()), Ok(Some(record)));
         std::fs::write(dir.path().join(FILE), "build = 1").unwrap();

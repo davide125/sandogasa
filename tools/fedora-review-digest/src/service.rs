@@ -9,6 +9,7 @@
 //! archives are unpacked with `sandogasa_archive`, and nothing in them is
 //! run.
 
+pub mod linked;
 pub mod record;
 
 use std::fs;
@@ -19,8 +20,12 @@ use std::process::{Command, Stdio};
 use sandogasa_archive::{Error as ArchiveError, Reader};
 use sandogasa_bugzilla::models::CommentResponse;
 
-use crate::review::{Review, crate_id, manifest_license, packaged_cargo_toml};
+use crate::review::{
+    Generator, Review, as_submitted, crate_id, detect_generator, manifest_license,
+    packaged_cargo_toml, small_text,
+};
 use crate::secrets::BUGZILLA_URL;
+use linked::{Checked, Links};
 use record::Record;
 
 const ROOT: &str = "https://download.copr.fedorainfracloud.org/results/@fedora-review/";
@@ -46,21 +51,42 @@ pub struct Build {
     pub reported: String,
 }
 
-/// The build the service's newest comment on `bug` reports; `None` when
-/// that build failed, as an older one is then of other files.
-pub fn find(bug: u64) -> Result<Option<Build>, String> {
+/// What the comments on a review bug tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// The build the service's newest comment reports; `None` when that
+    /// build failed, as an older one is then of other files.
+    pub build: Option<Build>,
+    /// The package under review, or why it cannot be told.
+    pub links: Result<Links, String>,
+}
+
+/// Read the comments on `bug`.
+pub fn find(bug: u64) -> Result<Found, String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let path = tmp.path().join("comments.json");
     download(&format!("{BUGZILLA_URL}/rest/bug/{bug}/comment"), &path)?;
     let comments = serde_json::from_reader(fs::File::open(path).map_err(|e| e.to_string())?)
         .map_err(|e| format!("reading Bugzilla comments: {e}"))?;
-    Ok(
-        latest(&comments, bug)?.map(|(base, package, reported)| Build {
-            url: base.to_string(),
-            package: package.to_string(),
-            reported,
-        }),
-    )
+    let build = latest(&comments, bug)?.map(|(base, package, reported)| Build {
+        url: base.to_string(),
+        package: package.to_string(),
+        reported,
+    });
+    Ok(Found {
+        build,
+        links: linked::links(&comments, bug),
+    })
+}
+
+/// What generated the spec of `build`, which decides whether there is
+/// anything to digest: worth knowing before all of it is downloaded.
+pub fn generator(build: &Build) -> Result<Generator, String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let spec = tmp.path().join("spec");
+    download(&format!("{}/{}.spec", build.url, build.package), &spec)?;
+    let text = small_text(&spec).ok_or("the spec is too large")?;
+    Ok(detect_generator(&text))
 }
 
 /// Download `build` into `<bug>-<package>` under `reviews`, laid out as
@@ -97,6 +123,14 @@ pub fn fetch(
     Ok(dir)
 }
 
+/// Whether the files `links` lead to are the ones that the build in the
+/// review directory `dir`, which `record` names, was made from.
+pub fn check(dir: &Path, record: &Record, links: &Links) -> Checked {
+    linked::check(dir, &record.build, links, |url, path| {
+        Ok(download(url, path)?)
+    })
+}
+
 /// Read the review in `dir`, which [`fetch`] made with `record`.
 ///
 /// Its texts go to the terminal and into the review comment, so control
@@ -123,7 +157,7 @@ pub fn read(dir: &Path, record: &Record) -> Result<Review, String> {
     }
     review.from_service = true;
     review.service_date = Some(record.reported.clone());
-    if review.spec.generator == crate::review::Generator::Rust2Rpm {
+    if review.spec.generator == Generator::Rust2Rpm {
         let (name, version) = crate_id(
             &review.spec_text,
             &review.upstream_name,
@@ -352,6 +386,11 @@ fn collect(
     }) {
         result?;
     }
+    // Copr's is the one out of the source package, which stays in
+    // `srpm-unpacked/`; `fedora-review` has the submitted one here.
+    let spec = dir.join("srpm").join(spec);
+    let text = fs::read(&spec).map_err(io)?;
+    fs::write(&spec, as_submitted(&String::from_utf8_lossy(&text))).map_err(io)?;
     let read = |name: &str| -> Result<serde_json::Value, String> {
         serde_json::from_reader(fs::File::open(dir.join(name)).map_err(io)?)
             .map_err(|e| format!("reading {name}: {e}"))

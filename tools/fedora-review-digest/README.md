@@ -83,32 +83,50 @@ does it, and digested the same way:
 
 | | |
 |---|---|
-| `srpm/` | the spec and the source package |
+| `srpm/` | the spec as submitted, with `%autorelease` and `%autochangelog` intact, and the source package |
 | `srpm-unpacked/`, `upstream-unpacked/` | the files in the source package, and the archives in those, unpacked |
 | `results/`, `rpms-unpacked/` | the binary packages, the build log, and the packages unpacked |
 | `review.txt`, `review.json` | `fedora-review`'s own review |
 | `licensecheck.txt`, `rpmlint.txt`, `files.dir` | the license scan, `rpmlint`'s output, the packages' files |
-| `service-review.toml` | which build it is, and when you said you looked at it |
+| `service-review.toml` | which build it is, and when you marked it as inspected |
 
 ```
 $ fedora-review-digest digest 2593199
 ```
 
-Two questions have to be answered before such a review can be approved,
-and Enter answers neither with yes:
+Two things have to be settled before such a review can be approved:
 
-- **Have you looked at the package?** The tool lists what to read, and
+- **Have you inspected the package?** The tool lists what to read, and
   offers to show the spec, the license scan and the list of files in
-  `$PAGER` (`less` by default). It asks once for a build. Say no to look
-  around in the directory first, and run it again.
-- **Are the spec and SRPM on the bug still the ones the service built?**
-  Nothing checks that, so compare them. It is asked on every run.
+  `$PAGER` (`less` by default). It then asks once whether to mark the
+  build as inspected, and Enter means no; later runs show the date it was
+  marked. Say no to look around in the directory first, and run it again.
+- **Is the package on the bug still the one the service built?** The tool
+  finds the submitter's newest links to a spec and an SRPM, and compares
+  the files in the SRPM with those in the build's, and the spec with the
+  one in the SRPM. What `rpmautospec` adds to a spec does not count.
+  - If they are the same, there is nothing to answer. That includes dead
+    links into a Copr build, when Copr says that the service built from
+    them.
+  - If they differ, it lists the files, those in a changed source archive
+    too, shows how the spec and patches differ, and asks whether your
+    review still holds.
+  - If they cannot be compared, as when a link is dead, or someone else
+    linked other files since, it says why and asks whether they are the
+    same.
+
+  A link to a forge's page about a file is followed to the file itself,
+  and the review suggests linking to that, which does not hold up the
+  approval.
+
+  Enter means no to both questions.
 
 When the service has built the package again since, the tool says so and
 offers to download that build in place of the one you have, which deletes
 the directory. If its newest build failed, the one you have cannot be
 approved. With `-y`, nothing is asked: a review from the service is
-then never approved, and `-y --post` stops without posting.
+approved, and posted with `--post`, only when you marked that build as
+inspected on an earlier run, and the package is the same.
 
 The packages come from whoever asked for the review. They are unpacked
 with a limit on the size of each, and nothing in them is run. Copr does not
@@ -150,8 +168,9 @@ an optional free-form comment for the top.
 - `--comment <TEXT>` supplies that top comment non-interactively.
 - `-y`/`--yes` accepts every inferred mark without prompting (and skips
   the comment prompt — pair with `--comment`). Required when stdin isn't
-  a terminal. It never approves or posts a review that comes from the
-  Fedora review service.
+  a terminal. A review that comes from the Fedora review service is
+  approved only when you marked that build as inspected before, and
+  the package on the bug is the same.
 - `--no-net` skips the service lookup, the crates.io / Hackage / PyPI
   check, and pyp2spec.
 - `--reviews-dir <DIR>` is where a bare bug id is resolved.
@@ -271,8 +290,9 @@ again (confirmed once more), or stop; without a terminal, or under
 `--post` writes the review back to the review bug (its id is taken from
 the directory name or the bug-id argument) instead of leaving you to
 paste it. It fetches the bug, shows what it will change, and asks to
-confirm. `-y` skips the prompt, but does not post a review that comes from
-the Fedora review service:
+confirm. `-y` skips the prompt, but does not post a review from the
+Fedora review service that you have not inspected, or whose package on
+the bug is not the same:
 
 - **approved** → adds the digest as a comment, sets `fedora-review` to
   `+`, and moves the bug to **POST**.

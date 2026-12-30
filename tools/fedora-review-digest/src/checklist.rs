@@ -808,13 +808,19 @@ pub fn render_review(
 
 /// The review block for a Python spec (#160, #161): how it differs from
 /// pyp2spec's output (`compared`, from `pyp2spec::render`) in place of
-/// [`render_review`]'s intro line, then the issues, the checklist and
-/// the verdict.
-pub fn render_python_review(compared: &str, items: &[Item], issues: &[ReviewedIssue]) -> String {
+/// [`render_review`]'s intro line, then the issues, any suggestions, the
+/// checklist and the verdict.
+pub fn render_python_review(
+    compared: &str,
+    items: &[Item],
+    issues: &[ReviewedIssue],
+    suggestions: &[String],
+) -> String {
     let mut out = String::new();
     out.push_str(compared.trim_end());
     out.push_str("\n\n");
     out.push_str(&render_issues(issues));
+    out.push_str(&render_suggestions(suggestions));
     out.push_str(&render_marks(items, issues));
     out
 }
@@ -998,7 +1004,12 @@ mod tests {
         let items = python_checklist(&r, &e);
         assert_eq!(items.len(), 10);
         assert!(items.iter().all(|i| i.mark == Mark::Pass), "{items:?}");
-        let block = render_python_review("Changes from …", &items, &[]);
+        let suggestions = ["x is better".to_string()];
+        let block = render_python_review("Changes from …", &items, &[], &suggestions);
+        assert!(block.starts_with(
+            "Changes from …\n\nSuggestions, not required for approval:\n- x is better\n\n✅"
+        ));
+        let block = render_python_review("Changes from …", &items, &[], &[]);
         assert!(block.starts_with("Changes from …\n\n✅ package contains only"));
         assert!(block.contains("(spec & PyPI: 0.0.20)"));
         assert!(block.contains("(spec & PyPI: MIT)"));
