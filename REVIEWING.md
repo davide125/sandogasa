@@ -40,6 +40,13 @@ has the release procedure itself.
    one before it, push them all, and land them in that order, each once
    its own checks and those of every one below it have passed. Nothing
    else goes to `main` until the last is in.
+   Give each stacked pull request the branch below it as its base
+   (`gh pr edit <n> --base <branch>`), so that its page lists only its
+   own commits. A branch in a contributor's fork can't be a base: push
+   its head commit here as a temporary branch for that. Once the one
+   below is merged, and before deleting its branch, change the base to
+   `main`, check that the page still lists only its own commits, and
+   land it. Changing the base doesn't run CI again.
 
 ## What a review checks
 
