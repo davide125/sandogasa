@@ -298,6 +298,17 @@ the file directly, one commit per fix. In a source package from the
 archive, which has the generated patch but may lack the option, the note
 names `dpkg-source --commit` instead.
 
+For any package that isn't native, `check` lists the commits that
+changed files outside `debian/` since the last version tagged in the
+branch's history, to read before an NMU or a sponsored upload. Each line
+has the author, the size of the change, and how many commits the author
+has up to that tag, by name or address. Upstream's commits are left out
+by the upstream tag of the current version; when a new upstream
+version's tag isn't in the branch's history, `check` says so instead of
+listing them. A merge is listed only for what it changed beyond merging,
+and one of more than two branches always, as git can't show that for it.
+Without a tag of an earlier version, nothing is listed.
+
 It also checks `debian/copyright` with the tools the `copyright` stage
 of `update` uses, but only reports: it doesn't edit the file or offer
 to. Each tool runs if it is installed, and a note names the ones that

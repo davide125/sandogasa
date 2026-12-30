@@ -1486,6 +1486,9 @@ pub fn run(opts: &CheckOptions, ui: &crate::ui::Ui) -> Result<Vec<Finding>, Stri
         ));
     }
 
+    ui.step("Look for commits that changed upstream's files since the last version");
+    findings.extend(direct_change_findings(&opts.repo, &changelog, ui));
+
     ui.step("Look for substvars debhelper now applies by itself");
     if let Ok(control) = std::fs::read_to_string(debian.join("control")) {
         findings.extend(substvar_findings(&control));
@@ -1871,6 +1874,38 @@ fn quilt_records_applied(repo: &std::path::Path) -> bool {
 fn refuses_fuzz(debian: &std::path::Path) -> bool {
     std::fs::read_to_string(debian.join("source/format"))
         .is_ok_and(|format| format.trim() == "3.0 (quilt)")
+}
+
+/// The commits that changed files outside `debian/` since the newest
+/// version tagged before `HEAD` ([`crate::directchanges`]).
+fn direct_change_findings(
+    repo: &std::path::Path,
+    changelog: &str,
+    ui: &crate::ui::Ui,
+) -> Vec<Finding> {
+    use crate::directchanges as direct;
+    let headers = crate::changelog::stanza_headers(changelog);
+    let cfg = crate::gbpconf::read(repo, "tag");
+    let Some(range) = direct::range(repo, &headers, &cfg) else {
+        return Vec::new();
+    };
+    let log = |argv: Vec<String>| match query_harmless(ui, &argv, repo) {
+        Ok((0, out, _)) => Some(out),
+        _ => None,
+    };
+    let Some(out) = log(direct::commits_argv(&range)) else {
+        eprintln!(
+            "warning: git could not list the commits since {}",
+            range.since
+        );
+        return Vec::new();
+    };
+    let commits = direct::commits(&out);
+    if commits.is_empty() {
+        return Vec::new();
+    }
+    let authors = log(direct::authors_argv(&range.since));
+    direct::findings(&range, &commits, authors.as_deref())
 }
 
 /// Whether the `3.0 (quilt)` package keeps its changes in git.

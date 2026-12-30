@@ -107,6 +107,20 @@ the sponsee has pushed newer commits. `--sponsor` asks for this and
 `--no-sponsor` turns it off, for example on a team's package whose last
 entry a colleague signed (Resolves #336).
 
+### dbranch check lists the commits that changed upstream's files
+
+A change made directly in git is described only there: the source
+package has it folded into one patch or a new orig. The backdoor in
+`anacron` 2.3-46 was one such commit, and nothing pointed whoever
+prepared or sponsored a later upload to it.
+
+`dbranch check` now lists the commits that changed files outside
+`debian/` since the last tagged version, each with its author, its size
+and how many earlier commits that author has. Upstream's own commits are
+left out, and a merge is listed only for what it changed itself. It
+states facts, not a verdict. `sandogasa_cli::explain::shell_quote` is
+public for this (Resolves #449).
+
 ### dbranch sends a readable diff for packages with changes in git
 
 For an NMU of a package that has `dpkg-source` record its changes in one

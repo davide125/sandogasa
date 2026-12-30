@@ -436,7 +436,7 @@ pub fn hold_output() {
 /// Quote an argument for display so the printed line is copy-paste
 /// safe. Leaves shell-safe tokens (including Debian version chars
 /// `~+:`) unquoted; single-quotes anything else.
-fn shell_quote(arg: &str) -> String {
+pub fn shell_quote(arg: &str) -> String {
     if arg.is_empty() {
         return "''".to_string();
     }

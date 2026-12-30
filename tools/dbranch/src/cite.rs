@@ -176,6 +176,12 @@ const DEVREF_PATCHES: Citation = cite(Source::DevRef {
 
 /// When to do an NMU, and how long to give the maintainer: what
 /// `find-nmu` and an NMU's recommended delay rest on.
+const DEVREF_SPONSOR_UPDATE: Citation = cite(Source::DevRef {
+    section: "7.6.1.2",
+    title: "Sponsoring an update of an existing package",
+    doc: "beyond-pkging",
+    label: "sponsoring-update",
+});
 pub const DEVREF_NMU: Citation = cite(Source::DevRef {
     section: "5.13.1",
     title: "When and how to do an NMU",
@@ -514,6 +520,10 @@ const TABLE: &[(&str, &[Citation])] = &[
         "upstream-change-on-packaging-branch",
         &[DPKG_SOURCE_QUILT, DEVREF_PATCHES, GBP_PQ],
     ),
+    (
+        "upstream-files-changed-in-git",
+        &[DEVREF_NMU, DEVREF_SPONSOR_UPDATE],
+    ),
 ];
 
 /// The sources of a check's rule, or none for a slug the table does
@@ -538,6 +548,7 @@ mod tests {
             include_str!("check.rs"),
             include_str!("copyright.rs"),
             include_str!("policychecklist.rs"),
+            include_str!("directchanges.rs"),
             include_str!("singlepatch.rs"),
         ];
         let code: String = sources

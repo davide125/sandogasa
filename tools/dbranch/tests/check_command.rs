@@ -481,3 +481,91 @@ fn an_nmu_of_a_package_with_changes_in_git_is_told_how() {
     let (_, out, _) = check(p, bin.path(), &[]);
     assert!(out.contains("dpkg-source --commit"), "{out}");
 }
+
+#[test]
+fn commits_to_upstreams_files_since_the_last_version_are_listed() {
+    let bin = stubs(0);
+    let dir = repo_with_changes_in_git("single-debian-patch\n");
+    let p = &dir.path().join("damo");
+    let commit = |file: &str, text: &str, name: &str, subject: &str| {
+        std::fs::write(p.join(file), text).unwrap();
+        git(p, &["add", "-A"]);
+        let (name, email) = (format!("user.name={name}"), format!("user.email={name}@x"));
+        git(p, &["-c", &name, "-c", &email, "commit", "-qm", subject]);
+    };
+    let entry = |version: &str| {
+        let old = std::fs::read_to_string(p.join("debian/changelog")).unwrap();
+        let top = old.split_inclusive("+0100\n").next().unwrap();
+        let first = top.split(['(', ')']).nth(1).unwrap();
+        format!("{}\n{old}", top.replace(first, version))
+    };
+    let listed = "these commits changed files outside debian/";
+    // No earlier version is tagged, and then nothing changed since.
+    let (_, out, _) = check(p, bin.path(), &[]);
+    assert!(!out.contains(listed), "{out}");
+    git(p, &["tag", "upstream/3.2.8"]);
+    git(p, &["tag", "debian/3.2.8-1"]);
+    commit("debian/changelog", &entry("3.2.8-2"), "T", "new entry");
+    let (_, out, _) = check(p, bin.path(), &[]);
+    assert!(!out.contains(listed), "{out}");
+
+    commit("damo.py", "print('fixed')\n", "N", "Fix the greeting");
+    let (_, out, _) = check(p, bin.path(), &[]);
+    assert!(out.contains(listed), "{out}");
+    let item = "N: Fix the greeting [1 file, +1 -1; 0 earlier commits]";
+    assert!(out.contains(item), "{out}");
+    assert!(out.contains("refs/tags/debian/3.2.8-1..HEAD"), "{out}");
+
+    // A change slipped into a merge is one of the merge's own.
+    git(p, &["switch", "-qc", "topic"]);
+    commit("other.py", "1\n", "T", "Add other");
+    git(p, &["switch", "-q", "debian/unstable"]);
+    git(p, &["merge", "-q", "--no-ff", "--no-commit", "topic"]);
+    commit("damo.py", "print('slipped in')\n", "T", "Merge topic");
+    let (_, out, _) = check(p, bin.path(), &[]);
+    assert!(out.contains("T: Merge topic [1 file, +1 -1;"), "{out}");
+    assert!(
+        out.contains("T: Add other [1 file, +1 -0; 2 earlier"),
+        "{out}"
+    );
+
+    // git can't show that for a merge of several branches at once.
+    for (branch, file) in [("a", "a.py"), ("b", "b.py")] {
+        git(p, &["switch", "-qc", branch, "debian/unstable"]);
+        commit(file, "1\n", "T", "Add a file");
+    }
+    git(p, &["switch", "-q", "debian/unstable"]);
+    git(p, &["commit", "-q", "--allow-empty", "-m", "diverge"]);
+    git(p, &["merge", "-q", "--no-commit", "a", "b"]);
+    commit("evil.py", "1\n", "N", "Merge both");
+    let (_, out, _) = check(p, bin.path(), &[]);
+    assert!(out.contains("N: Merge both [merge of several"), "{out}");
+
+    // A new upstream version's own commits aren't listed, given its tag.
+    git(
+        p,
+        &["switch", "-q", "-c", "upstream/latest", "upstream/3.2.8"],
+    );
+    commit("new.py", "2\n", "U", "Upstream's work");
+    git(p, &["switch", "-q", "debian/unstable"]);
+    git(p, &["merge", "-q", "--no-edit", "upstream/latest"]);
+    commit(
+        "debian/changelog",
+        &entry("3.3-1"),
+        "T",
+        "New upstream version",
+    );
+    let (_, out, _) = check(p, bin.path(), &[]);
+    assert!(out.contains("isn't in this branch's history"), "{out}");
+    // Nor with a tag from another import of it.
+    git(p, &["switch", "-q", "--orphan", "elsewhere"]);
+    git(p, &["commit", "-q", "--allow-empty", "-m", "import"]);
+    git(p, &["tag", "upstream/3.3"]);
+    git(p, &["switch", "-q", "debian/unstable"]);
+    let (_, out, _) = check(p, bin.path(), &[]);
+    assert!(out.contains("isn't in this branch's history"), "{out}");
+    git(p, &["tag", "-f", "upstream/3.3", "upstream/latest"]);
+    let (_, out, _) = check(p, bin.path(), &[]);
+    assert!(out.contains(item), "{out}");
+    assert!(!out.contains("Upstream's work"), "{out}");
+}

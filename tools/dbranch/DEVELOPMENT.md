@@ -1649,6 +1649,23 @@ them before they were looked up.
   `debian-changes` in `series` without the option means that a direct
   change stops the build there. A committed one with the option set is
   the maintainer's choice, and not reported.
+- **Commits that changed upstream's files are listed, not judged**
+  (`directchanges.rs`, #449). A first commit or a large one is common
+  and proves nothing, so the finding is a note with the facts.
+  - The start is the newest changelog version with a tag in `HEAD`'s
+    history, not the archive's version, which takes a remote query and
+    may lack a tag. A tag on `HEAD` itself is skipped, so that the list
+    is there after tagging too.
+  - `git log --remerge-diff` shows what a merge changed beyond merging.
+    Leaving merges out would hide a change slipped into one. git skips
+    a merge of more than two branches there, with only a warning, so
+    those are listed with their size unknown.
+  - git leaves out a side branch whose changes a merge dropped
+    altogether, as it simplifies history by path: the upload does not
+    have them.
+  - Tried on `anacron`: at 2.3-46 the list has the commit with the
+    backdoor, +1680 lines in 11 files by an author with no earlier
+    commit (2026-12-30).
 - **An unpacked VCS tree records its upstream version nowhere.**
   There is no file to read it from, which is why the version check
   needs a `.deb` to compare the changelog against, and why the
