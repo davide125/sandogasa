@@ -34,7 +34,9 @@ const KOJI_PROFILE: &str = "cbs";
 pub struct UntagArgs {
     /// Either a package name (e.g. `xz` — the tool discovers
     /// the currently-tagged NVR in `-release` and `-testing`)
-    /// or a specific NVR (e.g. `xz-5.6.4-1~proposed.el10`).
+    /// or a specific NVR (e.g. `xz-5.6.4-1~proposed.el10`), also
+    /// as `rpm -q` prints the source package's own build or as an
+    /// RPM file's name.
     pub target: String,
 
     /// Show each step and its koji command, untagging nothing (the
@@ -202,7 +204,9 @@ fn resolve_target(
     testing_tag: &str,
     testing_nvrs: &[String],
 ) -> Result<Resolved, String> {
-    let reduced = Nevra::parse(target)
+    // An RPM file may come with its directory.
+    let file = target.rsplit('/').next().unwrap_or(target);
+    let reduced = Nevra::parse(file)
         .map(|build| build.nvr())
         .filter(|nvr| nvr != target);
     for nvr in [Some(target.to_string()), reduced].into_iter().flatten() {
@@ -349,6 +353,7 @@ mod tests {
             "xz-5.6.4-1.el10.x86_64",
             "xz-1:5.6.4-1.el10.x86_64",
             "xz-5.6.4-1.el10.src.rpm",
+            "./RPMS/xz-5.6.4-1.el10.x86_64.rpm",
         ] {
             let r = resolve_target(
                 typed,

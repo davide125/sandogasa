@@ -789,7 +789,9 @@ tag is reviewed. When an NVR is given, only that build is
 reviewed. A build is recognized by the `.el<N>` in its release, and
 can be given as `rpm -q` prints it or as an RPM file's name: the
 architecture, the epoch and `.rpm` are dropped
-(`ethtool-6.18-1.hs.el10.x86_64` is `ethtool-6.18-1.hs.el10`).
+(`ethtool-6.18-1.hs.el10.x86_64` is `ethtool-6.18-1.hs.el10`). A
+subpackage's build (`systemd-libs-…`) is not found, as a tag lists
+source packages.
 
 ## Data sources
 

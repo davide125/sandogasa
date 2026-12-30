@@ -686,8 +686,10 @@ repository is not in this list are not touched."
     Review {
         /// Optional package name or build NVR. With a package
         /// name, reviews its latest build in each testing tag;
-        /// with an NVR, reviews that specific build; omitted,
-        /// reviews everything in testing.
+        /// with an NVR, also as `rpm -q` prints the source
+        /// package's own build or as an RPM file's name, reviews
+        /// that specific build; omitted, reviews everything in
+        /// testing.
         target: Option<String>,
 
         /// Changelog lines to show for a brand-new package.

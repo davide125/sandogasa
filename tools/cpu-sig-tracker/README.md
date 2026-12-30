@@ -831,7 +831,9 @@ cpu-sig-tracker untag <package|nvr> --release cNs [--explain] [--dry-run] \
 The build is named by its package, whose builds in both tags are
 taken, or by its NVR. An NVR can be given as `rpm -q` prints it or as
 an RPM file's name: `xz-5.6.4-1~proposed.el10.x86_64` and
-`xz-5.6.4-1~proposed.el10.src.rpm` are `xz-5.6.4-1~proposed.el10`.
+`xz-5.6.4-1~proposed.el10.src.rpm` are `xz-5.6.4-1~proposed.el10`. A
+subpackage's build (`xz-libs-…`) is not found, as a tag lists source
+packages.
 
 Removes a proposed_updates build from its CBS `-release` and
 `-testing` tags once the change is in stock, on the same evidence
