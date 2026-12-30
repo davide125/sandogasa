@@ -884,10 +884,7 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             };
             let findings = dbranch::check::run(&opts, &ui)?;
             match dbranch::check::has_blocker(&findings) {
-                true => Err(Box::new(dbranch::ui::StageFailure {
-                    command: "dbranch check".into(),
-                    code: 1,
-                })),
+                true => Err(Box::new(dbranch::ui::StageFailure::new("dbranch check", 1))),
                 false => Ok(()),
             }
         }

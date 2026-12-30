@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### dbranch says why a git step failed (breaking)
+
+When a git step failed, `dbranch`'s error gave only the command and
+git's exit code, which is 128 for most errors: "git commit … exited with
+status 128". The reason, such as a missing identity, a held `index.lock`
+or a push that was rejected, was in git's own output further up, and lost
+in a log that keeps only the error.
+
+The error now ends with git's message, such as "fatal: empty ident name
+(for <>) not allowed", with what gpg, ssh or the server said, or names
+the files in conflict. git's output is still shown as it comes, with the
+progress of a push or fetch. `cbspkg`, `centos-contribute` and
+`cpu-sig-tracker`, which run their git steps the same way, have it too.
+
+Breaking for users of `sandogasa-cli`: `explain::StageFailure` has a new
+field, `reason`, and is `#[non_exhaustive]`. Make one with
+`StageFailure::new(command, code)` and, if there is one,
+`.with_reason(…)` (Resolves #366).
+
 ### New tool: centos-contribute
 
 Contributing a change to a CentOS Stream package meant piecing three

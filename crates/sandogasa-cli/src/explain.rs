@@ -15,23 +15,55 @@
 //! Extracted from dbranch, whose `--explain` the workspace rule names
 //! as the model; see `tools/dbranch/CLAUDE.md` for the contract.
 
+use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use anstyle::{AnsiColor, Style};
 
 /// A stage command exited non-zero. Carries the exit code so the
 /// process can propagate the real status instead of a generic `1`.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct StageFailure {
     pub command: String,
     pub code: i32,
+    /// Why, in the command's own words, where they are known: a line, or
+    /// several.
+    pub reason: Option<String>,
+}
+
+impl StageFailure {
+    /// `command` exited with `code`, for no known reason.
+    pub fn new(command: impl Into<String>, code: i32) -> Self {
+        Self {
+            command: command.into(),
+            code,
+            reason: None,
+        }
+    }
+
+    /// The same failure, with the reason.
+    pub fn with_reason(mut self, reason: Option<String>) -> Self {
+        self.reason = reason;
+        self
+    }
 }
 
 impl std::fmt::Display for StageFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} exited with status {}", self.command, self.code)
+        write!(f, "{} exited with status {}", self.command, self.code)?;
+        match self.reason.as_deref() {
+            None => Ok(()),
+            Some(reason) if !reason.contains('\n') => write!(f, ": {reason}"),
+            Some(reason) => {
+                write!(f, ":")?;
+                reason.lines().try_for_each(|line| write!(f, "\n  {line}"))
+            }
+        }
     }
 }
 
@@ -157,7 +189,6 @@ impl Ui {
     /// Print `prompt` to stderr and wait for a line on stdin (EOF
     /// continues without blocking).
     fn pause_with(&self, prompt: &str) {
-        use std::io::Write;
         let mut err = std::io::stderr();
         let _ = write!(err, "    {prompt} ");
         let _ = err.flush();
@@ -172,9 +203,16 @@ impl Ui {
     /// output is captured and replayed only if it fails, so a normal
     /// run shows just dbranch's own narration.
     pub fn run_status(&self, argv: &[String], cwd: &Path) -> std::io::Result<i32> {
+        Ok(self.run_shown(argv, cwd, None)?.code)
+    }
+
+    /// [`Ui::run_status`], returning what the command wrote too: always
+    /// when its output is captured anyway, and otherwise only for the `git`
+    /// command given, which then writes to a pipe instead of the terminal.
+    fn run_shown(&self, argv: &[String], cwd: &Path, git: Option<Git>) -> std::io::Result<Said> {
         self.show_command(argv);
         if self.dry_run {
-            return Ok(0);
+            return Ok(Said::default());
         }
         if self.explain {
             self.pause();
@@ -183,7 +221,20 @@ impl Ui {
         cmd.args(&argv[1..]).current_dir(cwd);
         if !self.quiet {
             if !HELD.load(Ordering::Relaxed) {
-                return Ok(cmd.status()?.code().unwrap_or(1));
+                let Some(git) = git else {
+                    return Ok(Said {
+                        code: cmd.status()?.code().unwrap_or(1),
+                        ..Said::default()
+                    });
+                };
+                // git shows progress only on a terminal, unless told to.
+                let argv = match std::io::stderr().is_terminal() {
+                    true => git.with_progress(argv),
+                    false => argv.to_vec(),
+                };
+                let mut cmd = Command::new(&argv[0]);
+                cmd.args(&argv[1..]).current_dir(cwd);
+                return run_keeping(cmd, git.keeps_stdout(&argv), None);
             }
             // As `status` has it; `output` would give /dev/null.
             cmd.stdin(Stdio::inherit());
@@ -195,7 +246,11 @@ impl Ui {
         if code != 0 || !self.quiet {
             replay(&out);
         }
-        Ok(code)
+        Ok(Said {
+            code,
+            stdout: out.stdout,
+            stderr: out.stderr,
+        })
     }
 
     /// Whether the command exited successfully.
@@ -267,30 +322,19 @@ impl Ui {
         if self.explain {
             self.pause();
         }
-        use std::io::Write;
-        let mut child = Command::new(&argv[0])
-            .args(&argv[1..])
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            // A command can exit without reading all of its input, which
-            // closes the pipe under the write: its exit status, below,
-            // says how it went, not the broken pipe.
-            match stdin.write_all(input.as_bytes()) {
-                Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => return Err(e.into()),
-                _ => {}
-            }
+        let mut cmd = Command::new(&argv[0]);
+        cmd.args(&argv[1..]).current_dir(cwd);
+        if let Some(git) = Git::of(argv) {
+            let said = run_keeping(cmd, git.keeps_stdout(argv), Some(input))?;
+            return said.required(shown.join(" "), true);
         }
-        let code = child.wait()?.code().unwrap_or(1);
-        if code == 0 {
-            Ok(())
-        } else {
-            Err(Box::new(StageFailure {
-                command: shown.join(" "),
-                code,
-            }))
-        }
+        let mut child = cmd.stdin(Stdio::piped()).spawn()?;
+        feed(&mut child, input)?;
+        let said = Said {
+            code: child.wait()?.code().unwrap_or(1),
+            ..Said::default()
+        };
+        said.required(shown.join(" "), false)
     }
 
     /// Like [`Ui::run_status`], but writing the command's stdout to
@@ -342,21 +386,16 @@ impl Ui {
 
     /// Run a command that must succeed; otherwise return a
     /// [`StageFailure`] carrying its exit code so the process can exit
-    /// with the same status.
+    /// with the same status. For `git`, whose code is 128 for most
+    /// errors, it has git's own message too.
     pub fn run_required(
         &self,
         argv: &[String],
         cwd: &Path,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let code = self.run_status(argv, cwd)?;
-        if code == 0 {
-            Ok(())
-        } else {
-            Err(Box::new(StageFailure {
-                command: argv.join(" "),
-                code,
-            }))
-        }
+        let git = Git::of(argv);
+        self.run_shown(argv, cwd, git)?
+            .required(argv.join(" "), git.is_some())
     }
 }
 
@@ -404,12 +443,257 @@ pub fn eprint_command(argv: &[String]) {
     anstream::eprintln!("{}", styled_command(argv));
 }
 
+/// How a command ended, and what it wrote where that was kept.
+#[derive(Debug, Default)]
+struct Said {
+    code: i32,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+impl Said {
+    /// An error unless `command` succeeded, with the reason if it is git.
+    fn required(self, command: String, is_git: bool) -> Result<(), Box<dyn std::error::Error>> {
+        if self.code == 0 {
+            return Ok(());
+        }
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let reason = is_git.then(|| git_reason(&text(&self.stderr), &text(&self.stdout)));
+        Err(Box::new(
+            StageFailure::new(command, self.code).with_reason(reason.flatten()),
+        ))
+    }
+}
+
+/// Where a command line has git's subcommand.
+#[derive(Debug, Clone, Copy)]
+struct Git(usize);
+
+impl Git {
+    /// `None` for another command. `env NAME=value git …` is one of git.
+    fn of(argv: &[String]) -> Option<Self> {
+        let env = argv.first().is_some_and(|word| word == "env");
+        let set = argv.iter().skip(1).take_while(|word| word.contains('='));
+        let at = if env { 1 + set.count() } else { 0 };
+        (argv.get(at)? == "git").then_some(Git(at + 1))
+    }
+
+    fn subcommand(self, argv: &[String]) -> &str {
+        argv.get(self.0).map_or("", String::as_str)
+    }
+
+    /// `argv` with `--progress`, for a command that shows it by itself on
+    /// a terminal.
+    fn with_progress(self, argv: &[String]) -> Vec<String> {
+        let mut with = argv.to_vec();
+        if let "checkout" | "clone" | "fetch" | "merge" | "push" = self.subcommand(argv) {
+            with.insert(self.0 + 1, "--progress".to_string());
+        }
+        with
+    }
+
+    /// Whether to keep stdout too, where `git commit` and `git merge` say
+    /// what stopped them. Not when they may open an editor, which needs it
+    /// to be the terminal.
+    fn keeps_stdout(self, argv: &[String]) -> bool {
+        let has = |words: &[&str]| argv.iter().any(|word| words.contains(&word.as_str()));
+        matches!(self.subcommand(argv), "commit" | "merge")
+            && has(&["--no-edit", "-F", "-m"])
+            && !has(&["--edit", "-e"])
+    }
+}
+
+/// How long to wait for the rest of a command's output once it exited.
+const OUTPUT_GRACE: Duration = Duration::from_millis(500);
+
+/// Run `cmd`, passing on what it writes as it comes, and keep its stderr
+/// and, if asked, its stdout. `input` is for its stdin.
+///
+/// The output need not end with the command: an SSH connection that is
+/// kept open for the next one (`ControlPersist`) holds on to stderr. So
+/// this waits only shortly for the end, and never for such a process.
+fn run_keeping(mut cmd: Command, stdout: bool, input: Option<&str>) -> std::io::Result<Said> {
+    cmd.stderr(Stdio::piped());
+    if stdout {
+        cmd.stdout(Stdio::piped());
+    }
+    if input.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
+    let mut child = cmd.spawn()?;
+    let stderr = child
+        .stderr
+        .take()
+        .map(|from| Kept::of(from, std::io::stderr()));
+    let stdout = child
+        .stdout
+        .take()
+        .map(|from| Kept::of(from, std::io::stdout()));
+    if let Some(input) = input {
+        feed(&mut child, input)?;
+    }
+    let code = child.wait()?.code().unwrap_or(1);
+    Ok(Said {
+        code,
+        stdout: stdout.map(Kept::finish).unwrap_or_default(),
+        stderr: stderr.map(Kept::finish).unwrap_or_default(),
+    })
+}
+
+/// Write `input` to a command's stdin and close it.
+///
+/// A command can exit without reading all of its input, which closes the
+/// pipe under the write: its exit status says how it went, not the broken
+/// pipe.
+fn feed(child: &mut std::process::Child, input: &str) -> std::io::Result<()> {
+    let Some(mut stdin) = child.stdin.take() else {
+        return Ok(());
+    };
+    match stdin.write_all(input.as_bytes()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// One stream of a command, copied by a thread of its own.
+struct Kept {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    end: mpsc::Receiver<()>,
+}
+
+impl Kept {
+    fn of(mut from: impl Read + Send + 'static, mut to: impl Write + Send + 'static) -> Self {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let (ended, end) = mpsc::channel();
+        let kept = Arc::clone(&bytes);
+        std::thread::spawn(move || {
+            let mut chunk = [0; 4096];
+            loop {
+                let n = match from.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                let _ = to.write_all(&chunk[..n]).and_then(|()| to.flush());
+                if let Ok(mut kept) = kept.lock() {
+                    kept.extend_from_slice(&chunk[..n]);
+                }
+            }
+            let _ = ended.send(());
+        });
+        Self { bytes, end }
+    }
+
+    /// What there is of the stream, once the command exited.
+    fn finish(self) -> Vec<u8> {
+        let _ = self.end.recv_timeout(OUTPUT_GRACE);
+        (self.bytes.lock())
+            .map(|bytes| bytes.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// Why git failed, from what it wrote: the errors in its stderr, or what
+/// stopped a merge or commit, which is in its stdout, or else the last
+/// lines it wrote, such as a hook's or those of a translated git.
+/// `None` when it gave no reason.
+fn git_reason(stderr: &str, stdout: &str) -> Option<String> {
+    const LAST: usize = 5;
+    let (lines, said) = (plain_lines(stderr), plain_lines(stdout));
+    let mut told = marked_errors(&lines);
+    if told.is_empty() {
+        let stops = |line: &&String| {
+            [
+                "Automatic merge failed",
+                "CONFLICT ",
+                "no changes added to commit",
+                "nothing added to commit",
+                "nothing to commit",
+            ]
+            .iter()
+            .any(|start| line.starts_with(start))
+        };
+        told = said.iter().filter(stops).cloned().collect();
+    }
+    for lines in [lines, said] {
+        if told.is_empty() {
+            told = lines.into_iter().filter(|line| !line.is_empty()).collect();
+            told.drain(..told.len().saturating_sub(LAST));
+        }
+    }
+    (!told.is_empty()).then(|| told.join("\n").trim().to_string())
+}
+
+/// The lines git wrote, without progress, hints, or what would drive a
+/// terminal; an empty one stays, as it separates.
+fn plain_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim_end)
+        // Progress is written over itself, up to its `done`, or to an error
+        // that ends it.
+        .map(|line| line.rsplit('\r').next().unwrap_or_default())
+        .filter(|line| !line.contains("% (") && !line.ends_with(", done."))
+        .filter(|line| !line.starts_with("hint:"))
+        .map(|line| {
+            line.replace("\u{1b}[K", "")
+                .replace('\t', "    ")
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect()
+        })
+        .collect()
+}
+
+/// The lines git marks as errors, and those that belong to them: what is
+/// listed under one, what follows one that ends in a colon (gpg's words),
+/// what a server says, and what is right before a `fatal:` (ssh's) or a
+/// push that failed before the server answered (a `pre-push` hook's).
+fn marked_errors(lines: &[String]) -> Vec<String> {
+    const BEFORE: usize = 3;
+    let marked = |line: &str| {
+        ["error: ", "fatal: ", " ! ["]
+            .iter()
+            .any(|mark| line.starts_with(mark))
+    };
+    if !lines.iter().any(|line| marked(line)) {
+        return Vec::new();
+    }
+    let answered = lines.iter().any(|line| line.starts_with(" ! ["));
+    let follows = |line: &str| {
+        line.starts_with("fatal: ")
+            || (!answered && line.starts_with("error: failed to push some refs"))
+    };
+    let mut keep = vec![false; lines.len()];
+    let (mut in_error, mut quoting) = (false, false);
+    for (at, line) in lines.iter().enumerate() {
+        if marked(line) {
+            if follows(line) {
+                let before = (0..at).rev().take(BEFORE);
+                for near in before.take_while(|&near| !lines[near].is_empty()) {
+                    keep[near] = true;
+                }
+            }
+            (in_error, quoting) = (true, line.ends_with(':'));
+        } else if line.is_empty() {
+            (in_error, quoting) = (false, false);
+        } else {
+            in_error &= quoting || line.starts_with("    ");
+        }
+        let server = line
+            .strip_prefix("remote:")
+            .is_some_and(|said| !said.trim().is_empty());
+        keep[at] |= in_error || server;
+    }
+    let kept = lines.iter().zip(keep).filter(|(_, keep)| *keep);
+    kept.map(|(line, _)| line.clone()).collect()
+}
+
 /// Print the output a command left. For a test that called
 /// [`hold_output`], it goes through the print macros. Otherwise it is
 /// written as it is, whatever its encoding, and a closed pipe is ignored,
 /// so the command's status is still reported.
 fn replay(out: &Output) {
-    use std::io::Write;
     if HELD.load(Ordering::Relaxed) {
         print!("{}", String::from_utf8_lossy(&out.stdout));
         eprint!("{}", String::from_utf8_lossy(&out.stderr));
@@ -593,52 +877,220 @@ mod tests {
 
     #[test]
     fn a_stage_failure_names_the_command_and_its_status() {
-        let failure = StageFailure {
-            command: "gbp buildpackage".into(),
-            code: 2,
-        };
-        assert_eq!(failure.to_string(), "gbp buildpackage exited with status 2");
+        let failure = || StageFailure::new("git push", 2);
+        assert_eq!(failure().to_string(), "git push exited with status 2");
+        for (reason, shown) in [
+            ("fatal: no", "git push exited with status 2: fatal: no"),
+            ("a\nb", "git push exited with status 2:\n  a\n  b"),
+        ] {
+            let failure = failure().with_reason(Some(reason.into()));
+            assert_eq!(failure.to_string(), shown);
+        }
     }
 
-    /// A dry run narrates each step and runs nothing; a plain run
-    /// runs it, capturing both streams.
     #[test]
-    fn a_dry_run_narrates_and_a_real_run_captures() {
-        let sh = |script: &str| ["sh", "-c", script].map(String::from).to_vec();
-        let dry = Ui {
+    fn a_failed_git_step_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |words: &[&str]| -> Vec<String> {
+            std::iter::once("git")
+                .chain(words.iter().copied())
+                .map(String::from)
+                .collect()
+        };
+        for quiet in [false, true] {
+            let ui = Ui {
+                explain: false,
+                dry_run: false,
+                quiet,
+            };
+            ui.run_required(&git(&["init", "-q"]), dir.path()).unwrap();
+            let argv = git(&["merge", "nowhere"]);
+            let err = ui.run_required(&argv, dir.path()).unwrap_err();
+            let failure = err.downcast_ref::<StageFailure>().unwrap();
+            assert_ne!(failure.code, 0);
+            let reason = failure.reason.as_deref().expect("git's message");
+            assert!(reason.contains("nowhere"), "{reason}");
+            // Another command's exit code and output are its own.
+            let sh = ["sh", "-c", "echo no >&2; exit 3"].map(String::from);
+            let err = ui.run_required(&sh, dir.path()).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "sh -c echo no >&2; exit 3 exited with status 3"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_commit_or_merge_says_why_from_its_stdout() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |words: &str| -> Vec<String> {
+            let as_someone = "env LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=T \
+                              GIT_AUTHOR_EMAIL=t@x GIT_COMMITTER_NAME=T \
+                              GIT_COMMITTER_EMAIL=t@x git";
+            (as_someone.split_whitespace().chain(words.split(' ')))
+                .map(String::from)
+                .collect()
+        };
+        let ui = Ui {
             explain: false,
-            dry_run: true,
+            dry_run: false,
             quiet: false,
         };
-        dry.step("Build the package");
-        dry.pause_if_explain();
-        assert_eq!(dry.run_status(&sh("exit 5"), Path::new(".")).unwrap(), 0);
-        assert_eq!(
-            dry.run_capture(&sh("exit 5"), Path::new(".")).unwrap(),
-            (0, String::new())
-        );
-        let real = Ui {
-            dry_run: false,
-            ..dry
+        let ok = |words: &str| ui.run_required(&git(words), dir.path()).unwrap();
+        let reason = |words: &str| {
+            let err = ui.run_required(&git(words), dir.path()).unwrap_err();
+            let failure = err.downcast_ref::<StageFailure>().unwrap();
+            failure.reason.clone().unwrap_or_default()
         };
-        real.step("not narrated");
-        let (code, out) = real
-            .run_capture(&sh("echo out; echo err >&2; exit 3"), Path::new("."))
-            .unwrap();
-        assert_eq!(code, 3);
-        assert_eq!(out, "out\nerr\n");
-        assert!(real.run(&sh("true"), Path::new(".")).unwrap());
-        let quiet = Ui {
-            quiet: true,
-            ..real
-        };
-        assert!(quiet.run(&sh("echo chatter"), Path::new(".")).unwrap());
-        assert_eq!(
-            quiet
-                .run_status(&sh("echo shown on failure; exit 6"), Path::new("."))
-                .unwrap(),
-            6
+        let write = |text: &str| std::fs::write(dir.path().join("a"), text).unwrap();
+        ok("init -q -b main");
+        write("1\n");
+        ok("add a");
+        ok("commit -q -m 1");
+        assert!(reason("commit -m 2").starts_with("nothing to commit"));
+        ok("checkout -q -b other");
+        write("2\n");
+        ok("commit -q -a -m 2");
+        ok("checkout -q main");
+        write("3\n");
+        ok("commit -q -a -m 3");
+        let conflict = reason("merge --no-edit other");
+        assert!(
+            conflict.starts_with("CONFLICT (content): ") && conflict.contains("conflict in a"),
+            "{conflict}"
         );
+        // Also for one that reads its message from stdin.
+        let argv = git("commit --file=/nowhere -F -");
+        let err = ui
+            .run_required_with_input("x\n", &argv, dir.path())
+            .unwrap_err();
+        let failure = err.downcast_ref::<StageFailure>().unwrap();
+        assert!(failure.command.starts_with("echo x | env "));
+        assert!(failure.reason.is_some(), "{err}");
+    }
+
+    #[test]
+    fn output_is_kept_without_waiting_for_who_holds_it() {
+        let run = |script: &str, stdout: bool| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            let said = run_keeping(cmd, stdout, Some("in\n")).unwrap();
+            let text = |bytes| String::from_utf8(bytes).unwrap();
+            (said.code, text(said.stdout), text(said.stderr))
+        };
+        let script = "read x; echo $x; echo a >&2; exit 4";
+        assert_eq!(run(script, true), (4, "in\n".into(), "a\n".into()));
+        assert_eq!(run(script, false), (4, String::new(), "a\n".into()));
+        let start = std::time::Instant::now();
+        let (code, _, pid) = run("sleep 30 & echo $! >&2; exit 5", false);
+        assert!(start.elapsed() < Duration::from_secs(15));
+        assert_eq!(code, 5);
+        let _ = Command::new("kill").arg(pid.trim()).status();
+    }
+
+    #[test]
+    fn a_git_command_is_told_by_its_words() {
+        let words = |line: &str| -> Vec<String> { line.split(' ').map(String::from).collect() };
+        for (line, shown) in [
+            ("git push origin", "git push --progress origin"),
+            (
+                "env A=b C=d git fetch x",
+                "env A=b C=d git fetch --progress x",
+            ),
+            ("git commit -m x", "git commit -m x"),
+            ("git", "git"),
+        ] {
+            let argv = words(line);
+            let git = Git::of(&argv).expect(line);
+            assert_eq!(git.with_progress(&argv).join(" "), shown);
+        }
+        for line in ["gbp push", "env A=b gbp tag", "env", "echo git"] {
+            assert!(Git::of(&words(line)).is_none(), "{line}");
+        }
+        for (line, kept) in [
+            ("git commit -m x", true),
+            ("git merge --no-edit x", true),
+            ("git commit -m x -e", false),
+            ("git commit", false),
+            ("git push -m", false),
+        ] {
+            let argv = words(line);
+            assert_eq!(Git::of(&argv).unwrap().keeps_stdout(&argv), kept, "{line}");
+        }
+    }
+
+    #[test]
+    fn gits_reason_is_picked_from_its_output() {
+        for (stderr, reason) in [
+            (
+                "Author identity unknown\n\n*** Please tell me who you are.\n\n\
+                 fatal: empty ident name (for <>) not allowed\n",
+                Some("fatal: empty ident name (for <>) not allowed"),
+            ),
+            (
+                "Counting objects: 33% (1/3)\rCounting objects: 100% (3/3)\nTo x\n ! [rejected]  main -> main (fetch first)\n\
+                 error: failed to push some refs to 'x'\nhint: Updates were rejected\n",
+                Some(
+                    "! [rejected]  main -> main (fetch first)\n\
+                     error: failed to push some refs to 'x'",
+                ),
+            ),
+            (
+                "error: these would be overwritten:\n\ta.c\n\tb.c\n\nAborting\n",
+                Some("error: these would be overwritten:\n    a.c\n    b.c"),
+            ),
+            (
+                "error: gpg failed to sign the data:\ngpg: signing failed: No secret key\n\n\
+                 fatal: failed to write commit object\n",
+                Some(
+                    "error: gpg failed to sign the data:\n\
+                     gpg: signing failed: No secret key\n\
+                     fatal: failed to write commit object",
+                ),
+            ),
+            (
+                "Warning: added x.\n\nt@x: Permission denied (publickey).\n\
+                 fatal: Could not read from remote repository.\n\nPlease make sure\n",
+                Some(
+                    "t@x: Permission denied (publickey).\n\
+                     fatal: Could not read from remote repository.",
+                ),
+            ),
+            (
+                "remote: \nremote: You are not allowed to push\nTo x\n\
+                  \x20! [remote rejected] a -> a (pre-receive hook declined)\n",
+                Some(
+                    "remote: You are not allowed to push\n\
+                     \x20! [remote rejected] a -> a (pre-receive hook declined)",
+                ),
+            ),
+            (
+                "spec does not match\nerror: failed to push some refs to 'x'\n",
+                Some("spec does not match\nerror: failed to push some refs to 'x'"),
+            ),
+            (
+                "Receiving objects: 45% (9/20)\rerror: RPC failed\u{1b}[K\nfatal: early EOF\n",
+                Some("error: RPC failed\nfatal: early EOF"),
+            ),
+            // A hook's own words, and what would drive a terminal.
+            ("1\n2\n3\n4\n5\n6 \u{1b}[2J\n", Some("2\n3\n4\n5\n6 [2J")),
+            (
+                "Updating files: 50% (4/9)\rUpdating files: 100% (9/9), done.\n",
+                None,
+            ),
+            ("\n", None),
+            ("", None),
+        ] {
+            assert_eq!(git_reason(stderr, "").as_deref(), reason, "{stderr:?}");
+        }
+        let stdout = "Auto-merging a\nCONFLICT (content): Merge conflict in a\n";
+        assert_eq!(
+            git_reason("Updating files: 100% (9/9), done.\n", stdout).as_deref(),
+            Some("CONFLICT (content): Merge conflict in a")
+        );
+        // In German.
+        let stdout = "KONFLIKT (Inhalt): Merge-Konflikt in a\n";
+        assert_eq!(git_reason("", stdout).as_deref(), Some(stdout.trim()));
     }
 
     #[test]

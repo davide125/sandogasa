@@ -1533,10 +1533,7 @@ fn import_orig(ui: &Ui, repo: &Path) -> Result<Import, Box<dyn std::error::Error
     if code == plan::GBP_USCAN_UP_TO_DATE {
         return imported_earlier(repo);
     }
-    Err(Box::new(StageFailure {
-        command: argv.join(" "),
-        code,
-    }))
+    Err(Box::new(StageFailure::new(argv.join(" "), code)))
 }
 
 /// What [`import_orig`] found.
@@ -5977,10 +5974,10 @@ fn watch_pipeline(
                 }
             }
             return match p.status.as_str() {
-                "failed" | "canceled" => Err(Box::new(crate::ui::StageFailure {
-                    command: format!("CI pipeline {} ({})", p.id, p.status),
-                    code: 1,
-                })),
+                "failed" | "canceled" => Err(Box::new(crate::ui::StageFailure::new(
+                    format!("CI pipeline {} ({})", p.id, p.status),
+                    1,
+                ))),
                 _ => Ok(()),
             };
         }
@@ -6978,10 +6975,10 @@ fn lint_stage(
     // Use lintian's own exit convention (non-zero on error-level tags)
     // and propagate it.
     if code != 0 {
-        return Err(Box::new(crate::ui::StageFailure {
-            command: format!("lintian -I ({subject})"),
+        return Err(Box::new(crate::ui::StageFailure::new(
+            format!("lintian -I ({subject})"),
             code,
-        }));
+        )));
     }
     Ok(())
 }
