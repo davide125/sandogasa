@@ -221,7 +221,7 @@ dbranch update [<branch>] [--stage <list>] [-C <dir>]
     [--upstream-version <v>] [--nowait] [--yes]
     [--upload-target <host> | --debusine <name>]
     [--debusine-project <project>] [--delayed <days>|none]
-    [--with-binaries] [--skip-new-check]
+    [--with-binaries] [--skip-new-check] [--sponsor | --no-sponsor]
     [--refresh-chroot | --no-refresh-chroot] [--urgency <level>]
     [--dry-run] [--explain] [--quiet]
 dbranch watch-ci [<branch>] [-C <dir>] [--dry-run] [--explain] [--yes]
@@ -1120,6 +1120,41 @@ Like `rpmbuild`'s build stages, `--stage` selects what to run
     upload there with `glab mr note`. At a terminal it asks, defaulting
     to yes; `--yes` posts; with no terminal it prints the command.
 
+  `update` also recognizes a **sponsored upload**: a package someone
+  else prepared, which you build, sign and upload for them. It is one
+  when the run makes the source package, builds, uploads or tags, and the
+  top changelog entry is signed with an address that is neither on your
+  signing key nor in `DEBEMAIL`, `EMAIL` or git's `user.email`. The key
+  is the one devscripts' configuration names (`DEBSIGN_KEYID` or
+  `DEBSIGN_MAINT` in `/etc/devscripts.conf` or `~/.devscripts`), else
+  gpg's default; without one, only `--sponsor` makes a run sponsored.
+  `--no-sponsor` treats the upload as your own, as for a team package
+  whose last entry a colleague signed. A sponsored run says whose
+  package it is, and:
+
+  - It commits nothing: no `debian/salsa-ci.yml` is added, and the
+    `import`, `wrap-and-sort`, `copyright` and `push` stages are refused.
+    `dbranch check` reports on the packaging without changing it. Files
+    that aren't committed are listed in a warning. An orig tarball
+    generated from upstream's git isn't recorded on the `pristine-tar`
+    branch.
+  - An `UNRELEASED` entry is refused: the sponsee releases it, so the
+    upload's `Changed-By` is theirs. Building one is work in progress,
+    not a sponsored run, unless `--sponsor` is given.
+  - `debsign` is given your key (`-k`) when devscripts' configuration
+    names none, as it would look for the sponsee's. Before the upload,
+    the run shows its `Changed-By` and who signed it. A `.changes` that
+    names someone else is not uploaded, nor is a `.changes` or `.dsc`
+    that your key didn't sign, such as the sponsee's own from mentors.
+  - The `tag` stage tags the release and prints the push rather than run
+    it, as for an NMU.
+  - A run that makes the source package or uploads first fetches the
+    packaging remote, if there is one, and stops when the sponsee has
+    pushed commits the local branch lacks.
+
+  The checks before NEW and the NMU steps work as for your own upload;
+  whether it is an NMU depends on the sponsee's address, not yours.
+
   `--with-binaries` includes the binaries when the check finds nothing
   new, or can't run: without `rmadison`, when it fails or prints
   something other than archive rows, and under `--dry-run`, which shows
@@ -1186,9 +1221,9 @@ Like `rpmbuild`'s build stages, `--stage` selects what to run
   - The names come from the settings gbp itself would use, from every
     config file it reads: the Debian tag's as for `gbp tag`, the
     upstream tag's and the branches' as for `gbp push`.
-  - An NMU is tagged, but its push is printed rather than run, since
-    the remote is the maintainer's repository; it needs no packaging
-    remote.
+  - An NMU or a sponsored release is tagged, but its push is printed
+    rather than run, since the remote is the maintainer's repository; it
+    needs no packaging remote.
   - After an upload, a failed tag or push is a warning, and the rest
     of the run goes on (an NMU's follow-up, a bulk rebuild's next
     targets); the run then exits with an error listing it.

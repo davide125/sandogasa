@@ -691,6 +691,10 @@ where DAYS differs."
         )]
         delayed: Option<dbranch::nmu::Delay>,
 
+        /// Treat the upload as your own, whoever signs its entry.
+        #[arg(long, conflicts_with = "sponsor", help_heading = "Upload")]
+        no_sponsor: bool,
+
         /// Upload stage: skip the checks an upload through NEW gets.
         #[arg(
             long,
@@ -704,6 +708,22 @@ which run each program the packages install on this machine, with
 stops the run without one, whatever --yes says."
         )]
         skip_new_check: bool,
+
+        /// Upload what someone else prepared, changing nothing in it.
+        #[arg(
+            long,
+            help_heading = "Upload",
+            long_help = "\
+Build, sign and upload a package someone else prepared, as their
+sponsor. Their changelog entry stays as it is, so the upload's
+Changed-By is theirs and only the signature is yours. The stages that
+can change the packaging or its repository (import, wrap-and-sort,
+copyright and push) are refused, as is an UNRELEASED entry, and a
+release is tagged but not pushed.
+This is the default for a run that builds, uploads or tags when the entry's signer is not on your signing key or in your
+configured address; --no-sponsor turns it off."
+        )]
+        sponsor: bool,
 
         /// Upload stage: dput target (default: dput's own; e.g. mentors).
         #[arg(long, value_name = "TARGET", help_heading = "Upload")]
@@ -1045,7 +1065,9 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             debusine,
             debusine_project,
             delayed,
+            no_sponsor,
             skip_new_check,
+            sponsor,
             with_binaries,
             dry_run,
             explain,
@@ -1081,6 +1103,11 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 skip_new_check,
                 with_binaries,
                 delayed,
+                sponsor: match (sponsor, no_sponsor) {
+                    (true, _) => Some(true),
+                    (_, true) => Some(false),
+                    _ => None,
+                },
             };
             rebuild::update(&ui, &repo, &opts)
         }

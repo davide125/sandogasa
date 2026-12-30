@@ -291,6 +291,49 @@ pub struct UpdateOptions {
     /// that an NMU goes with no delay; `None` when not given, which an
     /// NMU asks about.
     pub delayed: Option<crate::nmu::Delay>,
+    /// Whether this is an upload someone else prepared (see
+    /// [`crate::sponsor`]); `None` tells by who signs its entry.
+    pub sponsor: Option<bool>,
+}
+
+/// Whose release a run builds, uploads and tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReleaseBy {
+    /// The maintainer's own, or a team member's.
+    Own,
+    /// A non-maintainer upload by the person running this.
+    Nmu,
+    /// One someone else prepared, an NMU included.
+    Sponsored(crate::sponsor::Sponsorship),
+}
+
+impl ReleaseBy {
+    /// Whether the tag stage pushes it: the packaging remote of the
+    /// others is the maintainer's repository.
+    fn pushed(&self) -> bool {
+        *self == ReleaseBy::Own
+    }
+
+    /// The key to name to `debsign` (see [`Sponsorship::sign_key`]).
+    ///
+    /// [`Sponsorship::sign_key`]: crate::sponsor::Sponsorship::sign_key
+    fn sign_key(&self) -> Option<&str> {
+        match self {
+            ReleaseBy::Sponsored(sponsorship) => sponsorship.sign_key(),
+            _ => None,
+        }
+    }
+}
+
+/// What a source build passes on to dpkg and `debsign`.
+#[derive(Debug, Clone, Copy, Default)]
+struct SourceArgs<'a> {
+    /// List the changes since this version (`-v`).
+    since: Option<&'a str>,
+    /// Sign with this key (`-k`).
+    sign_key: Option<&'a str>,
+    /// Someone else prepared the package, so nothing is committed.
+    sponsored: bool,
 }
 
 /// Run the rebuild workflow over the selected branches.
@@ -860,23 +903,24 @@ pub fn update(
         Some(b) => b.clone(),
         None => git::current_branch(repo)?,
     };
+    let sponsored = sponsorship(ui, repo, &branch, opts)?;
     // Only the push and tag stages need the packaging remote; a fresh
     // `clone` has just upstream's, and its import/source stages must
     // still run.
     let upstream_remote = upstream_git.as_ref().map(|u| u.remote.clone());
     let upstream_remote = upstream_remote.as_deref();
-    // An NMU's tag stage only tags (see tag_stage), so needs none. The
-    // entry the import is about to write can change that, so this is
-    // a first guess from the branch, settled after the import; the
-    // remote is resolved up front either way, and only an NMU's run
-    // goes on without one.
-    let nmu_tag = opts.stages.tag && is_nmu_on(repo, &branch);
+    // The tag stage of an NMU or a sponsored release only tags (see
+    // tag_stage), so needs none. The entry the import is about to
+    // write can make it an NMU or not, so this is a first guess from
+    // the branch, settled after the import; the remote is resolved up
+    // front either way, and only such a run goes on without one.
+    let tag_only = opts.stages.tag && (sponsored.is_some() || is_nmu_on(repo, &branch));
     let mut remote = match opts.stages.push || opts.stages.tag {
         true => match resolve_remote(ui, repo, &branch, opts.remote.as_deref(), upstream_remote) {
             Ok(remote) => remote,
             // Not needed unless the import makes it a maintainer's
             // release after all, checked below.
-            Err(_) if nmu_tag && !opts.stages.push => String::new(),
+            Err(_) if tag_only && !opts.stages.push => String::new(),
             Err(e) => return Err(e),
         },
         false => String::new(),
@@ -892,7 +936,7 @@ pub fn update(
     // a release its remote has. Only a run that makes the source
     // package may move the branch: uploading one made earlier, the tag
     // would land on commits it was not built from.
-    let tags = opts.stages.tag && !nmu_tag;
+    let tags = opts.stages.tag && !tag_only;
     let mut fetched = None;
     let mut packaging = None;
     if opts.stages.import || (tags && opts.stages.source) {
@@ -915,6 +959,19 @@ pub fn update(
     if tags && fetched.as_ref() != Some(&remote) {
         check_before_tagged_run(ui, repo, &remote, &branch, opts.stages, opts.stages.import)?;
     }
+    // What the sponsee has pushed since the clone would be missing from
+    // the upload.
+    if sponsored.is_some() && (opts.stages.source || opts.stages.upload) {
+        match packaging_remote(repo, &branch, opts.remote.as_deref(), upstream_remote)? {
+            Some(theirs) => {
+                check_remote_not_ahead(ui, repo, &theirs, &branch, RemoteCheck::Sponsoring)?
+            }
+            None => eprintln!(
+                "note: no telling which remote is the sponsee's, so whether it has newer \
+                 commits is not checked (--remote names one)"
+            ),
+        }
+    }
     if opts.stages.import {
         // The one just compared with, when a stage resolved a remote.
         let import_from = match remote.is_empty() {
@@ -935,6 +992,9 @@ pub fn update(
     } else if opts.stages.any_tail() {
         ensure_on_branch(ui, repo, &branch)?;
     }
+    if sponsored.is_some() && (opts.stages.source || opts.stages.build || opts.stages.upload) {
+        warn_of_local_changes(repo);
+    }
     // Before anything is built: the import leaves an UNRELEASED entry
     // alone when an earlier run imported that upstream. In a dry run no
     // import has written the entry a real one would.
@@ -947,13 +1007,17 @@ pub fn update(
     // Once the entry being uploaded is written (by the import, or
     // already there), and before the stages that build on it.
     let (nmu, delay) = nmu_delay(ui, repo, &upload, opts)?;
-    let push_release = !is_nmu(repo);
-    if opts.stages.tag && push_release && remote.is_empty() {
+    let release = match sponsored {
+        Some(sponsorship) => ReleaseBy::Sponsored(sponsorship),
+        None if is_nmu(repo) => ReleaseBy::Nmu,
+        None => ReleaseBy::Own,
+    };
+    if opts.stages.tag && release.pushed() && remote.is_empty() {
         remote = resolve_remote(ui, repo, &branch, opts.remote.as_deref(), upstream_remote)?;
     }
     // The first guess skipped the check, and the import made it a
     // maintainer's release: check before anything is built.
-    if nmu_tag && push_release {
+    if tag_only && release.pushed() {
         check_before_tagged_run(ui, repo, &remote, &branch, opts.stages, false)?;
     }
 
@@ -968,7 +1032,8 @@ pub fn update(
     }
     // Also before the source stage, and for the same reason: what
     // ships in debian/ has to be there when debuild -S runs.
-    if opts.stages.source {
+    // A sponsored package is built as it was prepared.
+    if opts.stages.source && !matches!(release, ReleaseBy::Sponsored(_)) {
         ensure_salsa_ci(ui, repo, &branch, true)?;
     }
 
@@ -1029,9 +1094,9 @@ pub fn update(
         // PPA); `-y` answers the source-package and Debusine-workspace
         // prompts, which otherwise warn or fail on a non-tty as usual.
         opts.assume_yes,
-        // An NMU's remote is the maintainer's repository: its release
-        // is tagged here, and the push left to the person running it.
-        push_release,
+        // Where it isn't the maintainer's own, the release is tagged
+        // here, and the push left to the person running it.
+        &release,
     )?;
     // Only once the archive has the upload (a dry run narrates it):
     // mentors or Debusine leave nothing for the bug to be pending on.
@@ -1056,6 +1121,151 @@ pub fn update(
         suggest_upstreaming(repo, &branch, upstream_git.as_ref());
     }
     tag_failures(&tag_failed.map(|e| vec![(branch, e)]).unwrap_or_default())
+}
+
+/// Whether this `update` run handles a release someone else prepared,
+/// and if so check that it can: such a run changes nothing in the tree,
+/// so a stage that would is refused, and only a released entry is
+/// uploaded.
+///
+/// Told by who signs the top changelog entry, unless `--sponsor` or
+/// `--no-sponsor` says. A run that imports writes an entry of its own,
+/// and one that neither builds, uploads nor tags has nothing to
+/// sponsor. Neither has a build of an `UNRELEASED` entry, which is work in progress on a package several people maintain.
+fn sponsorship(
+    ui: &Ui,
+    repo: &Path,
+    branch: &str,
+    opts: &UpdateOptions,
+) -> Result<Option<crate::sponsor::Sponsorship>, Box<dyn std::error::Error>> {
+    use crate::sponsor;
+    let stages = &opts.stages;
+    let forced = opts.sponsor == Some(true);
+    let signs = stages.source || stages.upload;
+    // The build stage makes a missing source package too.
+    let builds = signs || stages.build;
+    if opts.sponsor == Some(false) || !(forced || !stages.import && (builds || stages.tag)) {
+        return Ok(None);
+    }
+    let changelog = changelog_on(repo, branch)?;
+    let (Some(signer), Some(top)) = (
+        sponsor::entry_signer(&changelog),
+        changelog::stanza_headers(&changelog).into_iter().next(),
+    ) else {
+        return match forced {
+            true => Err(
+                "--sponsor given, but the top entry of debian/changelog names no \
+                         one who signed it"
+                    .into(),
+            ),
+            false => Ok(None),
+        };
+    };
+    let unreleased = top.distribution == "UNRELEASED";
+    if !forced && unreleased && !stages.upload {
+        return Ok(None);
+    }
+    let addresses = sponsor::configured_addresses(repo);
+    // Asking gpg can wait until the answer needs it.
+    if !forced && sponsor::is_own(&signer, &addresses, None) {
+        return Ok(None);
+    }
+    let key = sponsor::signing_key();
+    let own = sponsor::is_own(&signer, &addresses, key.as_ref());
+    if !forced && (own || key.is_none()) {
+        return Ok(None);
+    }
+    let (package, version) = (&top.package, &top.version);
+    let who = format!("{} <{}>", signer.name, signer.address);
+    let undo = match forced {
+        true => "",
+        false => ", or pass --no-sponsor if this is not a sponsored upload",
+    };
+    if own {
+        eprintln!(
+            "warning: --sponsor given, but {who}, who signs the entry of {package} \
+             {version}, is you: the upload's Changed-By would be yours"
+        );
+    }
+    println!(
+        "{package} {version} was prepared by {who}: this run leaves the tree and the \
+         changelog alone{}",
+        if forced {
+            ""
+        } else {
+            " (--no-sponsor turns this off)"
+        }
+    );
+    let refused: Vec<&str> = [
+        (stages.import, "import"),
+        (stages.wrap_and_sort, "wrap-and-sort"),
+        (stages.copyright, "copyright"),
+        (stages.push, "push"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
+    if !refused.is_empty() {
+        return Err(format!(
+            "these stages can change the sponsee's packaging or its repository, so a \
+             sponsored upload runs without them: {}. Leave them out{undo}. `dbranch \
+             check` reports on the packaging, debian/copyright included, and changes \
+             nothing",
+            refused.join(", ")
+        )
+        .into());
+    }
+    if unreleased && (builds || stages.tag) {
+        return Err(format!(
+            "the entry of {package} {version} is UNRELEASED: ask {} to release it (dch -r \
+             '') and commit that{undo}. Releasing it yourself would put your name in \
+             Changed-By",
+            signer.name
+        )
+        .into());
+    }
+    if key.is_none() && signs && !ui.dry_run {
+        return Err(
+            "no secret key to sign the sponsored upload with: gpg lists none, or not the \
+             one DEBSIGN_KEYID names in devscripts' configuration"
+                .into(),
+        );
+    }
+    Ok(Some(sponsor::Sponsorship {
+        sponsee: signer,
+        key,
+    }))
+}
+
+/// `debian/changelog` on `branch`: the work tree's when it is checked
+/// out, else what is committed there, or on a remote's branch of that
+/// name. Empty when there is none.
+fn changelog_on(repo: &Path, branch: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let file = "debian/changelog";
+    if git::current_branch(repo).is_ok_and(|b| b == branch) {
+        return Ok(std::fs::read_to_string(repo.join(file))?);
+    }
+    Ok(git::show_file(repo, branch, file)
+        .or_else(|| {
+            git::remotes(repo)
+                .iter()
+                .find_map(|r| git::show_file(repo, &format!("{r}/{branch}"), file))
+        })
+        .unwrap_or_default())
+}
+
+/// Before a sponsored package is built: say what isn't as the sponsee
+/// committed it, as it would go out under their name. Outside `debian/`
+/// too, which some source formats and options take along.
+fn warn_of_local_changes(repo: &Path) {
+    let changed = git::changed_paths(repo);
+    if !changed.is_empty() {
+        eprintln!(
+            "warning: not committed, so not part of what the sponsee prepared, but likely in \
+             the source package if it is built now:\n  {}",
+            changed.join("\n  ")
+        );
+    }
 }
 
 /// The suite an `update` run builds against
@@ -1628,7 +1838,7 @@ fn rebuild_one(
         orig_required(Some(target_type), uploads_to_archive(&upload)),
         chroot_refresh,
         assume_yes,
-        true,
+        &ReleaseBy::Own,
     )
 }
 
@@ -3022,7 +3232,7 @@ fn ensure_built_dsc_uses_archive_orig(
     repo: &Path,
     upstream_git: Option<&UpstreamGit>,
     assume_yes: bool,
-    since: Option<&str>,
+    args: SourceArgs,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     use crate::archiveorig as ao;
     let (package, version) = top_package_version(repo)?;
@@ -3045,7 +3255,7 @@ fn ensure_built_dsc_uses_archive_orig(
     );
     ensure_archive_orig(ui, repo, assume_yes, &archives, OrigFor::Build)?;
     // The orig was settled just now, so the source stage needn't ask again.
-    source_stage(ui, repo, false, upstream_git, false, assume_yes, since)?;
+    source_stage(ui, repo, false, upstream_git, false, assume_yes, args)?;
     Ok(true)
 }
 
@@ -3145,7 +3355,7 @@ fn build_pipeline(
     include_orig: bool,
     chroot_refresh: ChrootRefresh,
     assume_yes: bool,
-    push_release: bool,
+    release: &ReleaseBy,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     // The package/version are needed by build, lint, and upload (the
     // source stage names no files itself); compute them once,
@@ -3172,6 +3382,11 @@ fn build_pipeline(
         _ => None,
     };
     let since = since.as_deref();
+    let args = SourceArgs {
+        since,
+        sign_key: release.sign_key(),
+        sponsored: matches!(release, ReleaseBy::Sponsored(_)),
+    };
     if stages.source {
         source_stage(
             ui,
@@ -3180,14 +3395,13 @@ fn build_pipeline(
             upstream_git,
             check_archive_orig,
             assume_yes,
-            since,
+            args,
         )?;
     }
     // A source package built in an earlier run has to name the
     // archive's orig too, before the chroot builds it or it is uploaded.
     if check_archive_orig && !stages.source {
-        let rebuilt =
-            ensure_built_dsc_uses_archive_orig(ui, repo, upstream_git, assume_yes, since)?;
+        let rebuilt = ensure_built_dsc_uses_archive_orig(ui, repo, upstream_git, assume_yes, args)?;
         if rebuilt && binaries && !stages.build {
             return Err(
                 "the source package was rebuilt with the archive's orig tarball, so \
@@ -3212,8 +3426,15 @@ fn build_pipeline(
                 upstream_git,
                 check_archive_orig,
                 assume_yes,
-                since,
+                args,
             )?;
+            // One the sponsee built can lie there, as fetched from mentors.
+            if let ReleaseBy::Sponsored(sponsorship) = release
+                && sponsorship.key.is_some()
+                && !ui.dry_run
+            {
+                sponsorship.check_signature(&repo.join(&dsc))?;
+            }
         }
         build_stage(
             ui,
@@ -3262,19 +3483,27 @@ fn build_pipeline(
                 upstream_git,
                 check_archive_orig,
                 assume_yes,
-                since,
+                args,
             )?;
         }
         let changes = match binaries {
-            true => binary_changes_for_upload(ui, repo, build_suite, package, version)?,
+            true => {
+                binary_changes_for_upload(ui, repo, build_suite, package, version, args.sign_key)?
+            }
             false => format!("../{}", plan::changes_filename(package, version)),
         };
+        if let ReleaseBy::Sponsored(sponsorship) = release {
+            if !ui.dry_run {
+                sponsorship.check_changes(&repo.join(&changes))?;
+            }
+            println!("Sponsored upload: {}", sponsorship.summary());
+        }
         upload_stage(
             ui, repo, package, version, &changes, upload, delay_days, assume_yes,
         )?;
     }
     if stages.tag {
-        let tagged = tag_stage(ui, repo, target, remote, push_release);
+        let tagged = tag_stage(ui, repo, target, remote, release);
         // Once the upload is in, a failed tag or push must not stop the
         // run as a plain error would, before an NMU's follow-up: the
         // caller reports it once the rest is done.
@@ -3321,7 +3550,7 @@ fn check_before_tagged_run(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let works = head_stage || stages.source || stages.build || stages.upload;
     if stages.tag && works && !remote.is_empty() {
-        check_remote_not_ahead(ui, repo, remote, branch, RemoteCheck::BeforeWork)?;
+        check_remote_not_ahead(ui, repo, remote, branch, RemoteCheck::Work)?;
     }
     Ok(())
 }
@@ -3358,9 +3587,9 @@ fn refuse_unreleased(
 /// The tag stage: clean the work tree (`gbp tag` refuses a dirty one,
 /// and `debuild -S` leaves a generated `debian/files`), bring in the
 /// release branches `remote` has, tag the release with `gbp tag`, then
-/// push it to `remote` in one `git push` — or, when `push` is false (an
-/// NMU, whose remote is the maintainer's), only tag it and print that
-/// command.
+/// push it to `remote` in one `git push` — or, when it isn't the
+/// maintainer's own `release` (an NMU or a sponsored one, whose remote is
+/// the maintainer's), only tag it and print that command.
 ///
 /// When `debian/files` is all there is, it is removed directly: `dh
 /// clean` loads `debian/rules`, which can need build-deps the host
@@ -3375,7 +3604,7 @@ fn tag_stage(
     repo: &Path,
     target: &str,
     remote: &str,
-    push: bool,
+    release: &ReleaseBy,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // gbp tag tags whatever the top entry says, released or not. In a
     // dry run, the stages before this one have not written theirs;
@@ -3405,7 +3634,7 @@ fn tag_stage(
         .pristine_tar
         .or(gbpconf::read(repo, "import-orig").pristine_tar);
     let branch = git::current_branch(repo)?;
-    if push {
+    if release.pushed() {
         sync_release_branches(ui, repo, remote, &branch, &cfg, &version)?;
     }
 
@@ -3435,17 +3664,21 @@ fn tag_stage(
         }
     }
 
-    if !push {
+    if !release.pushed() {
         let remote = if remote.is_empty() {
             "<remote>"
         } else {
             remote
         };
         let (refspecs, _) = release_refspecs(ui, repo, remote, &branch, &cfg, &tag, &version);
+        let whose = match release {
+            ReleaseBy::Sponsored(_) => "a sponsored",
+            _ => "an NMU's",
+        };
         // The placeholder stays bare; the refspecs are quoted as the
         // narration quotes them.
         eprintln!(
-            "note: an NMU's release is not pushed to the maintainer's \
+            "note: {whose} release is not pushed to the maintainer's \
              repository; to push it there: git push {remote} {}",
             crate::ui::command_line(&refspecs)
         );
@@ -3601,7 +3834,7 @@ fn sync_release_branches(
     cfg: &gbpconf::GbpConfig,
     version: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    check_remote_not_ahead(ui, repo, remote, current, RemoteCheck::BeforeTagging)?;
+    check_remote_not_ahead(ui, repo, remote, current, RemoteCheck::Tagging)?;
     bring_in_release_branches(ui, repo, remote, current, cfg, version)
 }
 
@@ -3656,9 +3889,11 @@ fn bring_in_release_branches(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RemoteCheck {
     /// Before the first stage that does work, in a run that tags.
-    BeforeWork,
+    Work,
+    /// Before a package someone else prepared is built or uploaded.
+    Sponsoring,
     /// In the tag stage, right before tagging.
-    BeforeTagging,
+    Tagging,
 }
 
 /// Fetch `remote` and fail when its copy of `branch` has commits
@@ -3680,16 +3915,16 @@ fn check_remote_not_ahead(
     when: RemoteCheck,
 ) -> Result<(), Box<dyn std::error::Error>> {
     ui.step(&match when {
-        RemoteCheck::BeforeWork => {
+        RemoteCheck::Work | RemoteCheck::Sponsoring => {
             format!("Fetch {remote}, to check it has no commits {branch} lacks before work starts")
         }
-        RemoteCheck::BeforeTagging => {
+        RemoteCheck::Tagging => {
             format!(
                 "Fetch {remote} before tagging, to check nothing was pushed that {branch} lacks"
             )
         }
     });
-    let rerun_ok = when == RemoteCheck::BeforeTagging;
+    let rerun_ok = when == RemoteCheck::Tagging;
     ui.run_required(&plan::git_fetch_tags_argv(remote), repo)?;
     let theirs = format!("{remote}/{branch}");
     let ours = format!("refs/heads/{branch}");
@@ -3699,6 +3934,13 @@ fn check_remote_not_ahead(
         || (rerun_ok && git::is_ancestor(repo, &ours, &theirs) && debian_tag_on(repo, branch))
     {
         return Ok(());
+    }
+    if when == RemoteCheck::Sponsoring {
+        return Err(format!(
+            "{theirs} has commits {branch} lacks, so this is not the latest the sponsee \
+             prepared; bring them in first (git pull), then rerun"
+        )
+        .into());
     }
     Err(format!(
         "{theirs} has commits {branch} lacks, so the release would be tagged \
@@ -5057,11 +5299,12 @@ fn binary_changes_for_upload(
     build_suite: &str,
     package: &str,
     version: &str,
+    sign_key: Option<&str>,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let changes = built_binary_changes(ui, repo, build_suite, package, version)?;
     let changes = changes.display().to_string();
     ui.step("Sign the binary-including .changes (pbuilder leaves it unsigned)");
-    ui.run_required(&plan::debsign_argv(&changes), repo)?;
+    ui.run_required(&plan::debsign_argv(&changes, sign_key), repo)?;
     Ok(changes)
 }
 
@@ -5139,7 +5382,7 @@ fn ensure_source(
     upstream_git: Option<&UpstreamGit>,
     check_archive_orig: bool,
     assume_yes: bool,
-    since: Option<&str>,
+    args: SourceArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if ui.dry_run {
         return Ok(());
@@ -5172,7 +5415,7 @@ fn ensure_source(
             upstream_git,
             check_archive_orig,
             assume_yes,
-            since,
+            args,
         );
     }
     if missing {
@@ -6313,7 +6556,7 @@ fn source_stage(
     upstream_git: Option<&UpstreamGit>,
     check_archive_orig: bool,
     assume_yes: bool,
-    since: Option<&str>,
+    args: SourceArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Packaged from upstream's git: there is no downloaded tarball, so
     // generate the orig from the upstream tag first (and record it on
@@ -6327,7 +6570,17 @@ fn source_stage(
         ui.step("Generate the orig tarball from the upstream tag");
         match orig_tarball(repo, &package, plan::upstream_version(&version)) {
             Some(orig) => eprintln!("note: {} is already there; skipped", orig.display()),
-            None => ui.run_required(&plan::gbp_export_orig_argv(), repo)?,
+            None => {
+                let export = match args.sponsored {
+                    false => plan::gbp_export_orig_argv(),
+                    true => {
+                        let upstream = plan::upstream_version(&version);
+                        let entry = format!("{package}_{upstream}.orig.tar.");
+                        plan::gbp_export_orig_only_argv(sponsees_pristine_tar(ui, repo, &entry)?)
+                    }
+                };
+                ui.run_required(&export, repo)?
+            }
         }
     }
     // An upload that leaves the orig out relies on dak finding the very
@@ -6338,7 +6591,10 @@ fn source_stage(
     };
     let no_pre_clean = git::pristine(repo);
     ui.step(&source_step(include_orig, no_pre_clean));
-    let result = ui.run_required(&plan::debuild_argv(include_orig, no_pre_clean, since), repo);
+    let result = ui.run_required(
+        &plan::debuild_argv(include_orig, no_pre_clean, args.since, args.sign_key),
+        repo,
+    );
     if result.is_err() && !no_pre_clean {
         eprintln!("{}", PRE_CLEAN_HINT);
     }
@@ -6346,6 +6602,42 @@ fn source_stage(
         eprintln!("{}", REPLACED_ORIG_HINT);
     }
     result
+}
+
+/// Whether the sponsee recorded the orig tarball, whose name starts with
+/// `entry`, on `pristine-tar`, so that gbp can make the same one. A plain
+/// clone has that branch only on the remote, and gbp reads the local one,
+/// which is tracked then.
+fn sponsees_pristine_tar(
+    ui: &Ui,
+    repo: &Path,
+    entry: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let branch = "pristine-tar";
+    let has = |rev: &str| {
+        let names = git::top_level_names(repo, rev);
+        names.iter().any(|name| name.starts_with(entry))
+    };
+    let local = format!("refs/heads/{branch}");
+    if has(&local) {
+        return Ok(true);
+    }
+    let remotes = git::remotes(repo);
+    let Some(remote) = remotes
+        .iter()
+        .find(|r| has(&format!("refs/remotes/{r}/{branch}")))
+    else {
+        return Ok(false);
+    };
+    ui.step(&format!(
+        "Bring in {remote}'s {branch}, which has the sponsee's orig tarball"
+    ));
+    let bring = match git::rev_parse(repo, &local) {
+        None => plan::git_branch_track_argv(branch, remote),
+        Some(_) => plan::git_fetch_fast_forward_argv(remote, branch),
+    };
+    ui.run_required(&bring, repo)?;
+    Ok(true)
 }
 
 /// Said when a source build that ran debuild's pre-clean fails: the
@@ -7073,6 +7365,7 @@ mod tests {
             skip_new_check: false,
             with_binaries: false,
             delayed: None,
+            sponsor: None,
         };
         update(&ui_dry(), dir.path(), &opts).unwrap();
     }
@@ -7939,6 +8232,7 @@ mod tests {
             skip_new_check: false,
             with_binaries: false,
             delayed: None,
+            sponsor: None,
         };
         update(&ui_dry(), dir.path(), &opts).unwrap();
     }
@@ -7969,6 +8263,7 @@ mod tests {
             skip_new_check: false,
             with_binaries: false,
             delayed: None,
+            sponsor: None,
         };
         update(&ui_dry(), dir.path(), &opts).unwrap();
     }
@@ -8041,7 +8336,7 @@ mod tests {
             None,
             false,
             true,
-            None,
+            SourceArgs::default(),
         )
         .unwrap();
     }
@@ -8066,7 +8361,7 @@ mod tests {
             None,
             false,
             false,
-            None,
+            SourceArgs::default(),
         )
         .unwrap_err()
         .to_string();
@@ -8322,7 +8617,16 @@ E: damo: an-error\n";
     #[test]
     fn source_stage_dry_run_narrates() {
         let dir = setup();
-        source_stage(&ui_dry(), dir.path(), true, None, false, false, None).unwrap();
+        source_stage(
+            &ui_dry(),
+            dir.path(),
+            true,
+            None,
+            false,
+            false,
+            SourceArgs::default(),
+        )
+        .unwrap();
         source_stage(
             &ui_dry(),
             dir.path(),
@@ -8330,7 +8634,10 @@ E: damo: an-error\n";
             None,
             false,
             false,
-            Some("1.0-1"),
+            SourceArgs {
+                since: Some("1.0-1"),
+                ..Default::default()
+            },
         )
         .unwrap();
     }
@@ -8363,10 +8670,10 @@ E: damo: an-error\n";
     fn tag_stage_dry_run_narrates() {
         let dir = setup();
         let on = git::current_branch(dir.path()).unwrap();
-        tag_stage(&ui_dry(), dir.path(), &on, "origin", true).unwrap();
+        tag_stage(&ui_dry(), dir.path(), &on, "origin", &ReleaseBy::Own).unwrap();
         // Something besides debian/files: dh clean, as before.
         std::fs::write(dir.path().join("stray"), "").unwrap();
-        tag_stage(&ui_dry(), dir.path(), &on, "origin", false).unwrap();
+        tag_stage(&ui_dry(), dir.path(), &on, "origin", &ReleaseBy::Nmu).unwrap();
     }
 
     #[test]
@@ -8721,6 +9028,7 @@ E: damo: an-error\n";
             skip_new_check: false,
             with_binaries: false,
             delayed: None,
+            sponsor: None,
         };
         update(&ui_dry(), p, &opts).unwrap();
         // Packaged from upstream's git: the release tag (from the
@@ -8837,6 +9145,7 @@ E: damo: an-error\n";
             skip_new_check: false,
             with_binaries: false,
             delayed: None,
+            sponsor: None,
         };
         update(&ui_dry(), p, &opts).unwrap();
         // Naming a remote that does not exist is an error, not a fallback.

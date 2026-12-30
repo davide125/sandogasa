@@ -338,7 +338,15 @@ pub fn gbp_dch_release_argv(urgency: &str) -> Vec<String> {
 /// `since` adds `-v<version>`, so the `.changes` lists every changelog
 /// entry newer than that version, as a backport's should
 /// ([`crate::since`]).
-pub fn debuild_argv(include_orig: bool, no_pre_clean: bool, since: Option<&str>) -> Vec<String> {
+///
+/// `sign_key` adds `-k<fingerprint>`, which debuild hands to `debsign`,
+/// for a sponsored upload whose sponsor has no key configured there.
+pub fn debuild_argv(
+    include_orig: bool,
+    no_pre_clean: bool,
+    since: Option<&str>,
+    sign_key: Option<&str>,
+) -> Vec<String> {
     let source = if include_orig { "-sa" } else { "-si" };
     let mut v = argv(&["debuild", "-S", source, "-d"]);
     if no_pre_clean {
@@ -347,6 +355,7 @@ pub fn debuild_argv(include_orig: bool, no_pre_clean: bool, since: Option<&str>)
     if let Some(version) = since {
         v.push(format!("-v{version}"));
     }
+    v.extend(sign_key.map(|key| format!("-k{key}")));
     v
 }
 
@@ -540,6 +549,18 @@ pub fn gbp_export_orig_argv() -> Vec<String> {
     ])
 }
 
+/// `gbp export-orig` for a package someone else prepared: the orig
+/// tarball without a commit to its pristine-tar branch. gbp fails when
+/// told to use that branch and it has no entry for the tarball, so
+/// `pristine_tar` says whether it has one.
+pub fn gbp_export_orig_only_argv(pristine_tar: bool) -> Vec<String> {
+    let source = match pristine_tar {
+        true => "--pristine-tar",
+        false => "--no-pristine-tar",
+    };
+    argv(&["gbp", "export-orig", source, "--no-pristine-tar-commit"])
+}
+
 /// `pbuilder-dist <codename> ../<pkg>_<version>.dsc [--debbuildopts -sa]`
 /// — scratch-build the source package in the codename's chroot.
 /// `include_orig` makes the build's `.changes` offer the orig tarball,
@@ -565,9 +586,13 @@ pub fn pbuilder_argv(
 }
 
 /// `debsign <changes>` — sign a `.changes` pbuilder left unsigned, so
-/// the archive accepts the upload.
-pub fn debsign_argv(changes: &str) -> Vec<String> {
-    argv(&["debsign", changes])
+/// the archive accepts the upload. `sign_key` is as for
+/// [`debuild_argv`].
+pub fn debsign_argv(changes: &str, sign_key: Option<&str>) -> Vec<String> {
+    let mut v = argv(&["debsign"]);
+    v.extend(sign_key.map(|key| format!("-k{key}")));
+    v.push(changes.to_string());
+    v
 }
 
 /// `pbuilder-dist <codename> create` — build the codename's base
@@ -2130,7 +2155,7 @@ pub(crate) mod tests {
     #[test]
     fn since_adds_v_to_the_source_and_chroot_builds() {
         assert_eq!(
-            debuild_argv(false, false, Some("0.3.0-2")),
+            debuild_argv(false, false, Some("0.3.0-2"), None),
             ["debuild", "-S", "-si", "-d", "-v0.3.0-2"]
         );
         assert_eq!(
@@ -2190,15 +2215,15 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(
-            debuild_argv(true, false, None),
+            debuild_argv(true, false, None, None),
             ["debuild", "-S", "-sa", "-d"]
         );
         assert_eq!(
-            debuild_argv(false, false, None),
+            debuild_argv(false, false, None, None),
             ["debuild", "-S", "-si", "-d"]
         );
         assert_eq!(
-            debuild_argv(true, true, None),
+            debuild_argv(true, true, None, None),
             ["debuild", "-S", "-sa", "-d", "-nc"]
         );
         assert_eq!(dh_clean_argv(), ["dh", "clean"]);
@@ -2262,8 +2287,16 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(
-            debsign_argv("/p/foofmt_0.3.2-1_amd64.changes"),
+            debsign_argv("/p/foofmt_0.3.2-1_amd64.changes", None),
             ["debsign", "/p/foofmt_0.3.2-1_amd64.changes"]
+        );
+        assert_eq!(
+            debsign_argv("/p/x.changes", Some("ABCD")),
+            ["debsign", "-kABCD", "/p/x.changes"]
+        );
+        assert_eq!(
+            debuild_argv(false, true, None, Some("ABCD")),
+            ["debuild", "-S", "-si", "-d", "-nc", "-kABCD"]
         );
         assert_eq!(
             pbuilder_create_argv("questing"),

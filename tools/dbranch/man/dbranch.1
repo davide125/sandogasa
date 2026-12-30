@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH dbranch 1 2026-12-29 "sandogasa 0.29.2" "Sandogasa Manual"
+.TH dbranch 1 2026-12-30 "sandogasa 0.29.2" "Sandogasa Manual"
 .SH NAME
 dbranch \- Update, check, rebuild and upload Debian packages kept in git
 .SH SYNOPSIS
@@ -430,7 +430,7 @@ Run, but narrate each step + command first (follow along)
 \fB\-q\fR, \fB\-\-quiet\fR
 Suppress tool output, showing it only when a step fails
 .SS dbranch update
-\fBdbranch update\fR [\fB\-C\fR|\fB\-\-repo\fR] [\fB\-\-stage\fR] [\fB\-\-build\-suite\fR] [\fB\-\-no\-refresh\-chroot\fR] [\fB\-\-nowait\fR] [\fB\-\-refresh\-chroot\fR] [\fB\-\-remote\fR] [\fB\-\-upstream\-remote\fR] [\fB\-\-upstream\-version\fR] [\fB\-\-urgency\fR] [\fB\-\-debusine\fR] [\fB\-\-debusine\-project\fR] [\fB\-\-delayed\fR] [\fB\-\-skip\-new\-check\fR] [\fB\-\-upload\-target\fR] [\fB\-\-with\-binaries\fR] [\fB\-\-dry\-run\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-explain\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIBRANCH\fR]
+\fBdbranch update\fR [\fB\-C\fR|\fB\-\-repo\fR] [\fB\-\-stage\fR] [\fB\-\-build\-suite\fR] [\fB\-\-no\-refresh\-chroot\fR] [\fB\-\-nowait\fR] [\fB\-\-refresh\-chroot\fR] [\fB\-\-remote\fR] [\fB\-\-upstream\-remote\fR] [\fB\-\-upstream\-version\fR] [\fB\-\-urgency\fR] [\fB\-\-debusine\fR] [\fB\-\-debusine\-project\fR] [\fB\-\-delayed\fR] [\fB\-\-no\-sponsor\fR] [\fB\-\-skip\-new\-check\fR] [\fB\-\-sponsor\fR] [\fB\-\-upload\-target\fR] [\fB\-\-with\-binaries\fR] [\fB\-\-dry\-run\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-explain\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIBRANCH\fR]
 .PP
 Update the Debian branch to a new upstream release
 .TP
@@ -524,6 +524,9 @@ out with no delay by accident. The run prints the delay the
 Developer\*(Aqs Reference recommends for the bugs it closes, and offers it
 where DAYS differs.
 .TP
+\fB\-\-no\-sponsor\fR
+Treat the upload as your own, whoever signs its entry
+.TP
 \fB\-\-skip\-new\-check\fR
 Upload stage: don\*(Aqt check the packages before an upload that goes
 through NEW. Without this flag, such an upload first runs the checks of
@@ -531,6 +534,16 @@ through NEW. Without this flag, such an upload first runs the checks of
 which run each program the packages install on this machine, with
 \-\-help. A blocker is asked about at a terminal, defaulting to no, and
 stops the run without one, whatever \-\-yes says.
+.TP
+\fB\-\-sponsor\fR
+Build, sign and upload a package someone else prepared, as their
+sponsor. Their changelog entry stays as it is, so the upload\*(Aqs
+Changed\-By is theirs and only the signature is yours. The stages that
+can change the packaging or its repository (import, wrap\-and\-sort,
+copyright and push) are refused, as is an UNRELEASED entry, and a
+release is tagged but not pushed.
+This is the default for a run that builds, uploads or tags when the entry\*(Aqs signer is not on your signing key or in your
+configured address; \-\-no\-sponsor turns it off.
 .TP
 \fB\-\-upload\-target\fR \fI<TARGET>\fR
 Upload stage: dput target (default: dput\*(Aqs own; e.g. mentors)

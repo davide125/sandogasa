@@ -67,6 +67,26 @@ field, `epoch`, and is now `#[non_exhaustive]`, so code outside the
 crate can no longer build one with a struct literal, or match it without
 `..`. Reading its fields works as before (Fixes #136).
 
+### dbranch update uploads a package someone else prepared
+
+Sponsoring a package with `dbranch update` treated it as the sponsor's
+own: the source stage committed a `debian/salsa-ci.yml` to the sponsee's
+packaging, which then went into the upload under the sponsee's name, and
+`debsign` looked for the sponsee's key unless devscripts' configuration
+named one.
+
+`update` now recognizes an upload whose top changelog entry is signed
+with an address that isn't on your signing key or among your configured
+ones. It says so, leaves the tree and the changelog alone, refuses an
+`UNRELEASED` entry and the stages that could change the packaging
+(`import`, `wrap-and-sort`, `copyright`, `push`), signs with your key,
+shows the upload's `Changed-By` and signer before it goes out, and tags
+the release without pushing it. A `.changes` or `.dsc` the sponsee built,
+such as one fetched from mentors, is not uploaded, and the run stops when
+the sponsee has pushed newer commits. `--sponsor` asks for this and
+`--no-sponsor` turns it off, for example on a team's package whose last
+entry a colleague signed (Resolves #336).
+
 ### dbranch's help and man page describe the whole tool
 
 `dbranch --help` and the man page said only that `dbranch` propagates a

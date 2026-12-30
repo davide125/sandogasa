@@ -333,9 +333,10 @@ timestamp in the same session.
   stops the stage, with the remedy, rather than leave it to `gbp tag`.
   So does a `gbp tag` that made another name, rather than push a tag
   that isn't there.
-- **An NMU's release is tagged but not pushed**: its packaging remote
-  is the maintainer's repository, so the stage needs no remote and
-  prints the `git push` command instead. Whether it is one is judged
+- **An NMU's release, or a sponsored one, is tagged but not pushed**:
+  its packaging remote is the maintainer's repository, so the stage
+  needs no remote and prints the `git push` command instead. Whether it
+  is an NMU is judged
   from the branch being released, guessed from its committed files
   before the import and settled from the work tree after it, as
   `nmu_delay` does. The remote is resolved before any stage either
@@ -979,6 +980,41 @@ the upload is in DELAYED.
     `--version` of its own, takes it as an upload, says "Uploading
     commands file to ftp.upload.debian.org" and crashes for want of a
     command.
+
+### Sponsored uploads (`sponsor.rs`)
+
+A sponsor uploads what someone else prepared. The entry's signer becomes
+the upload's `Changed-By`, who gets the credit and the archive's mail, so
+`dbranch` must not write to the entry or the tree (#336).
+
+- **Detected by default, because the mistake is silent.** Without the
+  mode, the source stage commits a `debian/salsa-ci.yml` to the sponsee's
+  package, and nothing in the result says so.
+- **Your addresses are those on your signing key**, since people sign
+  entries with several (a Debian one, a personal one) and the key lists
+  them; revoked user IDs count. `DEBEMAIL`, `EMAIL` and git's
+  `user.email` are asked first, which saves running gpg.
+- **With no secret key found, nothing is detected.** An upload can't be
+  signed there, and a build machine without keys must not start refusing
+  stages. `--sponsor` still works, and fails for the missing key before
+  anything is built.
+- **devscripts' configuration is read by a shell**, as `debsign` does:
+  the files are shell, and the variables in the environment are ignored.
+- **`-k` is passed only when nothing is configured there.** `debsign`
+  otherwise looks for a key of the `Changed-By`. A key that is configured
+  stays out of the printed commands, which are the ones a person types.
+- **A stage that could change the packaging is refused, not skipped**: a
+  run that quietly left out `copyright` would read as having checked it.
+  `push` is refused as it would send the sponsee's branch on.
+- **An `UNRELEASED` entry that is only built is not sponsored**: on
+  a team's package that is ordinary work on a colleague's entry.
+- **The `.changes` is checked before it is uploaded**, for the sponsee's
+  `Changed-By` and the sponsor's signature, and its `.dsc` for the
+  signature, before a build from it too: ones the sponsee built can lie
+  beside the repository, newer than the commit, and `debsign` offers to
+  keep the signature a `.dsc` has.
+- An NMU stays an NMU: `nmu::detect` compares the entry's signer, the
+  sponsee, with the maintainers, whoever uploads it.
 
 ### Finding a bug for an NMU (`candidates.rs`)
 

@@ -325,6 +325,29 @@ pub fn pristine(repo: &Path) -> bool {
         .is_some_and(|o| pristine_status(&String::from_utf8_lossy(&o.stdout)))
 }
 
+/// The paths that differ from `HEAD`, untracked ones included but not
+/// ignored ones, [`SOURCE_BUILD_LEFTOVER`] or quilt's `.pc`.
+pub fn changed_paths(repo: &Path) -> Vec<String> {
+    Command::new("git")
+        .args([
+            "-c",
+            "core.quotePath=false",
+            "status",
+            "--porcelain",
+            "--no-renames",
+            "--untracked-files=normal",
+        ])
+        .current_dir(repo)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.get(3..))
+        .filter(|path| ![SOURCE_BUILD_LEFTOVER, ".pc/"].contains(path))
+        .map(str::to_string)
+        .collect()
+}
+
 /// A remote's branches, as plain names (`debian/latest`), sorted.
 pub fn remote_branches(repo: &Path, remote: &str) -> Vec<String> {
     Command::new("git")
