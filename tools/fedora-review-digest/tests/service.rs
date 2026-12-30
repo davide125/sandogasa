@@ -37,18 +37,50 @@ License: MIT
 %{_bindir}/demo' ;;
     */fedora-review/review.json) echo '{"issues":[]}' ;;
     */fedora-review/rpmlint.txt) echo '0 errors, 0 warnings' ;;
-    */results.json) echo '{"packages":[{"arch":"noarch"},{"name":"rust-demo","version":"1","release":"1.fc46","arch":"src"}]}' ;;
+    */fedora-review/licensecheck.txt) echo 'MIT License' ;;
+    */fedora-review/review.txt | */fedora-review/files.dir) gone=yes ;;
+    */results.json) printf '%s\n' '{"packages":[
+        {"name":"rust-demo-devel","version":"1","release":"1.fc46","arch":"noarch"},
+        {"name":"rust-demo-debuginfo","version":"1","release":"1.fc46","arch":"noarch"},
+        {"name":"rust-demo","version":"1","release":"1.fc46","arch":"src"}]}' ;;
     */build.log.gz) echo log ;;
-    */rawhide/12-rust-demo/rust-demo-1-1.fc46.src.rpm) echo rpm ;;
+    */rawhide/12-rust-demo/rust-demo-1-1.fc46.src.rpm) echo srpm ;;
+    */rawhide/12-rust-demo/rust-demo-devel-1-1.fc46.noarch.rpm) echo rpm ;;
     *) echo "unexpected URL $3" >&2; exit 1 ;;
 esac > "$2"
+[ -z "${gone:-}" ] || { echo "no $3" >&2; printf 404; exit 22; }
 "#;
 
-/// Digest bug 42 with `args`, the stand-ins changed by `prepare`.
-fn run(args: &[&str], prepare: impl FnOnce(&Path)) -> Output {
+/// Lists and unpacks what [`CURL`] downloads: an SRPM of a spec and a
+/// crate, whose `Cargo.toml` is the one beside this script. It is run
+/// with no `PATH`.
+const BSDTAR: &str = r#"PATH=/usr/bin:/bin
+[ "$1" != --version ] || exit 0
+here=$(dirname "$0")
+what=$(head -n 1 "$2")
+file() { echo "-rw-r--r--  0 0 0 9 Dec 26 01:00 $1"; }
+case $1:$what in
+    -tvvf:srpm) file demo.spec; file demo-1.crate; echo 'Archive Format: ASCII cpio (SVR4 with no CRC),  Compression: gzip' ;;
+    -tvvf:rpm) file usr/bin/demo; echo 'Archive Format: ASCII cpio (SVR4 with no CRC),  Compression: zstd' ;;
+    -tvvf:crate) file demo-1/Cargo.toml; echo 'Archive Format: POSIX ustar format,  Compression: gzip' ;;
+    -tvvf:*) echo 'Archive Format: mtree,  Compression: none' ;;
+    -xf:srpm) echo spec > "$4/demo.spec"; echo crate > "$4/demo-1.crate" ;;
+    -xf:rpm) mkdir -p "$4/usr/bin"; echo demo > "$4/usr/bin/demo" ;;
+    -xf:crate) mkdir "$4/demo-1"; cat "$here/Cargo.toml" > "$4/demo-1/Cargo.toml" ;;
+esac"#;
+
+const CARGO_TOML: &str = "[package]\nname=\"demo\"\nversion=\"1\"\nlicense=\"MIT\"\n";
+
+const DIR: &str = "42-rust-demo";
+
+/// A directory with the stand-ins, where reviews are made.
+fn world() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    std::os::unix::fs::symlink("/bin/sh", root.join("sh")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), CARGO_TOML).unwrap();
     stub(root, "curl", CURL);
+    stub(root, "bsdtar", BSDTAR);
     stub(
         root,
         "gzip",
@@ -58,22 +90,11 @@ echo '### BEGIN LICENSE SUMMARY ###
 # MIT
 ###  END LICENSE SUMMARY  ###'"#,
     );
-    stub(
-        root,
-        "rpm2cpio",
-        r#"read -r data < "$1"
-[ "$data" = rpm ]
-echo payload"#,
-    );
-    stub(
-        root,
-        "cpio",
-        r#"read -r data
-[ "$data" = payload ]
-[ "$5" = ./demo-1.crate ]
-echo crate"#,
-    );
-    prepare(root);
+    dir
+}
+
+/// Digest bug 42 in `root` with `args`.
+fn run(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fedora-review-digest"))
         .current_dir(root)
         .env("PATH", root)
@@ -87,94 +108,190 @@ echo crate"#,
         .unwrap()
 }
 
-/// The digest `-y` prints, and what it says on the way.
+/// The digest `-y` prints in `root`, and what it says on the way.
+fn digest_in(root: &Path) -> (String, String) {
+    let out = run(root, &["-y"]);
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{said}");
+    (String::from_utf8(out.stdout).unwrap(), said)
+}
+
+/// [`digest_in`] a new world, the stand-ins changed by `prepare`.
 fn digest(prepare: impl FnOnce(&Path)) -> (String, String) {
-    let out = run(&["-y"], prepare);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    (
-        String::from_utf8(out.stdout).unwrap(),
-        String::from_utf8(out.stderr).unwrap(),
-    )
+    let dir = world();
+    prepare(dir.path());
+    digest_in(dir.path())
 }
 
 #[test]
-fn reads_the_packaged_manifest() {
-    let (text, _) = digest(|root| {
-        stub(
-            root,
-            "tar",
-            r#"read -r data < "$2"
-[ "$data" = crate ]
-[ "$4" = demo-1/Cargo.toml ]
-printf '%s\n' '[package]
-name="demo"
-version="1"
-license="MIT"'"#,
-        )
-    });
+fn the_build_is_laid_out_like_a_local_review_and_read_from_there() {
+    let dir = world();
+    let (text, said) = digest_in(dir.path());
     assert!(text.contains("spec & Cargo.toml: MIT"), "{text}");
     assert!(text.contains("crates.io: 2"), "{text}");
-}
-
-#[test]
-fn unavailable_srpm_tools_warn_and_use_the_packaged_versions_registry_license() {
-    for tool in ["rpm2cpio", "cpio", "tar"] {
-        let (text, warnings) = digest(|root| {
-            if tool != "tar" {
-                std::fs::remove_file(root.join(tool)).unwrap();
-            }
-        });
-        assert!(warnings.contains(&format!("running {tool}:")), "{warnings}");
-        assert!(text.contains("crates.io: Apache-2.0"), "{text}");
+    assert!(said.contains("The build is in ./42-rust-demo"), "{said}");
+    // What Copr does not have is said, and the rest goes on.
+    assert!(said.contains("fedora-review/files.dir"), "{said}");
+    let review = dir.path().join(DIR);
+    for file in [
+        "licensecheck.txt",
+        "results/build.log",
+        "results/rust-demo-devel-1-1.fc46.noarch.rpm",
+        "review.json",
+        "rpms-unpacked/rust-demo-devel-1-1.fc46.noarch.rpm/usr/bin/demo",
+        "srpm/rust-demo-1-1.fc46.src.rpm",
+        "srpm/rust-demo.spec",
+        "srpm-unpacked/demo.spec",
+        "upstream-unpacked/demo-1.crate/demo-1/Cargo.toml",
+    ] {
+        assert!(review.join(file).is_file(), "{file}");
     }
+    assert!(!review.join("files.dir").exists());
+    // The next run reads it again, and downloads nothing but the comments.
+    let (again, said) = digest_in(dir.path());
+    assert_eq!(again, text);
+    assert!(!said.contains("Downloading"), "{said}");
 }
 
 #[test]
-fn unreadable_archives_and_invalid_manifests_fall_back_to_the_registry() {
+fn nothing_is_left_of_a_build_that_cannot_be_unpacked() {
     for (tool, script, reason) in [
-        ("cpio", "exit 1", "cannot read demo-1.crate"),
-        ("tar", "exit 1", "cannot read Cargo.toml"),
-        ("tar", "echo '[broken'", "invalid Cargo.toml"),
+        (
+            "bsdtar",
+            "[ \"$1\" = --version ]",
+            "unpacking the source package",
+        ),
         (
             "curl",
-            &CURL.replace("echo rpm ;;", "exit 22 ;;"),
-            "fetching https://download.copr.fedorainfracloud.org/",
+            &CURL.replace("echo srpm ;;", "exit 22 ;;"),
+            "fetching https://download.copr",
+        ),
+        (
+            "curl",
+            &CURL.replace("(succeeded)", "(failed)"),
+            "did not succeed",
+        ),
+        // Without a package that Copr lists, the build would pass for one
+        // that failed; without the scan, only this time.
+        (
+            "curl",
+            &CURL.replace("echo rpm ;;", "gone=yes ;;"),
+            "rust-demo-devel-1-1.fc46.noarch.rpm",
+        ),
+        (
+            "curl",
+            &CURL.replace("echo 'MIT License' ;;", "exit 28 ;;"),
+            "licensecheck.txt",
         ),
     ] {
-        let (text, warnings) = digest(|root| stub(root, tool, script));
-        assert!(warnings.contains(reason), "{warnings}");
+        let dir = world();
+        stub(dir.path(), tool, script);
+        let out = run(dir.path(), &["-y"]);
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(!out.status.success());
+        assert!(said.contains(reason), "{said}");
+        assert!(said.contains("To review locally"), "{said}");
+        let left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("42"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+    let dir = world();
+    std::fs::remove_file(dir.path().join("bsdtar")).unwrap();
+    let said = String::from_utf8(run(dir.path(), &["-y"]).stderr).unwrap();
+    assert!(said.contains("dnf install bsdtar"), "{said}");
+}
+
+#[test]
+fn a_manifest_that_is_not_the_crates_falls_back_to_the_registry() {
+    for (cargo, reason) in [
+        ("[broken", "invalid Cargo.toml"),
+        (
+            "[package]\nname='x'\nversion='1'\n",
+            "not the one the spec names",
+        ),
+    ] {
+        let (text, said) = digest(|root| std::fs::write(root.join("Cargo.toml"), cargo).unwrap());
+        assert!(said.contains(reason), "{said}");
         assert!(text.contains("crates.io: Apache-2.0"), "{text}");
     }
 }
 
 #[test]
 fn a_service_review_is_never_approved_or_posted_without_asking() {
-    let (text, notes) = digest(|_| {});
+    let dir = world();
+    let refused = |args: &[&str], why: &str| {
+        let out = run(dir.path(), args);
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(!out.status.success());
+        assert!(said.contains(why), "{said}");
+        assert!(!said.contains("Looking up"), "{said}");
+    };
+    // Refused before anything is downloaded: posting it unasked, and
+    // asking without a terminal.
+    refused(&["-y", "--post"], "-y does not post");
+    refused(&[], "Not a terminal");
+    let (text, notes) = digest_in(dir.path());
     assert!(
         text.contains("reviewed from the Fedora review service's build reported 2026-12-26 01:00"),
         "{text}"
     );
+    assert!(text.contains("nobody has read it yet"), "{text}");
     assert!(
         text.contains("not yet approved") && !text.contains("APPROVED"),
         "{text}"
     );
     assert!(notes.contains("Compare its spec"), "{notes}");
-    // Refused before anything is downloaded: posting it unasked, and
-    // asking without a terminal.
-    for (args, why) in [
-        (&["-y", "--post"][..], "-y does not post"),
-        (&[], "Not a terminal"),
-    ] {
-        let out = run(args, |_| {});
-        let err = String::from_utf8(out.stderr).unwrap();
-        assert!(!out.status.success());
-        assert!(err.contains(why), "{err}");
-        assert!(!err.contains("Looking up"), "{err}");
-    }
+    // Nor is it once it is there, like a local review.
+    refused(&["-y", "--post"], "-y does not post");
+}
+
+#[test]
+fn having_looked_at_it_is_kept_with_the_build_until_there_is_a_newer_one() {
+    let dir = world();
+    digest_in(dir.path());
+    let record = dir.path().join(DIR).join("service-review.toml");
+    let mut text = std::fs::read_to_string(&record).unwrap();
+    text.push_str("looked = \"2026-12-26\"\n");
+    std::fs::write(&record, text).unwrap();
+    let (text, _) = digest_in(dir.path());
+    assert!(!text.contains("nobody has read it yet"), "{text}");
+    assert!(text.contains("not yet approved"), "{text}");
+    // A newer build does not replace it unasked.
+    stub(
+        dir.path(),
+        "curl",
+        &CURL.replace("/12-rust-demo/", "/13-rust-demo/"),
+    );
+    let (text, said) = digest_in(dir.path());
+    assert!(said.contains("has built the package again"), "{said}");
+    assert!(
+        text.contains("the service has built the package again since"),
+        "{text}"
+    );
+    assert!(
+        std::fs::read_to_string(&record)
+            .unwrap()
+            .contains("/12-rust-demo")
+    );
+    // Nor does one that failed leave the older one to be approved.
+    stub(dir.path(), "curl", &CURL.replace("(succeeded)", "(failed)"));
+    let (text, said) = digest_in(dir.path());
+    assert!(said.contains("that build failed"), "{said}");
+    assert!(
+        text.contains("build of the package since then failed"),
+        "{text}"
+    );
+    // One that cannot be asked about is said, and changes nothing.
+    stub(dir.path(), "curl", "exit 7");
+    let (text, said) = digest_in(dir.path());
+    assert!(
+        said.contains("cannot tell whether there is a newer build"),
+        "{said}"
+    );
+    assert!(text.contains("may have changed since"), "{text}");
 }
 
 #[test]
@@ -190,7 +307,10 @@ fn a_compat_package_is_looked_up_by_its_crate() {
         "Name: rust-demo\n",
         "%global crate demo\nName: rust-demo1\n",
     );
-    let (text, _) = digest(|root| stub(root, "curl", &curl));
+    let (text, _) = digest(|root| {
+        stub(root, "curl", &curl);
+        std::fs::write(root.join("Cargo.toml"), "[broken").unwrap();
+    });
     // The license comes from the crate's own entry, the version it is
     // meant to keep is not called outdated, and the package keeps its name.
     assert!(text.contains("crates.io: Apache-2.0"), "{text}");

@@ -10,7 +10,8 @@ use sandogasa_config::{ConfigFile, identity};
 use fedora_review_digest::bugzilla::{self, Verdict};
 use fedora_review_digest::checklist::{self, Item, Mark, Resolution, ReviewedIssue};
 use fedora_review_digest::review::{Generator, Issue, Review};
-use fedora_review_digest::{config, cratesio, hackage, pyp2spec, pypi, runner};
+use fedora_review_digest::service::record::Record;
+use fedora_review_digest::{config, cratesio, hackage, pyp2spec, pypi, runner, service};
 use sandogasa_bugzilla::BzClient;
 
 use sandogasa_review::resolve_interactive;
@@ -412,17 +413,158 @@ fn still_current(review: &Review, opts: &DigestOpts) -> bool {
 }
 
 /// The issue that keeps a review from the service from being approved
-/// until the reviewer has settled that it is current.
-fn stale_issue(review: &Review) -> Issue {
+/// until the reviewer has settled that it is current; `since` says what
+/// may have happened, or did.
+fn stale_issue(review: &Review, since: &str) -> Issue {
     Issue {
         name: "ServiceReviewCurrent".to_string(),
         text: "The review covers the package's current files".to_string(),
         note: Some(format!(
-            "reviewed from the Fedora review service's build reported {}; the spec and SRPM \
-             may have changed since",
+            "reviewed from the Fedora review service's build reported {}; {since}",
             review.service_date.as_deref().unwrap_or("earlier")
         )),
     }
+}
+
+/// The issue that keeps a review from the service from being approved
+/// until the reviewer has looked at the package themselves.
+fn unread_issue() -> Issue {
+    Issue {
+        name: "ServiceReviewLookedAt".to_string(),
+        text: "The reviewer has looked at the package".to_string(),
+        note: Some("the Fedora review service built it, and nobody has read it yet".to_string()),
+    }
+}
+
+/// What there is to read first in the review directory `dir`, of what is
+/// there: the spec, the license scan, the packages' files.
+fn to_read(dir: &Path) -> Vec<PathBuf> {
+    fedora_review_digest::review::find_spec(dir)
+        .into_iter()
+        .chain(["licensecheck.txt", "files.dir"].map(|name| dir.join(name)))
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+/// Show `files` one after the other in `$PAGER`, or `less`.
+fn page(files: &[PathBuf]) -> Result<(), String> {
+    let pager = std::env::var("PAGER").ok().filter(|p| !p.trim().is_empty());
+    let pager = pager.unwrap_or_else(|| "less".to_string());
+    // Through a shell, as `$PAGER` can carry options.
+    let status = std::process::Command::new("sh")
+        .args(["-c", &format!("{pager} \"$@\""), "sh"])
+        .args(files)
+        .status()
+        .map_err(|e| format!("running {pager}: {e}"))?;
+    match status.success() {
+        true => Ok(()),
+        false => Err(format!("{pager} failed ({status})")),
+    }
+}
+
+/// Whether the reviewer has looked at the package in `dir`: what they
+/// said before of this build, or say now to `confirm`, which is kept in
+/// the directory. `confirm` takes a question and what Enter answers.
+fn looked_at(
+    dir: &Path,
+    record: &mut Record,
+    confirm: &mut dyn FnMut(&str, bool) -> bool,
+    page: &mut dyn FnMut(&[PathBuf]) -> Result<(), String>,
+) -> Result<bool, String> {
+    if record.looked.is_some() {
+        return Ok(true);
+    }
+    eprintln!(
+        "The Fedora review service built this package, and you have not said yet that you \
+         looked at it. It is in {}:",
+        dir.display()
+    );
+    let files = to_read(dir);
+    for path in files.iter().chain([&dir.join("upstream-unpacked")]) {
+        eprintln!("  {}", path.strip_prefix(dir).unwrap_or(path).display());
+    }
+    if !files.is_empty()
+        && confirm(
+            "Show the spec, the license scan and the list of files now?",
+            true,
+        )
+        && let Err(e) = page(&files)
+    {
+        eprintln!("warning: {e}");
+    }
+    if !confirm("Have you looked at the package?", false) {
+        eprintln!("Not approved until you have: run this again once you did.");
+        return Ok(false);
+    }
+    record.looked = Some(chrono::Local::now().format("%Y-%m-%d").to_string());
+    record.write(dir)?;
+    Ok(true)
+}
+
+/// The review in `dir`, made from the review service's build that
+/// `record` names, with an issue for each thing that keeps it from being
+/// approved: a newer build, a package that may have changed, or one the
+/// reviewer has not looked at.
+fn service_review(
+    input: &str,
+    dir: PathBuf,
+    mut record: Record,
+    opts: &DigestOpts,
+) -> Result<(PathBuf, Review), String> {
+    let interactive = !opts.yes && std::io::stdin().is_terminal();
+    let mut confirm =
+        |question: &str, default: bool| sandogasa_cli::confirm(question, default).unwrap_or(false);
+    let mut dir = dir;
+    // Why the build is known not to be of the package's current files.
+    let mut outdated = None;
+    if let Some(bug) = bug_id(input, &dir).filter(|_| !opts.no_net) {
+        match service::find(bug) {
+            Ok(Some(build)) if build.url != record.build => {
+                eprintln!(
+                    "The Fedora review service has built the package again, reported {}; {} \
+                     is of the build reported {}.",
+                    build.reported,
+                    dir.display(),
+                    record.reported
+                );
+                let replace = format!("Download the new build? This deletes {}", dir.display());
+                if interactive && confirm(&replace, false) {
+                    // The parent of a directory given as `.` or a bare
+                    // name is only in its full path.
+                    let full = std::fs::canonicalize(&dir)
+                        .map_err(|e| format!("finding {}: {e}", dir.display()))?;
+                    let reviews = full.parent().ok_or("the review is in no directory")?;
+                    dir = service::fetch(bug, &build, reviews, Some(&full))?;
+                    record = Record::of(&build);
+                } else {
+                    outdated = Some("the service has built the package again since");
+                }
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                eprintln!(
+                    "The Fedora review service has tried to build the package again, and that \
+                     build failed."
+                );
+                outdated = Some("the service's build of the package since then failed");
+            }
+            Err(e) => eprintln!("warning: cannot tell whether there is a newer build: {e}"),
+        }
+    }
+    let mut review = service::read(&dir, &record)?;
+    let looked = match interactive {
+        true => looked_at(&dir, &mut record, &mut confirm, &mut page)?,
+        false => record.looked.is_some(),
+    };
+    if !looked {
+        review.issues.insert(0, unread_issue());
+    }
+    // Not worth asking once the review cannot be approved anyway.
+    if outdated.is_some() || (interactive && !looked) || !still_current(&review, opts) {
+        let since = outdated.unwrap_or("the spec and SRPM may have changed since");
+        review.issues.insert(0, stale_issue(&review, since));
+    }
+    Ok((dir, review))
 }
 
 fn run(cli: &DigestArgs, allow_service: bool) -> Result<String, String> {
@@ -430,11 +572,17 @@ fn run(cli: &DigestArgs, allow_service: bool) -> Result<String, String> {
         .input
         .as_deref()
         .ok_or("provide a fedora-review result directory or a bug id")?;
+    let unattended = "-y does not post a review from the Fedora review service, as nothing \
+                      checks that the package has not changed since. Run it without -y";
     let (dir, mut review) = match resolve_input(input, &cli.opts.reviews_dir) {
-        Ok(dir) => {
-            let review = Review::from_dir(&dir)?;
-            (dir, review)
-        }
+        Ok(dir) => match Record::read(&dir)? {
+            None => {
+                let review = Review::from_dir(&dir)?;
+                (dir, review)
+            }
+            Some(_) if cli.opts.yes && cli.opts.post => return Err(unattended.to_string()),
+            Some(record) => service_review(input, dir, record, &cli.opts)?,
+        },
         Err(e)
             if looks_like_bug_id(input)
                 && review_dirs(&cli.opts.reviews_dir, input).is_ok_and(|d| d.is_empty()) =>
@@ -442,9 +590,8 @@ fn run(cli: &DigestArgs, allow_service: bool) -> Result<String, String> {
             let hint = command_hint("run", input, &cli.opts);
             if allow_service && !cli.opts.no_net && cli.opts.yes && cli.opts.post {
                 return Err(format!(
-                    "{e}\nThe Fedora review service may have a review, but -y does not post \
-                     from one, as nothing checks that the package has not changed since. Run \
-                     it without -y, or review locally:\n  {hint}"
+                    "{e}\nThe Fedora review service may have a review, but {unattended}, or \
+                     review locally:\n  {hint}"
                 ));
             }
             if !allow_service || cli.opts.no_net {
@@ -461,12 +608,16 @@ fn run(cli: &DigestArgs, allow_service: bool) -> Result<String, String> {
             let bug = input
                 .parse()
                 .map_err(|_| format!("invalid bug id: {input}"))?;
-            let mut review = fedora_review_digest::service::fetch(bug)
-                .map_err(|why| format!("{e}\n{why}\nTo review locally:\n  {hint}"))?;
-            if !still_current(&review, &cli.opts) {
-                review.issues.insert(0, stale_issue(&review));
-            }
-            (PathBuf::from(input), review)
+            eprintln!("Looking up the latest Fedora review service comment on bug {bug}…");
+            let made = service::find(bug).and_then(|build| {
+                let build = build.ok_or("latest Fedora review service build did not succeed")?;
+                let dir = service::fetch(bug, &build, &cli.opts.reviews_dir, None)?;
+                Ok((dir, Record::of(&build)))
+            });
+            let (dir, record) =
+                made.map_err(|why| format!("{e}\n{why}\nTo review locally:\n  {hint}"))?;
+            eprintln!("The build is in {}.", dir.display());
+            service_review(input, dir, record, &cli.opts)?
         }
         Err(e) => return Err(e),
     };
@@ -999,6 +1150,14 @@ fn settle_existing(
     read: &mut dyn FnMut() -> Option<String>,
     confirm: &mut dyn FnMut(&str) -> bool,
 ) -> Result<bool, String> {
+    let from_service = Record::read(dir)?.is_some();
+    if !interactive && from_service {
+        return Err(format!(
+            "{} is already there, made from the Fedora review service's build, not by a local \
+             review, and fedora-review will not run over it; remove it and run again",
+            dir.display()
+        ));
+    }
     if !interactive {
         return Err(format!(
             "{} is already there, and fedora-review will not run over it; \
@@ -1008,23 +1167,39 @@ fn settle_existing(
         ));
     }
     eprintln!(
-        "{} is already there (fedora-review will not run over it).\n  \
-         r) reuse it: digest the existing result (default){}\n  \
-         d) delete it and run fedora-review again\n  \
+        "{} is already there{} (fedora-review will not run over it).\n  \
+         r) reuse it: digest the existing result{}{}\n  \
+         d) delete it and run fedora-review{}\n  \
          a) abort",
         dir.display(),
+        if from_service {
+            ", made from the Fedora review service's build, not by a local review"
+        } else {
+            ""
+        },
+        if from_service { "" } else { " (default)" },
         if built_differently {
             ", built without the build options given now"
         } else {
             ""
-        }
+        },
+        if from_service { "" } else { " again" },
     );
     loop {
-        eprint!("Reuse, delete or abort? [R/d/a]: ");
+        // Whoever ran `run` wants a local review, which the service's
+        // build is not: that takes an answer.
+        eprint!(
+            "Reuse, delete or abort? [{}/d/a]: ",
+            if from_service { "r" } else { "R" }
+        );
         let _ = std::io::stderr().flush();
         let Some(answer) = read() else {
             return Err("aborted".into());
         };
+        if from_service && answer.trim().is_empty() {
+            eprintln!("Answer r, d or a.");
+            continue;
+        }
         match parse_existing(&answer) {
             Some(Existing::Reuse) => return Ok(true),
             Some(Existing::Abort) => return Err("aborted".into()),
@@ -1215,6 +1390,83 @@ fn read_line() -> Result<String, String> {
 mod tests {
     /// `--token` names bugzilla.redhat.com, where the key is kept;
     /// another host is refused before anything is asked.
+    /// A review directory of the service's build, and its record.
+    fn service_dir() -> (tempfile::TempDir, Record) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("srpm")).unwrap();
+        std::fs::write(dir.path().join("srpm/demo.spec"), "Name: demo\n").unwrap();
+        std::fs::write(dir.path().join("files.dir"), "demo\n").unwrap();
+        let record = Record::of(&service::Build {
+            url: "https://example.org/12-demo".into(),
+            package: "demo".into(),
+            reported: "2026-12-26 01:00 UTC".into(),
+        });
+        record.write(dir.path()).unwrap();
+        (dir, record)
+    }
+
+    #[test]
+    fn having_looked_at_the_package_is_asked_once_for_a_build() {
+        let (dir, mut record) = service_dir();
+        let mut shown = Vec::new();
+        let mut asked = Vec::new();
+        // Shown what there is, and not looked at yet: asked again later.
+        let looked = looked_at(
+            dir.path(),
+            &mut record,
+            &mut |question, default| {
+                asked.push((question.to_string(), default));
+                asked.len() == 1
+            },
+            &mut |files| {
+                shown.extend(files.to_vec());
+                Err("no pager".into())
+            },
+        );
+        assert_eq!(looked, Ok(false));
+        assert_eq!(
+            shown,
+            [
+                dir.path().join("srpm/demo.spec"),
+                dir.path().join("files.dir")
+            ]
+        );
+        let defaults: Vec<bool> = asked.iter().map(|(_, default)| *default).collect();
+        assert_eq!(
+            defaults,
+            [true, false],
+            "Enter does not say it was looked at"
+        );
+        assert_eq!(Record::read(dir.path()).unwrap().unwrap().looked, None);
+        // Said once, it is kept with the build.
+        let mut yes = |_: &str, _: bool| true;
+        assert_eq!(
+            looked_at(dir.path(), &mut record, &mut yes, &mut |_| Ok(())),
+            Ok(true)
+        );
+        let mut kept = Record::read(dir.path()).unwrap().unwrap();
+        assert!(kept.looked.is_some());
+        let mut never = |question: &str, _: bool| panic!("asked {question}");
+        assert_eq!(
+            looked_at(dir.path(), &mut kept, &mut never, &mut |_| Ok(())),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn files_are_shown_in_the_pager_with_its_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, out) = (dir.path().join("a b"), dir.path().join("out"));
+        std::fs::write(&file, "text").unwrap();
+        let tee = format!("cat -- >'{}'", out.display());
+        let _env = sandogasa_config::test_support::EnvGuard::new(&[("PAGER", &tee)]);
+        page(&[file]).unwrap();
+        assert_eq!(std::fs::read_to_string(out).unwrap(), "text");
+        let _env = sandogasa_config::test_support::EnvGuard::new(&[("PAGER", "false")]);
+        assert!(page(&[]).unwrap_err().starts_with("false failed"));
+    }
+
     #[test]
     fn config_token_names_bugzilla() {
         #[derive(clap::Parser)]
@@ -1363,6 +1615,28 @@ mod tests {
         // Delete, confirmed: removed, and fedora-review runs again.
         assert_eq!(settle(&dir, &["d\n"], true), Ok(false));
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_service_build_is_not_reused_on_enter_when_a_local_run_was_asked_for() {
+        let (dir, _) = service_dir();
+        assert_eq!(settle(dir.path(), &["\n"], false), Err("aborted".into()));
+        assert_eq!(settle(dir.path(), &["\n", "r\n"], false), Ok(true));
+        let err = settle_existing(
+            dir.path(),
+            "1",
+            &opts("."),
+            false,
+            false,
+            &mut || panic!("asked"),
+            &mut |_| panic!("asked"),
+        )
+        .unwrap_err();
+        // Digesting it is no substitute, and refused with --post -y.
+        assert!(
+            err.contains("not by a local review") && !err.contains("digest it"),
+            "{err}"
+        );
     }
 
     #[test]

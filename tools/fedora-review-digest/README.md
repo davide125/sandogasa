@@ -33,7 +33,8 @@ External tools:
 - `curl` — for Fedora review service results and registry checks.
   Skip both with `--no-net`.
 - `gzip` — to read the Copr build log for static dependency licenses.
-- `rpm2cpio` and `cpio` — to read the Rust crate from Copr's SRPM.
+- `bsdtar` (`sudo dnf install bsdtar`) — to unpack a build of the Fedora
+  review service.
 - `tar` — to read `Cargo.toml` from a Rust crate or the `.cabal` file
   from a Haskell source tarball.
 
@@ -73,24 +74,48 @@ $ fedora-review-digest digest 2489102-rust-trustfall_core
 $ fedora-review-digest digest 2489102            # same, by bug id
 ```
 
-If no local directory matches, `digest` looks up the latest public
-`fedora-review-service` comment on Bugzilla. It reads the spec, package
-list, review issues and `rpmlint` report from that Copr build, plus the
-build log for static dependency licenses. Downloads are temporary.
+If no local directory matches, `digest` looks up the latest comment of
+the [Fedora review
+service](https://docs.fedoraproject.org/en-US/package-maintainers/Package_Review_Process/)
+on the bug, and downloads the build it reports from Copr into
+`<id>-<package>` under `--reviews-dir`. It is laid out as `fedora-review`
+does it, and digested the same way:
 
-For Rust packages, the tool also downloads the SRPM that Copr built. It
-reads `Cargo.toml` from the matching `.crate` inside it and checks the
-package name and version against the Copr spec. If the manifest or its
-license is unavailable, it checks crates.io for the license of that
-exact version.
+| | |
+|---|---|
+| `srpm/` | the spec and the source package |
+| `srpm-unpacked/`, `upstream-unpacked/` | the files in the source package, and the archives in those, unpacked |
+| `results/`, `rpms-unpacked/` | the binary packages, the build log, and the packages unpacked |
+| `review.txt`, `review.json` | `fedora-review`'s own review |
+| `licensecheck.txt`, `rpmlint.txt`, `files.dir` | the license scan, `rpmlint`'s output, the packages' files |
+| `service-review.toml` | which build it is, and when you said you looked at it |
 
-Nothing checks that the spec and SRPM on the bug are still the ones the
-service built, so compare them. The tool asks whether they are, and until
-you say so, the review has an open issue and is not approved. With `-y`
-it is never approved, and `-y --post` stops without posting.
+```
+$ fedora-review-digest digest 2593199
+```
 
-Copr does not provide the unpacked upstream manifests or the installed
-package log used for some local checks. Use `run` for those checks.
+Two questions have to be answered before such a review can be approved,
+and Enter answers neither with yes:
+
+- **Have you looked at the package?** The tool lists what to read, and
+  offers to show the spec, the license scan and the list of files in
+  `$PAGER` (`less` by default). It asks once for a build. Say no to look
+  around in the directory first, and run it again.
+- **Are the spec and SRPM on the bug still the ones the service built?**
+  Nothing checks that, so compare them. It is asked on every run.
+
+When the service has built the package again since, the tool says so and
+offers to download that build in place of the one you have, which deletes
+the directory. If its newest build failed, the one you have cannot be
+approved. With `-y`, nothing is asked: a review from the service is
+then never approved, and `-y --post` stops without posting.
+
+The packages come from whoever asked for the review. They are unpacked
+with a limit on the size of each, and nothing in them is run. Copr does not
+keep the list of packages installed for the build, which some local
+checks use: use `run` for those. Fedora lists the [bugs that can be
+reviewed](https://fedoraproject.org/PackageReviewStatus/reviewable.html);
+a thumbs up there means that `fedora-review` found no issues.
 
 If the latest build failed, its files are unavailable, or you use
 `--no-net`, the tool suggests the `run` command with your options.

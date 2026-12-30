@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### fedora-review-digest downloads a review service build to look at
+
+When nobody has run `fedora-review` for a bug,
+`fedora-review-digest digest <bug>` reads the build the Fedora review
+service made. It downloaded a few files to a temporary directory and
+went straight to its checklist, so a package could be approved without
+the reviewer having anything to read.
+
+It now downloads the whole build into a review directory,
+`<bug>-<package>`, laid out as `fedora-review` does it: the source
+package and its files, the archives in it unpacked, the binary packages,
+the build log and `fedora-review`'s own results. It is digested like a
+local review from there. Before it can be approved, the tool lists what
+to read, offers to show it, and asks whether you have looked at the
+package. The answer is kept for that build. When the service has built
+the package again since, the tool says so and offers to download that. If
+that build failed, the older one cannot be approved.
+
+As before, `-y` never approves such a review, and `-y --post` stops. That
+now also holds on later runs, when the directory is there already. `run`
+says when it finds such a directory, and reuses it only when told to, not
+on Enter.
+
+`bsdtar` is needed for this, in place of `rpm2cpio` and `cpio` (Refs
+#443).
+
 ### New crate: sandogasa-archive
 
 `ebranch`, `fedora-review-digest` and `specport` each take files out of

@@ -9,9 +9,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+chrono = { workspace = true }
 clap = { workspace = true }
-sandogasa-cli = { workspace = true }
+sandogasa-archive = { workspace = true }
 sandogasa-bugzilla = { workspace = true }
+sandogasa-cli = { workspace = true }
 sandogasa-config = { workspace = true }
 sandogasa-review = { workspace = true }
 serde = { workspace = true }

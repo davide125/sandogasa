@@ -1,18 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Read the latest public Fedora review service result without caching it.
+//! The Fedora review service's build of a package under review: found
+//! from its comment on the bug, and downloaded from Copr into a review
+//! directory like the one `fedora-review` makes, to be read, and
+//! digested, like a local review.
+//!
+//! What it downloads comes from whoever asked for the review, so
+//! archives are unpacked with `sandogasa_archive`, and nothing in them is
+//! run.
 
-mod srpm;
+pub mod record;
 
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use sandogasa_archive::{Error as ArchiveError, Reader};
 use sandogasa_bugzilla::models::CommentResponse;
 
-use crate::review::{Generator, Review, crate_id};
+use crate::review::{Review, crate_id, manifest_license, packaged_cargo_toml};
 use crate::secrets::BUGZILLA_URL;
+use record::Record;
 
 const ROOT: &str = "https://download.copr.fedorainfracloud.org/results/@fedora-review/";
 
@@ -24,39 +33,145 @@ const BOT_ID: u64 = 486826;
 /// The largest build log read, unpacked, in bytes.
 const LOG_MAX: u64 = 64 << 20;
 
-pub fn fetch(bug: u64) -> Result<Review, String> {
-    eprintln!("Looking up the latest Fedora review service comment on bug {bug}…");
+/// The most binary packages downloaded: a bug's build has a few.
+const PACKAGES_MAX: usize = 200;
+
+/// A build the review service reported on a bug.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Build {
+    /// Its directory on Copr, which no other build has.
+    pub url: String,
+    pub package: String,
+    /// When the service reported it.
+    pub reported: String,
+}
+
+/// The build the service's newest comment on `bug` reports; `None` when
+/// that build failed, as an older one is then of other files.
+pub fn find(bug: u64) -> Result<Option<Build>, String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let path = tmp.path().join("comments.json");
     download(&format!("{BUGZILLA_URL}/rest/bug/{bug}/comment"), &path)?;
     let comments = serde_json::from_reader(fs::File::open(path).map_err(|e| e.to_string())?)
         .map_err(|e| format!("reading Bugzilla comments: {e}"))?;
-    let (base, package, reported) = latest(&comments, bug)?;
-    eprintln!("Reading review from {base}/");
-    let (mut review, srpm) = collect(tmp.path(), base, package, download)?;
-    review.service_date = Some(reported);
-    if review.spec.generator == Generator::Rust2Rpm && review.upstream_license.is_none() {
+    Ok(
+        latest(&comments, bug)?.map(|(base, package, reported)| Build {
+            url: base.to_string(),
+            package: package.to_string(),
+            reported,
+        }),
+    )
+}
+
+/// Download `build` into `<bug>-<package>` under `reviews`, laid out as
+/// `fedora-review` does it, and record in it where it came from. The
+/// directory is only there with everything in it. `replaces` is the
+/// directory of an older build, deleted once the new one is complete.
+pub fn fetch(
+    bug: u64,
+    build: &Build,
+    reviews: &Path,
+    replaces: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let (name, hint, probe) = sandogasa_archive::TOOL;
+    sandogasa_cli::require_tools(&[(name, hint, probe)])?;
+    let dir = reviews.join(format!("{bug}-{}", build.package));
+    let replaced = |old: &Path| fs::canonicalize(old).ok() == fs::canonicalize(&dir).ok();
+    if dir.exists() && !replaces.is_some_and(replaced) {
+        return Err(format!("{} is already there", dir.display()));
+    }
+    eprintln!(
+        "Downloading the Fedora review service's build from {}/",
+        build.url
+    );
+    let tmp = tempfile::Builder::new()
+        .prefix(&format!(".{bug}-"))
+        .tempdir_in(reviews)
+        .map_err(|e| format!("making a directory in {}: {e}", reviews.display()))?;
+    let new = tmp.path().join("review");
+    fs::create_dir(&new).map_err(|e| e.to_string())?;
+    collect(&new, &build.url, &build.package, download)?;
+    unpack(&new)?;
+    Record::of(build).write(&new)?;
+    put(&new, &dir, replaces, &tmp.path().join("old"))?;
+    Ok(dir)
+}
+
+/// Read the review in `dir`, which [`fetch`] made with `record`.
+///
+/// Its texts go to the terminal and into the review comment, so control
+/// characters are kept out of them.
+pub fn read(dir: &Path, record: &Record) -> Result<Review, String> {
+    let mut review = Review::from_dir(dir)?;
+    if review.spec_text.contains(unprintable) {
+        return Err("the spec has control characters".into());
+    }
+    for issue in &mut review.issues {
+        let parts = [&mut issue.name, &mut issue.text];
+        for part in parts.into_iter().chain(issue.note.as_mut()) {
+            *part = part.replace(unprintable, " ");
+        }
+    }
+    if let Some(deps) = &mut review.static_deps {
+        for license in &mut deps.summary {
+            *license = license.replace(unprintable, " ");
+        }
+    }
+    for file in review.license_files.iter_mut().flatten() {
+        file.package = file.package.replace(unprintable, " ");
+        file.path = file.path.replace(unprintable, " ");
+    }
+    review.from_service = true;
+    review.service_date = Some(record.reported.clone());
+    if review.spec.generator == crate::review::Generator::Rust2Rpm {
         let (name, version) = crate_id(
             &review.spec_text,
             &review.upstream_name,
             &review.spec.version,
         );
-        // The SRPM the service built, whatever the links on the bug lead
-        // to by now. Copr serves it from the build's directory, by a
-        // redirect for a build kept in Pulp.
-        let license = srpm
-            .map(|file| format!("{base}/{file}"))
-            .ok_or_else(|| "Copr lists no source package for the build".to_string())
-            .and_then(|url| srpm::license(tmp.path(), &url, &name, &version));
+        let license = packaged_cargo_toml(dir, &name, &version)
+            .ok_or_else(|| "no Cargo.toml in the package".to_string())
+            .and_then(|text| manifest_license(&text, &name, &version));
         match license {
-            Ok(value) => {
-                review.upstream_license = Some(value);
-                review.rust_license_source = "Cargo.toml";
+            Ok(license) => review.upstream_license = Some(license),
+            Err(e) => {
+                eprintln!("warning: {e}; checking crates.io for the license");
+                review.upstream_license = None;
+                review.rust_license_source = "crates.io";
             }
-            Err(e) => eprintln!("warning: {e}; checking crates.io for the license"),
         }
+    } else if review
+        .upstream_license
+        .as_ref()
+        .is_some_and(|l| l.contains(char::is_control))
+    {
+        review.upstream_license = None;
     }
     Ok(review)
+}
+
+/// Move the complete directory `new` to `dir`, and delete the one it
+/// `replaces`, which is moved to `aside` first and back when `new` cannot
+/// take its place.
+fn put(new: &Path, dir: &Path, replaces: Option<&Path>, aside: &Path) -> Result<(), String> {
+    if let Some(old) = replaces {
+        fs::rename(old, aside).map_err(|e| format!("moving {}: {e}", old.display()))?;
+    }
+    if let Err(e) = fs::rename(new, dir) {
+        if let Some(old) = replaces {
+            fs::rename(aside, old).map_err(|e| format!("moving {} back: {e}", old.display()))?;
+        }
+        return Err(format!("making {}: {e}", dir.display()));
+    }
+    if replaces.is_some()
+        && let Err(e) = fs::remove_dir_all(aside)
+    {
+        eprintln!(
+            "warning: removing the old build, now {}: {e}",
+            aside.display()
+        );
+    }
+    Ok(())
 }
 
 /// Whether `part` can stand as one part of a URL's path as it is.
@@ -69,7 +184,7 @@ fn plain(part: &str) -> bool {
 
 // Only accept this bug's service project, with literal path components.
 // A failed rebuild must not silently select an earlier successful review.
-fn latest(response: &CommentResponse, bug: u64) -> Result<(&str, &str, String), String> {
+fn latest(response: &CommentResponse, bug: u64) -> Result<Option<(&str, &str, String)>, String> {
     let comment = response
         .bugs
         .get(&bug.to_string())
@@ -87,7 +202,7 @@ fn latest(response: &CommentResponse, bug: u64) -> Result<(&str, &str, String), 
         .lines()
         .any(|line| line.trim() == "(succeeded)")
     {
-        return Err("latest Fedora review service build did not succeed".into());
+        return Ok(None);
     }
     let base = comment
         .text
@@ -112,10 +227,36 @@ fn latest(response: &CommentResponse, bug: u64) -> Result<(&str, &str, String), 
         return Err(invalid.into());
     }
     let reported = comment.creation_time.format("%Y-%m-%d %H:%M UTC");
-    Ok((base, package, reported.to_string()))
+    Ok(Some((base, package, reported.to_string())))
 }
 
-fn download(url: &str, path: &Path) -> Result<(), String> {
+/// Why a file was not downloaded.
+#[derive(Debug)]
+enum Failed {
+    /// The server has no such file.
+    Missing(String),
+    Other(String),
+}
+
+impl From<Failed> for String {
+    fn from(failed: Failed) -> Self {
+        match failed {
+            Failed::Missing(why) | Failed::Other(why) => why,
+        }
+    }
+}
+
+/// The largest file downloaded, in bytes: a package, or anything else.
+const RPM_MAX: &str = "4294967296";
+const FILE_MAX: &str = "268435456";
+
+/// Download `url` to `path`. It may take as long as it needs, unless
+/// hardly anything arrives for a minute.
+fn download(url: &str, path: &Path) -> Result<(), Failed> {
+    let max = match url.ends_with(".rpm") {
+        true => RPM_MAX,
+        false => FILE_MAX,
+    };
     let out = Command::new("curl")
         .args([
             "-q",
@@ -127,21 +268,29 @@ fn download(url: &str, path: &Path) -> Result<(), String> {
             "=https",
             "--max-redirs",
             "5",
-            "--max-filesize",
-            "268435456",
-            "--max-time",
+            "--connect-timeout",
+            "30",
+            "--speed-limit",
+            "1000",
+            "--speed-time",
             "60",
+            "--write-out",
+            "%{http_code}",
+            "--max-filesize",
+            max,
             "--output",
         ])
         .arg(path)
         .arg(url)
         .output()
-        .map_err(|e| format!("running curl: {e}"))?;
+        .map_err(|e| Failed::Other(format!("running curl: {e}")))?;
     if !out.status.success() {
-        return Err(format!(
-            "fetching {url}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        let why = String::from_utf8_lossy(&out.stderr);
+        let why = format!("fetching {url}: {}", why.trim());
+        return Err(match out.stdout.as_slice() {
+            b"404" => Failed::Missing(why),
+            _ => Failed::Other(why),
+        });
     }
     Ok(())
 }
@@ -176,33 +325,33 @@ fn unprintable(c: char) -> bool {
     c.is_control() && !matches!(c, '\n' | '\r' | '\t')
 }
 
-/// The review of the build at `base`, and the file name of its source
-/// package.
+/// Download the build at `base` into `dir`: its spec and source package,
+/// its binary packages and build log, and `fedora-review`'s own results.
+/// `get` downloads one file. What a review can do without may be missing
+/// from Copr, which is warned about. A download that fails is an error
+/// for any of them, as the directory would lack that file for good.
 fn collect(
     dir: &Path,
     base: &str,
     package: &str,
-    get: impl Fn(&str, &Path) -> Result<(), String> + Sync,
-) -> Result<(Review, Option<String>), String> {
+    get: impl Fn(&str, &Path) -> Result<(), Failed> + Sync,
+) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
-    fs::create_dir(dir.join("srpm")).map_err(io)?;
+    for sub in ["results", "srpm"] {
+        fs::create_dir(dir.join(sub)).map_err(io)?;
+    }
     let spec = format!("{package}.spec");
-    let files = [
-        (spec.as_str(), "srpm/package.spec"),
-        ("fedora-review/review.json", "review.json"),
-        ("fedora-review/rpmlint.txt", "rpmlint.txt"),
-        ("results.json", "results.json"),
+    let needed = [
+        (spec.clone(), format!("srpm/{spec}")),
+        ("fedora-review/review.json".into(), "review.json".into()),
+        ("fedora-review/rpmlint.txt".into(), "rpmlint.txt".into()),
+        ("results.json".into(), "results/results.json".into()),
     ];
-    std::thread::scope(|scope| {
-        let jobs = files.map(|(remote, local)| {
-            let get = &get;
-            scope.spawn(move || get(&format!("{base}/{remote}"), &dir.join(local)))
-        });
-        for job in jobs {
-            job.join().unwrap()?;
-        }
-        Ok::<_, String>(())
-    })?;
+    for (_, result) in side_by_side(&needed, |(from, to)| {
+        get(&format!("{base}/{from}"), &dir.join(to))
+    }) {
+        result?;
+    }
     let read = |name: &str| -> Result<serde_json::Value, String> {
         serde_json::from_reader(fs::File::open(dir.join(name)).map_err(io)?)
             .map_err(|e| format!("reading {name}: {e}"))
@@ -210,44 +359,154 @@ fn collect(
     if !read("review.json")?["issues"].is_array() {
         return Err("missing issues in review.json".into());
     }
-    let results = read("results.json")?;
+    let results = read("results/results.json")?;
     let packages = results["packages"]
         .as_array()
         .ok_or("missing packages in results.json")?;
-    let mut review = Review::from_dir(dir)?;
-    // They go to the terminal and into the review comment.
-    if review.spec_text.contains(unprintable) {
-        return Err("the spec has control characters".into());
+    let (sources, binaries) = rpms(packages);
+    // The SRPM the service built, whatever the links on the bug lead to
+    // by now. Copr serves it from the build's directory, by a redirect
+    // for a build kept in Pulp.
+    let source = sources
+        .first()
+        .ok_or("Copr lists no source package for the build")?;
+    get(&format!("{base}/{source}"), &dir.join("srpm").join(source))?;
+    if binaries.len() > PACKAGES_MAX {
+        return Err(format!("the build has over {PACKAGES_MAX} packages"));
     }
-    for issue in &mut review.issues {
-        let parts = [&mut issue.name, &mut issue.text];
-        for part in parts.into_iter().chain(issue.note.as_mut()) {
-            *part = part.replace(unprintable, " ");
+    let mut more: Vec<(String, String)> = binaries
+        .iter()
+        .map(|rpm| (rpm.clone(), format!("results/{rpm}")))
+        .collect();
+    let packages = more.len();
+    more.extend(
+        ["review.txt", "licensecheck.txt", "files.dir"]
+            .map(|name| (format!("fedora-review/{name}"), name.to_string())),
+    );
+    more.push(("build.log.gz".into(), "results/build.log.gz".into()));
+    let done = side_by_side(&more, |(from, to)| {
+        get(&format!("{base}/{from}"), &dir.join(to))
+    });
+    for (i, ((_, to), result)) in done.into_iter().enumerate() {
+        match result {
+            Err(Failed::Missing(why)) if i >= packages => {
+                eprintln!("warning: {why}");
+                // Nothing that was made for it passes for the file.
+                let _ = fs::remove_file(dir.join(to));
+            }
+            result => result?,
         }
     }
-    review.from_service = true;
-    review.rust_license_source = "crates.io";
-    review.build_ok = packages
-        .iter()
-        .any(|p| matches!(p["arch"].as_str(), Some(a) if !matches!(a, "src" | "nosrc")));
-    if let Some(deps) = &mut review.static_deps {
-        let log = dir.join("build.log.gz");
-        get(&format!("{base}/build.log.gz"), &log)?;
-        match output_up_to(Command::new("gzip").arg("-dc").arg(log), LOG_MAX) {
-            Ok(text) => {
-                let text = String::from_utf8_lossy(&text).replace(unprintable, " ");
-                deps.summary = crate::review::parse_license_summary(&text);
+    let packed = dir.join("results/build.log.gz");
+    if packed.exists() {
+        match output_up_to(Command::new("gzip").arg("-dc").arg(&packed), LOG_MAX) {
+            Ok(log) => {
+                // Tests can print anything; a reader of the log gets text.
+                let log = String::from_utf8_lossy(&log);
+                fs::write(dir.join("results/build.log"), log.as_bytes()).map_err(io)?;
+                fs::remove_file(packed).map_err(io)?;
             }
             // Without it, the checklist asks for a check by hand.
             Err(e) => eprintln!("warning: cannot read the build log: {e}"),
         }
     }
-    let srpm = packages.iter().find(|p| p["arch"] == "src").and_then(|p| {
+    Ok(())
+}
+
+/// How many files are downloaded at once.
+const JOBS: usize = 4;
+
+/// Do `job` for each of `items`, a few at a time; each with its result,
+/// in their order.
+fn side_by_side<T: Sync>(
+    items: &[T],
+    job: impl Fn(&T) -> Result<(), Failed> + Sync,
+) -> Vec<(&T, Result<(), Failed>)> {
+    let mut done = Vec::with_capacity(items.len());
+    for few in items.chunks(JOBS) {
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = few.iter().map(|item| scope.spawn(|| job(item))).collect();
+            for (item, running) in few.iter().zip(jobs) {
+                let result = running
+                    .join()
+                    .unwrap_or_else(|_| Err(Failed::Other("a download died".into())));
+                done.push((item, result));
+            }
+        });
+    }
+    done
+}
+
+/// The file names of the source and the binary packages Copr lists,
+/// without those that hold debugging symbols.
+fn rpms(packages: &[serde_json::Value]) -> (Vec<String>, Vec<String>) {
+    let (mut sources, mut binaries) = (Vec::new(), Vec::new());
+    for p in packages {
         let field = |key: &str| p[key].as_str().filter(|v| plain(v));
-        let (name, version, release) = (field("name")?, field("version")?, field("release")?);
-        Some(format!("{name}-{version}-{release}.src.rpm"))
-    });
-    Ok((review, srpm))
+        let (Some(name), Some(version), Some(release), Some(arch)) = (
+            field("name"),
+            field("version"),
+            field("release"),
+            field("arch"),
+        ) else {
+            continue;
+        };
+        let file = format!("{name}-{version}-{release}.{arch}.rpm");
+        match arch {
+            "src" | "nosrc" => sources.push(file),
+            _ if name.ends_with("-debuginfo") || name.ends_with("-debugsource") => {}
+            _ => binaries.push(file),
+        }
+    }
+    (sources, binaries)
+}
+
+/// Unpack the packages in `dir`, each where `fedora-review` does: the
+/// source package in `srpm-unpacked/`, the archives in it under
+/// `upstream-unpacked/`, and the binary packages under `rpms-unpacked/`.
+/// The source package has to unpack; the rest is warned about.
+fn unpack(dir: &Path) -> Result<(), String> {
+    let reader = reader();
+    let files = |sub: &str| -> Result<Vec<PathBuf>, String> {
+        let mut files: Vec<PathBuf> = fs::read_dir(dir.join(sub))
+            .map_err(|e| format!("reading {sub}: {e}"))?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && !p.is_symlink())
+            .collect();
+        files.sort();
+        Ok(files)
+    };
+    let is_rpm = |p: &PathBuf| p.extension().is_some_and(|e| e == "rpm");
+    let source = files("srpm")?.into_iter().find(is_rpm);
+    let source = source.ok_or("no source package was downloaded")?;
+    let unpacked = dir.join("srpm-unpacked");
+    reader
+        .open_in(source, &unpacked)
+        .map_err(|e| format!("unpacking the source package: {e}"))?;
+    for (from, to) in [
+        ("srpm-unpacked", "upstream-unpacked"),
+        ("results", "rpms-unpacked"),
+    ] {
+        let to = dir.join(to);
+        fs::create_dir(&to).map_err(|e| format!("making {}: {e}", to.display()))?;
+        for file in files(from)? {
+            if from == "results" && !is_rpm(&file) {
+                continue;
+            }
+            let name = file.file_name().unwrap_or_default();
+            match reader.open_in(&file, &to.join(name)) {
+                Ok(_) | Err(ArchiveError::NotAnArchive { .. }) => {}
+                Err(e) => eprintln!("warning: {e}"),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What reads the archives: `bsdtar`, looked for on `PATH`.
+fn reader() -> Reader {
+    Reader::default()
 }
 
 #[cfg(test)]
@@ -276,28 +535,118 @@ mod tests {
         .unwrap()
     }
 
+    /// A review directory as [`fetch`] leaves it, of a spec in
+    /// `version`.
+    fn made(version: &str, cargo_toml: &str) -> (tempfile::TempDir, Record) {
+        let tmp = tempfile::tempdir().unwrap();
+        let put = |name: &str, text: &str| {
+            let path = tmp.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        put(
+            "srpm/rust-example.spec",
+            &format!("# Generated by rust2rpm 28\nName: rust-example\nVersion: {version}\n"),
+        );
+        put(
+            "review.json",
+            &json!({"issues": [{"name": "Check", "result": "fail", "text": "a\u{1b}[2Kb"}]})
+                .to_string(),
+        );
+        put(
+            "upstream-unpacked/example-1.crate/example-1/Cargo.toml",
+            cargo_toml,
+        );
+        let record = Record::of(&Build {
+            url: "https://example.org/1-rust-example".into(),
+            package: "rust-example".into(),
+            reported: "2026-12-26 09:29 UTC".into(),
+        });
+        (tmp, record)
+    }
+
     #[test]
     fn control_characters_do_not_reach_the_terminal_or_the_comment() {
-        let collected = |version: &'static str| {
-            let tmp = tempfile::tempdir().unwrap();
-            collect(tmp.path(), "base", "rust-example", move |url, path| {
-                let data = match url.strip_prefix("base/").unwrap() {
-                    "rust-example.spec" => format!("Name: rust-example\nVersion: {version}\n"),
-                    "fedora-review/review.json" => {
-                        json!({"issues": [{"name": "Check", "result": "fail", "text": "a\u{1b}[2Kb"}]})
-                            .to_string()
-                    }
-                    "results.json" => json!({"packages": []}).to_string(),
-                    _ => String::new(),
-                };
-                fs::write(path, data).map_err(|e| e.to_string())
-            })
-        };
-        let (review, srpm) = collected("1").unwrap();
+        let cargo = "[package]\nname='example'\nversion='1'\nlicense='MIT'\n";
+        let (dir, record) = made("1", cargo);
+        let review = read(dir.path(), &record).unwrap();
         assert_eq!(review.issues[0].text, "a [2Kb");
-        assert_eq!(srpm, None);
-        let err = collected("1\u{1b}[2K").unwrap_err();
+        assert_eq!(review.upstream_license.as_deref(), Some("MIT"));
+        assert!(review.from_service);
+        assert_eq!(review.service_date.as_deref(), Some("2026-12-26 09:29 UTC"));
+        let (dir, record) = made("1\u{1b}[2K", cargo);
+        let err = read(dir.path(), &record).unwrap_err();
         assert!(err.contains("control characters"), "{err}");
+    }
+
+    #[test]
+    fn only_the_packaged_crates_own_manifest_gives_the_license() {
+        let other = "[package]\nname='other'\nversion='1'\nlicense='MIT'\n";
+        for cargo in [other, "[broken"] {
+            let (dir, record) = made("1", cargo);
+            let review = read(dir.path(), &record).unwrap();
+            assert_eq!(review.upstream_license, None);
+            assert_eq!(review.rust_license_source, "crates.io");
+        }
+    }
+
+    #[test]
+    fn the_packages_are_named_by_what_copr_lists() {
+        let listed = |arch: &str, name: &str| json!({"name": name, "version": "1", "release": "1.fc46", "arch": arch});
+        let packages = [
+            listed("src", "demo"),
+            listed("noarch", "demo-devel"),
+            listed("testarch", "demo"),
+            listed("testarch", "demo-debuginfo"),
+            listed("testarch", "demo-debugsource"),
+            listed("testarch", "../demo"),
+            json!({"arch": "noarch"}),
+        ];
+        assert_eq!(
+            rpms(&packages),
+            (
+                vec!["demo-1-1.fc46.src.rpm".to_string()],
+                vec![
+                    "demo-devel-1-1.fc46.noarch.rpm".to_string(),
+                    "demo-1-1.fc46.testarch.rpm".to_string()
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn a_newer_build_takes_the_place_of_the_old_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (new, dir) = (tmp.path().join("new"), tmp.path().join("1-demo"));
+        for (path, file) in [(&new, "newer"), (&dir, "older")] {
+            fs::create_dir(path).unwrap();
+            fs::write(path.join(file), "").unwrap();
+        }
+        let aside = tmp.path().join("aside");
+        // Never over a directory it was not told to replace.
+        let err = put(&new, &dir, None, &aside).unwrap_err();
+        assert!(err.contains("making"), "{err}");
+        // The old one is back when there is nothing to replace it.
+        let none = tmp.path().join("none");
+        put(&none, &dir, Some(&dir), &aside).unwrap_err();
+        assert!(dir.join("older").exists());
+        put(&new, &dir, Some(&dir), &aside).unwrap();
+        assert!(dir.join("newer").exists() && !dir.join("older").exists());
+        assert!(!new.exists() && !aside.exists());
+    }
+
+    #[test]
+    fn jobs_run_side_by_side_and_keep_their_order() {
+        let numbers: Vec<u32> = (0..9).collect();
+        let done = side_by_side(&numbers, |n| match n % 4 {
+            3 => Err(Failed::Other(format!("no {n}"))),
+            _ => Ok(()),
+        });
+        let done: Vec<String> = done
+            .into_iter()
+            .map(|(n, r)| r.map_or_else(String::from, |()| n.to_string()))
+            .collect();
+        assert_eq!(done, ["0", "1", "2", "no 3", "4", "5", "6", "no 7", "8"]);
     }
 
     #[test]
@@ -322,15 +671,17 @@ mod tests {
         );
         let body = format!("(succeeded)\n\nReview template:\n{base}/fedora-review/review.txt");
         assert_eq!(
-            latest(&comments(&body), 42).unwrap(),
+            latest(&comments(&body), 42).unwrap().unwrap(),
             (
                 base.as_str(),
                 "rust-lz4_flex",
                 "2026-12-26 09:29 UTC".to_string()
             )
         );
+        // A newer build that failed does not leave the older one to use.
+        let failed = body.replace("succeeded", "failed");
+        assert_eq!(latest(&comments(&failed), 42), Ok(None));
         for bad in [
-            body.replace("succeeded", "failed"),
             body.replace(ROOT, "https://example.org/"),
             body.replace("-42-", "-43-"),
             body.replace("fedora-rawhide-x86_64", ".."),
@@ -338,40 +689,5 @@ mod tests {
         ] {
             assert!(latest(&comments(&bad), 42).is_err());
         }
-    }
-
-    #[test]
-    fn copr_results_supply_build_and_review_evidence() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (review, srpm) = collect(tmp.path(), "base", "rust-example", |url, path| {
-            let data = match url {
-                "base/rust-example.spec" => {
-                    "# Generated by rust2rpm 28\nName: rust-example\nVersion: 1\nLicense: MIT\n"
-                }
-                "base/fedora-review/review.json" => {
-                    r#"{"issues":[{"name":"CheckExample","result":"fail","text":"example"}]}"#
-                }
-                "base/fedora-review/rpmlint.txt" => "0 errors, 0 warnings",
-                "base/results.json" => {
-                    r#"{"packages":[{"arch":"noarch"},{"name":"rust-example","version":"1",
-                       "release":"1.fc46","arch":"src"}]}"#
-                }
-                _ => panic!("{url}"),
-            };
-            fs::write(path, data).map_err(|e| e.to_string())
-        })
-        .unwrap();
-        assert_eq!(srpm.as_deref(), Some("rust-example-1-1.fc46.src.rpm"));
-        assert!(review.from_service && review.build_ok && review.rpmlint_clean);
-        let items = crate::checklist::infer(&review, None);
-        assert!(
-            items[4]
-                .note
-                .as_ref()
-                .unwrap()
-                .contains("crates.io: not found")
-        );
-        assert_eq!(review.spec.name, "rust-example");
-        assert_eq!(review.issues[0].name, "CheckExample");
     }
 }
