@@ -87,6 +87,17 @@ the sponsee has pushed newer commits. `--sponsor` asks for this and
 `--no-sponsor` turns it off, for example on a team's package whose last
 entry a colleague signed (Resolves #336).
 
+### sandogasa-jira knows Red Hat's Jira address and an issue's page
+
+The address of Red Hat's Jira, and of the page an issue is opened at,
+were `sandogasa-cbs`'s to know (`rhel_jira::SITE`,
+`rhel_jira::browse_url`), though neither is about the Proposed Updates
+SIG: a crate that links a RHEL issue had to depend on it, or write the
+address again. `sandogasa-jira` now has `SITE`, and
+`browse_url(site, key)` for an issue on any Jira, with or without a
+closing slash on the site. `sandogasa-cbs`'s two are what they were,
+and call it.
+
 ### sandogasa-cve tells whether a CVE is public yet
 
 `cpu-sig-tracker sync-updates` lists an update only once every CVE it

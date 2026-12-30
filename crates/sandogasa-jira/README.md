@@ -25,6 +25,8 @@ token anonymously.
 and, by its 401, tells a rejected token from an unreachable server.
 Point the client at the site's own host, never a redirecting alias: an
 `Authorization` header is dropped on a redirect to another host.
+`SITE` is that host for Red Hat's Jira, and `browse_url(site, key)` the
+page an issue is opened at on any Jira.
 
 ## Usage
 
