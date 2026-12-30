@@ -21,6 +21,10 @@ pub struct Fedrq {
     /// Repositories queried as well as the branch's (`-e`), such as a
     /// SIG's published repository, `@baseurl:<url>`.
     pub enabled: Vec<String>,
+    /// The architecture whose packages are queried, instead of this
+    /// machine's (`--forcearch`): a package built only for another
+    /// architecture is not in this machine's repositories.
+    pub forcearch: Option<String>,
     /// A script run with `sh` in place of `fedrq`, for tests.
     stand_in: Option<PathBuf>,
 }
@@ -48,6 +52,15 @@ impl Fedrq {
     /// any already added.
     pub fn with_enabled(mut self, repos: Vec<String>) -> Self {
         self.enabled.extend(repos);
+        self
+    }
+
+    /// The same queries, of the packages built for `arch` instead of
+    /// this machine's (`--forcearch`), when given: `grub2-efi-x64` is
+    /// built for x86_64 alone, so a query from aarch64 does not find it
+    /// without.
+    pub fn with_forcearch(mut self, arch: Option<String>) -> Self {
+        self.forcearch = arch;
         self
     }
 
@@ -596,7 +609,8 @@ impl Fedrq {
         }
     }
 
-    fn apply_opts(&self, cmd: &mut Command) {
+    /// The branch and the repositories, which every subcommand takes.
+    fn apply_repos(&self, cmd: &mut Command) {
         if let Some(branch) = &self.branch {
             cmd.args(["-b", branch]);
         }
@@ -605,6 +619,15 @@ impl Fedrq {
         }
         for repo in &self.enabled {
             cmd.args(["-e", repo]);
+        }
+    }
+
+    /// What a query takes: the repositories, and the architecture
+    /// whose packages it asks about.
+    fn apply_opts(&self, cmd: &mut Command) {
+        self.apply_repos(cmd);
+        if let Some(arch) = &self.forcearch {
+            cmd.args(["--forcearch", arch]);
         }
     }
 
@@ -637,10 +660,14 @@ impl Fedrq {
     /// release with no such group, an unknown branch. Every query
     /// helper reports such a failure too, but callers that fold an
     /// error into "no packages" would read it as an empty repo.
+    ///
+    /// The list is the same for every architecture, and `fedrq
+    /// repolist` takes no `--forcearch`, so [`Fedrq::forcearch`] is
+    /// not passed.
     pub fn repolist(&self) -> Result<Vec<String>, Error> {
         let mut cmd = self.command();
         cmd.arg("repolist");
-        self.apply_opts(&mut cmd);
+        self.apply_repos(&mut cmd);
         Self::run(&mut cmd)
     }
 
@@ -1391,14 +1418,17 @@ mod tests {
         assert!(fq.branch.is_none());
         assert!(fq.repo.is_none());
         assert!(fq.enabled.is_empty());
+        assert!(fq.forcearch.is_none());
         // The builders set what they name, and repositories add up.
         let fq = Fedrq::for_branch("c10s")
             .with_repo(Some("@epel".to_string()))
             .with_enabled(vec!["a".to_string()])
-            .with_enabled(vec!["b".to_string()]);
+            .with_enabled(vec!["b".to_string()])
+            .with_forcearch(Some("testarch".to_string()));
         assert_eq!(fq.branch.as_deref(), Some("c10s"));
         assert_eq!(fq.repo.as_deref(), Some("@epel"));
         assert_eq!(fq.enabled, ["a", "b"]);
+        assert_eq!(fq.forcearch.as_deref(), Some("testarch"));
         assert_eq!(Fedrq::default().with_branch(None).branch, None);
     }
 
@@ -1640,6 +1670,25 @@ mod tests {
         );
         assert_eq!(args[sep + 1], "libical-devel", "{args:?}");
         assert!(f.whatrequires_notsrc(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn another_architecture_is_asked_for_with_forcearch() {
+        // An architecture no host has, so the test reads the same on
+        // every one.
+        let f = Fedrq::for_branch("c10s").with_forcearch(Some("testarch".to_string()));
+        let args = argv(&f.whatrequires_notsrc_command(&["foo".to_string()]));
+        let sep = args.iter().position(|a| a == "--").expect("separator");
+        assert!(
+            args[..sep]
+                .windows(2)
+                .any(|w| w == ["--forcearch", "testarch"]),
+            "{args:?}"
+        );
+        // Unset, the query is of this machine's architecture.
+        let args =
+            argv(&Fedrq::for_branch("c10s").whatrequires_notsrc_command(&["foo".to_string()]));
+        assert!(!args.iter().any(|a| a == "--forcearch"), "{args:?}");
     }
 
     #[test]
@@ -1886,6 +1935,20 @@ mod tests {
             .lines()
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// `fedrq repolist` refuses `--forcearch`, which every query takes.
+    #[test]
+    fn another_architecture_is_asked_of_a_query_and_not_of_repolist() {
+        let (dir, f) = answering("a\n", 0);
+        let f = f.with_forcearch(Some("testarch".to_string()));
+        assert_eq!(f.repolist().unwrap(), ["a"]);
+        assert_eq!(asked(&dir), "repolist -b rawhide");
+        f.subpkgs_provides("x").unwrap();
+        assert_eq!(
+            asked(&dir),
+            "subpkgs -S -F provides -b rawhide --forcearch testarch -- x"
+        );
     }
 
     #[test]

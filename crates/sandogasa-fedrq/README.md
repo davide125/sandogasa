@@ -34,6 +34,10 @@ let sig = Fedrq::for_branch("c10s").with_enabled(vec![
 
 `repo` (`-r`) replaces the branch's repositories with a repository
 class; `with_enabled` (`-e`) adds repositories to the branch's own.
+Queries are of this machine's architecture: `with_forcearch`
+(`--forcearch`) asks about another one's packages, as for a package
+built for that one alone. `repolist` is the same for every
+architecture, and does not pass it.
 
 ## License
 

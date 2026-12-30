@@ -155,6 +155,16 @@ It asks at the `sources::Endpoints` it is given, where it read
 `Endpoints` gains `nvd` and `with_nvd`. `cpu-sig-tracker` still reads
 those variables, and passes them on.
 
+### sandogasa-fedrq asks about another architecture's packages
+
+A query finds the packages built for the machine it runs on, so one
+built for another architecture alone is not there: `grub2-efi-x64` is
+built for x86_64, and a query from aarch64 has no answer for it.
+`Fedrq::with_forcearch` asks about the packages of the architecture it
+names instead (`fedrq --forcearch`), and the new `forcearch` field
+holds it. `repolist` does not pass it: the list is the same for every
+architecture, and `fedrq repolist` refuses the option.
+
 ### sandogasa-fedrq asks one query for a name's source package
 
 Telling whether a name is a source package in a release, and what
