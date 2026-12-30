@@ -107,6 +107,18 @@ the sponsee has pushed newer commits. `--sponsor` asks for this and
 `--no-sponsor` turns it off, for example on a team's package whose last
 entry a colleague signed (Resolves #336).
 
+### dbranch sends a readable diff for packages with changes in git
+
+For an NMU of a package that has `dpkg-source` record its changes in one
+generated patch (`single-debian-patch`), such as `anacron`, the diff
+`dbranch` made for the bugs was a diff of that patch: hard to read, and
+of no use to a maintainer who keeps the changes in git.
+
+It now compares the two source packages with their patches applied and
+leaves the generated patch out, so the diff shows the changed files
+themselves and applies to the maintainer's repository. The mail to the
+bug says so (Refs #449).
+
 ### dbranch check knows packages that keep their changes in git
 
 For a package that commits its changes to upstream's files directly and

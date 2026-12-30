@@ -908,6 +908,17 @@ the upload is in DELAYED.
     was not accepted, as when an earlier NMU was cancelled, so the entry
     before it is tried. One accepted hours ago can be missing too, which
     makes the diff too long; the mail names the version compared with.
+  - When the diff changes `debian/patches/debian-changes`, the package
+    keeps its changes in git, and that part is a diff of a diff. It is
+    made again with `debdiff --apply-patches --exclude debian-changes`,
+    which shows the files themselves and applies to the maintainer's
+    repository (checked with devscripts on a toy package, 2026-12-30).
+    The package's first such change also adds the patch to
+    `debian/patches/series`; that part is dropped, as it would name a
+    file that isn't there.
+    The sign is the diff, not `single-debian-patch`, which a
+    `local-options` file leaves out of the source package. When that
+    `debdiff` fails, the first diff is kept.
   - The day comes from the queue's `Delayed-Until`, not the number of
     days, since `notify` may run days after the upload. Once the upload
     has left the queue, a closed bug with the archive's "fixed in <package>

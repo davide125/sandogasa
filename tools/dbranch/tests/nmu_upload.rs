@@ -193,7 +193,14 @@ fn stubs(state: &Path) -> tempfile::TempDir {
             format!(
                 "[ -e {state}/debdiff-fail ] && exit 255\n\
                  [ -e {state}/debdiff-same ] && exit 0\n\
+                 how=; if [ \"$1\" = --apply-patches ]; then \
+                 [ -e {state}/debdiff-apply-fail ] && {{ echo partial; exit 255; }}; how=\"$1 $3\"; shift 3; fi\n\
                  [ -e \"$1\" ] && [ -e \"$2\" ] || exit 2\n\
+                 [ -n \"$how\" ] && printf '%s\\n' \"$how\" \
+                 'diff -Nru l-1/debian/patches/series l-1/debian/patches/series' \
+                 '@@ -0,0 +1 @@' '+debian-changes' 'diff -Nru l-1/f l-1/f'\n\
+                 [ -z \"$how\" ] && [ -e {state}/generated ] && \
+                 echo 'diff -Nru l-1/debian/patches/debian-changes l-1/debian/patches/debian-changes'\n\
                  printf '\\351 %s %s\\n' \"$1\" \"$2\"; exit 1"
             ),
         ),
@@ -380,6 +387,39 @@ fn a_bug_gets_only_what_it_lacks() {
         "{out}"
     );
     assert!(!out.contains("Send this mail"), "{out}");
+}
+
+#[test]
+fn a_package_with_changes_in_git_gets_a_diff_of_its_files() {
+    let args = ["--upload-target", "ftp-master", "--delayed", "2"];
+    let dir = nmu();
+    let diff = || {
+        let bytes = std::fs::read(dir.path().join(DIFF)).unwrap();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let (_, out, _) = upload(&dir, &args);
+    assert!(!out.contains("changes to the files themselves"), "{out}");
+    assert!(!diff().contains("--apply-patches"), "{}", diff());
+
+    std::fs::write(dir.path().join("generated"), "").unwrap();
+    let (ok, out, _) = upload(&dir, &args);
+    assert!(ok, "{out}");
+    assert!(out.contains("changes to the files"), "{out}");
+    let made = diff();
+    assert!(
+        made.starts_with("--apply-patches debian-changes\n"),
+        "{made}"
+    );
+    assert!(!made.contains("debian/patches"), "{made}");
+
+    // The other one is better than none.
+    std::fs::write(dir.path().join("debdiff-apply-fail"), "").unwrap();
+    let (ok, out, _) = upload(&dir, &args);
+    assert!(ok, "{out}");
+    assert!(out.contains("debdiff --apply-patches failed"), "{out}");
+    assert!(!out.contains("changes to the files"), "{out}");
+    assert!(out.contains("Attach: "), "{out}");
+    assert!(diff().starts_with("diff -Nru"), "{}", diff());
 }
 
 #[test]

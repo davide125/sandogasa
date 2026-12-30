@@ -61,6 +61,9 @@ pub struct Diff {
     /// The version it starts from.
     pub from: String,
     pub path: String,
+    /// Whether it compares the files with the patches applied (see
+    /// [`applied_debdiff_argv`]).
+    pub applied: bool,
 }
 
 /// A mail telling a bug that its fix was uploaded: to
@@ -399,6 +402,16 @@ pub fn debdiff_argv(old: &str, new: &str) -> Vec<String> {
     ["debdiff", old, new].map(String::from).to_vec()
 }
 
+/// [`debdiff_argv`] for a package that keeps its changes in git
+/// ([`crate::singlepatch`]): with the patches applied to both, so that a
+/// change to a file reads as one, and without the generated patch.
+pub fn applied_debdiff_argv(old: &str, new: &str) -> Vec<String> {
+    let exclude = crate::singlepatch::GENERATED;
+    ["debdiff", "--apply-patches", "--exclude", exclude, old, new]
+        .map(String::from)
+        .to_vec()
+}
+
 /// Whether a version is numbered as an NMU's (`1.25-1.1`, `1.2+nmu1`).
 pub fn is_nmu_version(version: &str) -> bool {
     version_problem(version).is_none()
@@ -462,7 +475,14 @@ pub fn bug_mail(
         }
     });
     if let Some(diff) = diff {
-        note.push_str(&format!(" The diff from {} is attached.", diff.from));
+        note.push_str(&format!(" The diff from {} is attached", diff.from));
+        note.push_str(match diff.applied {
+            true => {
+                ", as changes to the files themselves, without the generated \
+                 debian/patches/debian-changes."
+            }
+            false => ".",
+        });
     }
     let mut body = String::new();
     if !tags.is_empty() {
@@ -1109,6 +1129,7 @@ Changes:
         let diff = Diff {
             from: "1.25-1".to_string(),
             path: "/x/a.diff".to_string(),
+            applied: false,
         };
         let plain = mail(Delay::Days(2), &["pending"], None);
         assert_eq!(plain.to, "1145454@bugs.debian.org");

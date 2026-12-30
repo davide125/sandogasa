@@ -12,7 +12,7 @@ use crate::check::{Finding, Severity};
 /// The patch `dpkg-source` generates. One it made without
 /// `single-debian-patch` has the package's version in its name too, and
 /// is a patch like any other afterwards.
-const GENERATED: &str = "debian-changes";
+pub const GENERATED: &str = "debian-changes";
 
 /// The options in a `debian/source/options` or `local-options` file: one
 /// long option per line, its dashes optional.
@@ -72,6 +72,51 @@ pub fn without_generated(series: &str) -> String {
         .filter(|line| !is_generated(line))
         .map(|line| format!("{line}\n"))
         .collect()
+}
+
+/// Whether `diff`, from `debdiff`, changes the generated patch: a diff
+/// of a diff, which is hard to read and applies to no file in git.
+pub fn changed_in(diff: &str) -> bool {
+    let file = format!("/debian/patches/{GENERATED}");
+    diff.lines()
+        .any(|line| line.starts_with("diff ") && line.ends_with(&file))
+}
+
+/// `diff`, made without the generated patch, without a change to
+/// `debian/patches/series` that only adds or removes that patch: applied
+/// to the repository, it would name a file that isn't there. As bytes,
+/// since a diff need not be UTF-8.
+pub fn without_generated_entry(diff: &[u8]) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut file: Vec<&[u8]> = Vec::new();
+    let mut finish = |file: &mut Vec<&[u8]>| {
+        if !only_generated_entry(file) {
+            kept.extend(file.concat());
+        }
+        file.clear();
+    };
+    for line in diff.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(b"diff ") {
+            finish(&mut file);
+        }
+        file.push(line);
+    }
+    finish(&mut file);
+    kept
+}
+
+/// Whether one file's part of a diff is of `debian/patches/series`, and
+/// changes no other entry than the generated patch's.
+fn only_generated_entry(file: &[&[u8]]) -> bool {
+    let of_series = file.first().is_some_and(|line| {
+        line.starts_with(b"diff ") && line.trim_ascii_end().ends_with(b"/debian/patches/series")
+    });
+    of_series
+        && file
+            .iter()
+            .skip_while(|line| !line.starts_with(b"@@"))
+            .filter_map(|line| line.strip_prefix(b"+").or(line.strip_prefix(b"-")))
+            .all(|entry| is_generated(&String::from_utf8_lossy(entry)))
 }
 
 /// Files outside `debian/` in `changed`, as `git status` lists them, for
@@ -207,6 +252,40 @@ mod tests {
             without_generated("a.patch\ndebian-changes-1.2-3\ndebian-changes\n"),
             "a.patch\ndebian-changes-1.2-3\n"
         );
+    }
+
+    #[test]
+    fn a_debdiff_of_the_generated_patch_is_recognized() {
+        let diff = |file: &str| format!("diff -Nru a-1/{file} a-1/{file}\n--- a-1/{file}\n+x\n");
+        assert!(changed_in(&diff("debian/patches/debian-changes")));
+        assert!(!changed_in(&diff("debian/patches/debian-changes-1-1")));
+        // Named in another file's changes.
+        let mention = diff("debian/copyright") + "+ see /debian/patches/debian-changes\n";
+        assert!(!changed_in(&mention));
+    }
+
+    #[test]
+    fn a_series_entry_for_the_generated_patch_is_left_out_of_a_diff() {
+        let series = "diff -Nru a-1/debian/patches/series a-1/debian/patches/series\n\
+                      --- a-1/debian/patches/series\n+++ a-1/debian/patches/series\n";
+        let before = b"diff -Nru a-1/x a-1/x\n@@ -1 +1 @@\n-\xe9\n+debian-changes\n".to_vec();
+        let after = b"diff -Nru a-1/y a-1/y\n@@ -1 +1 @@\n-1\n+2\n".to_vec();
+        let around = |hunk: &str| {
+            let part = format!("{series}{hunk}").into_bytes();
+            [before.clone(), part, after.clone()].concat()
+        };
+        let clean = [before.clone(), after.clone()].concat();
+        for hunk in [
+            "@@ -0,0 +1 @@\n+debian-changes\n",
+            "@@ -1 +0,0 @@\n-debian-changes\n",
+            "@@ -1 +1,2 @@\n fix.patch\n+debian-changes\n",
+        ] {
+            assert_eq!(without_generated_entry(&around(hunk)), clean, "{hunk}");
+        }
+        // Another patch's entry is a change to keep.
+        let other = around("@@ -0,0 +1,2 @@\n+fix.patch\n+debian-changes\n");
+        assert_eq!(without_generated_entry(&other), other);
+        assert_eq!(without_generated_entry(b""), b"");
     }
 
     #[test]

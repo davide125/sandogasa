@@ -4632,6 +4632,7 @@ fn nmu_diff(ui: &Ui, repo: &Path) -> Result<crate::nmu::Diff, Box<dyn std::error
     let place: Vec<String> = place
         .chain([&partial, &file].map(|p| p.to_string_lossy().into_owned()))
         .collect();
+    let mut applied = false;
     let made = (|| -> Result<(), Box<dyn std::error::Error>> {
         // debdiff exits with 1 when the two differ, as they should.
         match ui.run_to_file(&compare, &partial, repo)? {
@@ -4640,6 +4641,7 @@ fn nmu_diff(ui: &Ui, repo: &Path) -> Result<crate::nmu::Diff, Box<dyn std::error
             0 => return Err("debdiff found no difference".into()),
             code => return Err(format!("debdiff failed (exit {code})").into()),
         }
+        applied = applied_diff(ui, repo, &old_dsc, &new_dsc, &partial)?;
         ui.run_required(&place, repo)
     })();
     if made.is_err() {
@@ -4656,7 +4658,47 @@ fn nmu_diff(ui: &Ui, repo: &Path) -> Result<crate::nmu::Diff, Box<dyn std::error
     Ok(crate::nmu::Diff {
         from,
         path: file.to_string_lossy().into_owned(),
+        applied,
     })
+}
+
+/// Replace the diff in `file` with one of the files themselves, when it
+/// changes the patch generated for a package that keeps its changes in
+/// git: the maintainer can read that one, and apply it to the repository.
+/// Whether it did; the diff there stays when the other can't be made.
+fn applied_diff(
+    ui: &Ui,
+    repo: &Path,
+    old_dsc: &Path,
+    new_dsc: &Path,
+    file: &Path,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    if ui.dry_run {
+        return Ok(false);
+    }
+    // A diff need not be UTF-8.
+    let diff = std::fs::read(file)?;
+    if !crate::singlepatch::changed_in(&String::from_utf8_lossy(&diff)) {
+        return Ok(false);
+    }
+    ui.step(
+        "Make it again with the patches applied: the package keeps its changes in git, so \
+         that diff is one of the generated debian/patches/debian-changes",
+    );
+    let compare =
+        crate::nmu::applied_debdiff_argv(&old_dsc.to_string_lossy(), &new_dsc.to_string_lossy());
+    let code = ui.run_to_file(&compare, file, repo)?;
+    if code == 1 {
+        let made = std::fs::read(file)?;
+        std::fs::write(file, crate::singlepatch::without_generated_entry(&made))?;
+    } else {
+        std::fs::write(file, diff)?;
+        eprintln!(
+            "note: debdiff --apply-patches failed (exit {code}), so the diff is one of the \
+             generated debian/patches/debian-changes, which is harder to read"
+        );
+    }
+    Ok(code == 1)
 }
 
 /// The version an upload replaces, and its `.dsc`: the newest of the

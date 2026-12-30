@@ -1123,6 +1123,9 @@ Like `rpmbuild`'s build stages, `--stage` selects what to run
     in `debian/changelog` that was in the archive (a cancelled NMU
     wasn't), fetched from snapshot.debian.org with `debsnap`. It is
     written beside the repository as `<package>-<version>-nmu.diff`.
+    For a package that keeps its changes in git
+    (`single-debian-patch`), the diff shows the changed files
+    themselves, not the generated `debian-changes` patch.
     When `debsnap` fails, the `.dsc` of the version before, beside the
     repository, is used, unless it was an NMU too, which may have been
     cancelled. When no diff can be made, a note says why, and only a bug
