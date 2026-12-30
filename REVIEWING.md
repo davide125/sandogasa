@@ -36,6 +36,10 @@ has the release procedure itself.
    `main` if needed and pushes its exact head commit, which keeps each
    commit's author, hash and signature. The maintainer comments on the
    pull request before force-pushing a contributor's branch.
+   Several approved pull requests can be stacked: rebase each onto the
+   one before it, push them all, and land them in that order, each once
+   its own checks and those of every one below it have passed. Nothing
+   else goes to `main` until the last is in.
 
 ## What a review checks
 
