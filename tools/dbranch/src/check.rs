@@ -1339,6 +1339,9 @@ pub struct CheckOptions {
     pub debs: Vec<std::path::PathBuf>,
     /// Emit the findings as JSON instead of prose.
     pub json: bool,
+    /// Also compare the orig tarball with upstream's git, which needs
+    /// the network.
+    pub orig: bool,
     /// Policy's upgrading checklist, in reStructuredText; `None` reads
     /// the installed one ([`crate::policychecklist::INSTALLED`]).
     pub policy_checklist: Option<std::path::PathBuf>,
@@ -1370,6 +1373,9 @@ pub fn run(opts: &CheckOptions, ui: &crate::ui::Ui) -> Result<Vec<Finding>, Stri
     }
     if opts.archive {
         sandogasa_cli::require_tools(&crate::archivecheck::TOOLS)?;
+    }
+    if opts.orig {
+        sandogasa_cli::require_tools(&crate::origcompare::TOOLS)?;
     }
 
     ui.step("Read the changelog and the source's own version");
@@ -1598,11 +1604,26 @@ pub fn run(opts: &CheckOptions, ui: &crate::ui::Ui) -> Result<Vec<Finding>, Stri
             &mut findings,
         ),
         false => Ok(()),
-    };
+    }
+    .map_err(|why| format!("not fully compared with the archive: {why}"));
+    let orig = match opts.orig {
+        true => crate::origcompare::run(
+            ui,
+            &opts.repo,
+            &header.package,
+            &header.version,
+            &mut findings,
+        ),
+        false => Ok(()),
+    }
+    .map_err(|why| format!("orig tarball not compared with upstream's git: {why}"));
 
     report(&findings, opts.json);
-    compared.map_err(|why| format!("not fully compared with the archive: {why}"))?;
-    Ok(findings)
+    match (compared, orig) {
+        (Err(archive), Err(orig)) => Err(format!("{archive}\n{orig}")),
+        (Err(why), _) | (_, Err(why)) => Err(why),
+        _ => Ok(findings),
+    }
 }
 
 /// A tool that checks `debian/copyright`, and how to run and read it.
@@ -4065,6 +4086,7 @@ mod tests {
         let opts = CheckOptions {
             policy_checklist: None,
             archive: false,
+            orig: false,
             repo: dir.path().to_path_buf(),
             debs: Vec::new(),
             json: false,
@@ -4090,6 +4112,7 @@ mod tests {
         let opts = CheckOptions {
             policy_checklist: None,
             archive: false,
+            orig: false,
             repo: dir.path().to_path_buf(),
             debs: Vec::new(),
             json: false,
@@ -4108,6 +4131,7 @@ mod tests {
         let opts = CheckOptions {
             policy_checklist: None,
             archive: false,
+            orig: false,
             repo: dir.path().to_path_buf(),
             debs: Vec::new(),
             json: false,
@@ -4601,6 +4625,7 @@ mod tests {
         let opts = CheckOptions {
             policy_checklist: None,
             archive: false,
+            orig: false,
             repo: dir.path().to_path_buf(),
             debs: vec![std::path::PathBuf::from("definitely-not-here.deb")],
             json: false,

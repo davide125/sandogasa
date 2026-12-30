@@ -1672,6 +1672,27 @@ them before they were looked up.
   - Tried on `anacron`: at 2.3-46 the list has the commit with the
     backdoor, +1680 lines in 11 files by an author with no earlier
     commit (2026-12-30).
+- **The orig tarball's differences from git are listed, not judged**
+  (`origcompare.rs`, #462). Tried on seven packages (2026-12-30): four
+  tarballs were the same as `git archive` of the tag, `jq` and `xz-utils`
+  had about 170 files more, and `libkdumpfile` had no tag where it was
+  looked for.
+  - Files a build runs or compiles are named one by one, as the altered
+    `build-to-host.m4` of the xz backdoor was such a file. The list alone
+    would not have given it away: a sound xz tarball has 16 `.m4` files
+    that git lacks.
+  - The tag is read into a temporary bare repository and archived there,
+    so that `export-ignore` applies as on a forge, but no filter such as
+    git-lfs.
+  - A URL from `debian/upstream/metadata` has to be `https`, `http` or
+    `git`: the package may be someone else's.
+  - gbp's `upstream/1.0` is left out when looking for the tag: it holds
+    the import of the tarball itself, so comparing with it would always
+    find the two the same.
+  - The remote is given to git by name, as its URL can have a token in
+    it.
+  - A snapshot has no tag, and one of the release before it would be the
+    wrong thing to compare with, so it is an error.
 - **An unpacked VCS tree records its upstream version nowhere.**
   There is no file to read it from, which is why the version check
   needs a `.deb` to compare the changelog against, and why the

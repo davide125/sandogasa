@@ -113,6 +113,17 @@ and EPEL both end their releases so. `Origin::docs` gives where the
 project is documented: the SIG's page under <https://sigs.centos.org/>,
 or EPEL's documentation.
 
+### dbranch check --orig compares the orig tarball with upstream's git
+
+Whoever prepares or sponsors a new upstream version had to compare the
+orig tarball with upstream's git by hand: a file that is only in the
+tarball is one that nobody has read, which is how the xz backdoor was
+started. `dbranch check --orig` lists what differs from the release's
+tag. Files a build runs or compiles, such as `configure`, `.m4` and `.c`
+files, are named, and others are counted by directory. Many tarballs differ for good
+reasons, so it gives no verdict. It needs `bsdtar` and the network
+(Resolves #462).
+
 ### dbranch update says how to publish a restored import at the end
 
 When `dbranch update` restored a missing upstream import, it said right

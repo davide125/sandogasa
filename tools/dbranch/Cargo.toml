@@ -18,6 +18,7 @@ anstream = { workspace = true }
 anstyle = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
+sandogasa-archive = { workspace = true }
 # No `tls` feature: dbranch shells out to the Debian tools and makes
 # no HTTP requests. Shedding ring's C and assembly with it is what
 # lets the release build target musl with no C toolchain.

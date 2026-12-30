@@ -25,6 +25,7 @@ pub mod host;
 mod lookup;
 pub mod newqueue;
 pub mod nmu;
+pub mod origcompare;
 pub mod plan;
 pub mod policychecklist;
 pub mod rebuild;

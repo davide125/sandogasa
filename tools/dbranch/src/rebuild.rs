@@ -5395,6 +5395,7 @@ fn check_before_new(
     ui.show_command(&check_argv(&debs));
     let opts = crate::check::CheckOptions {
         archive: false,
+        orig: false,
         repo: repo.to_path_buf(),
         debs,
         json: false,
@@ -7143,7 +7144,7 @@ fn resolve_changelog(repo: &Path) -> Result<(), Box<dyn std::error::Error>> {
 /// `.orig.tar.gz.aside` does not count. The repo path is canonicalized
 /// first: dbranch runs with `-C .` by default, and the parent of a
 /// bare `.` is nothing.
-fn orig_tarball(repo: &Path, package: &str, upstream_version: &str) -> Option<PathBuf> {
+pub(crate) fn orig_tarball(repo: &Path, package: &str, upstream_version: &str) -> Option<PathBuf> {
     let prefix = format!("{package}_{upstream_version}.orig.tar.");
     let repo = repo.canonicalize().ok()?;
     std::fs::read_dir(repo.parent()?)

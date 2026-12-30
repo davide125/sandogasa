@@ -198,7 +198,7 @@ stages you run need:
 ```
 dbranch autopkgtest [-C <dir>] --deb <file>... [--dry-run] [--explain]
 dbranch check [-C <dir>] [--archive] [--deb <file>...] [--json]
-    [--dry-run] [--explain]
+    [--orig] [--dry-run] [--explain]
 dbranch clone <url> [<dir>] [--upstream-version <v>]
     [--debian-branch <branch>] [--upstream-remote <name>]
     [--from-upstream-packaging | --fresh]
@@ -341,6 +341,22 @@ Nothing is changed, here or on the remote. It needs `rmadison`
 (devscripts), `curl` and, for the tarballs, `pristine-tar`. When a
 look-up fails, the findings so far are printed and the exit status is
 non-zero.
+
+`--orig` compares the files of the orig tarball next to the repository
+with upstream's git, at the tag of the same release, before an upload or
+when sponsoring one. It lists each file that differs, then what only the
+tarball has: files a build runs or compiles, such as `configure`, an
+`.m4` or a `.c` file, by name, and the others by directory. Files in a directory that is a
+submodule in git are counted, not compared. What only git has comes last.
+Many release tarballs differ from git, so the finding is a note, without
+a verdict. Upstream's repository is the remote `upstream` or, without
+one, the `Repository` in `debian/upstream/metadata`. The tag is the one
+that reads as the packaged version, such as `v1.0` or `foo-1.0`; if
+several do, set gbp's `upstream-vcs-tag`. A tag gbp made on import, such
+as `upstream/1.0`, doesn't count. Only the main tarball is
+compared. When the tarball, the repository or the tag can't be found, the
+exit status is non-zero. It needs `bsdtar` (`libarchive-tools`) and the
+network, and runs nothing from either side.
 
 When `Standards-Version` is older than Debian Policy, `check` lists what
 changed since, which Policy asks to be reviewed before the field is

@@ -433,6 +433,16 @@ const TABLE: &[(&str, &[Citation])] = &[
     ),
     ("no-program-test", &[DEP8, DEVREF_TESTING]),
     ("on-patch-queue-branch", &[GBP_PQ]),
+    (
+        "orig-differs-from-git",
+        &[
+            DEVREF_SPONSOR_NEW,
+            cite(Source::Practice {
+                why: "upstream's git is what people read, and a file that is \
+                      only in the tarball can carry what nobody has seen",
+            }),
+        ],
+    ),
     ("patch-does-not-apply", &[DPKG_SOURCE_QUILT, DEVREF_PATCHES]),
     ("patch-has-fuzz", &[DPKG_SOURCE_QUILT]),
     (
@@ -549,6 +559,7 @@ mod tests {
             include_str!("copyright.rs"),
             include_str!("policychecklist.rs"),
             include_str!("directchanges.rs"),
+            include_str!("origcompare.rs"),
             include_str!("singlepatch.rs"),
         ];
         let code: String = sources

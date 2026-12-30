@@ -51,7 +51,7 @@ Run in this package working directory
 \fB\-h\fR, \fB\-\-help\fR
 Print help (see a summary with \*(Aq\-h\*(Aq)
 .SS dbranch check
-\fBdbranch check\fR [\fB\-\-archive\fR] [\fB\-\-deb\fR] [\fB\-\-dry\-run\fR] [\fB\-\-explain\fR] [\fB\-\-json\fR] [\fB\-\-policy\-checklist\fR] [\fB\-C\fR|\fB\-\-repo\fR] [\fB\-h\fR|\fB\-\-help\fR]
+\fBdbranch check\fR [\fB\-\-archive\fR] [\fB\-\-deb\fR] [\fB\-\-dry\-run\fR] [\fB\-\-explain\fR] [\fB\-\-json\fR] [\fB\-\-orig\fR] [\fB\-\-policy\-checklist\fR] [\fB\-C\fR|\fB\-\-repo\fR] [\fB\-h\fR|\fB\-\-help\fR]
 .PP
 Check packaging files instead of trusting them. debian/ is often
 adopted rather than written \-\- from upstream, from an older release,
@@ -66,6 +66,8 @@ reaches a package, and whether the programs it installs actually run
 Give \-\-archive to check that the packaging remote still has what the
 version in unstable was made from: its tags, and pristine\-tar entries
 that give the archive\*(Aqs orig tarballs.
+Give \-\-orig to list how the orig tarball differs from upstream\*(Aqs git at
+the release\*(Aqs tag.
 Writes nothing. Exits non\-zero when something would block a sponsor.
 .TP
 \fB\-\-archive\fR
@@ -82,6 +84,9 @@ Run, but narrate each step + command first (follow along)
 .TP
 \fB\-\-json\fR
 Print findings as JSON
+.TP
+\fB\-\-orig\fR
+Also compare the orig tarball with upstream\*(Aqs git (needs the network)
 .TP
 \fB\-\-policy\-checklist\fR \fI<FILE>\fR
 Policy\*(Aqs upgrading\-checklist.rst (default: the installed debian\-policy\*(Aqs)

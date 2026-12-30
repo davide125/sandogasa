@@ -92,6 +92,8 @@ reaches a package, and whether the programs it installs actually run
 Give --archive to check that the packaging remote still has what the
 version in unstable was made from: its tags, and pristine-tar entries
 that give the archive's orig tarballs.
+Give --orig to list how the orig tarball differs from upstream's git at
+the release's tag.
 Writes nothing. Exits non-zero when something would block a sponsor.")]
     Check {
         /// Also check that the packaging remote has what the version in
@@ -115,6 +117,11 @@ Writes nothing. Exits non-zero when something would block a sponsor.")]
         /// Print findings as JSON.
         #[arg(long, conflicts_with = "dry_run")]
         json: bool,
+
+        /// Also compare the orig tarball with upstream's git (needs the
+        /// network).
+        #[arg(long)]
+        orig: bool,
 
         /// Policy's upgrading-checklist.rst (default: the installed
         /// debian-policy's).
@@ -853,6 +860,7 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             repo,
             deb,
             json,
+            orig,
             policy_checklist,
             dry_run,
             explain,
@@ -871,6 +879,7 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 repo,
                 debs: absolute_debs(deb),
                 json,
+                orig,
                 policy_checklist,
             };
             let findings = dbranch::check::run(&opts, &ui)?;

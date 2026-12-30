@@ -855,19 +855,19 @@ fn audit_result(json: &str, package: &Package) -> Result<Option<AuditResult>, St
 }
 
 /// What a command printed, or an error naming it when it failed.
-fn query(ui: &Ui, argv: &[String], cwd: &Path) -> Result<String, String> {
+pub(crate) fn query(ui: &Ui, argv: &[String], cwd: &Path) -> Result<String, String> {
     match query_harmless(ui, argv, cwd) {
         Ok((0, out, _)) => Ok(out),
         Ok((code, _, err)) => Err(format!(
             "{} failed (exit {code}): {}",
-            argv.join(" "),
+            printable(&argv.join(" ")),
             printable(err.trim())
         )),
         Err(e) => Err(format!("could not run {}: {e}", argv[0])),
     }
 }
 
-fn argv(words: &[&str]) -> Vec<String> {
+pub(crate) fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| word.to_string()).collect()
 }
 
