@@ -321,7 +321,6 @@ dependencies = [
  "chrono",
  "clap",
  "dirs",
- "reqwest",
  "sandogasa-build",
  "sandogasa-cbs",
  "sandogasa-cli",

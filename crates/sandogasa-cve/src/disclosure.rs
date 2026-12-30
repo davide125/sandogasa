@@ -219,6 +219,20 @@ fn redhat_record(json: &str, now: DateTime<Utc>) -> Option<Record> {
     })
 }
 
+/// Whether `text`, sent with a 404, is Red Hat's word that it has no
+/// record: the message `Not Found`. Its server sends that object as a
+/// JSON string (`"{\"message\":\"Not Found\"}"`), and is taken at its
+/// word without the quoting too. A proxy's page is not it, and nor is
+/// the answer for a path the server does not have.
+fn redhat_has_none(text: &str) -> bool {
+    let parse = |t: &str| serde_json::from_str::<serde_json::Value>(t).ok();
+    let said = match parse(text) {
+        Some(serde_json::Value::String(inner)) => parse(&inner),
+        said => said,
+    };
+    said.is_some_and(|v| v["message"] == "Not Found")
+}
+
 /// What cve.org's answer for a CVE says: published when it is a record,
 /// whatever its state. A record its CNA has since rejected was
 /// published all the same, and NVD's count includes it too.
@@ -264,7 +278,10 @@ async fn redhat_answer(
                 None => Err(Failure::NotAnAnswer(200)),
             }
         }
-        404 => Ok(None),
+        404 => match redhat_has_none(&resp.text().await.map_err(Failure::Unread)?) {
+            true => Ok(None),
+            false => Err(Failure::NotAnAnswer(404)),
+        },
         other => Err(Failure::Status(other)),
     }
 }
@@ -323,8 +340,10 @@ async fn nvd_answer(
             let text = resp.text().await.map_err(Failure::Unread)?;
             nvd_record(&text).ok_or(Failure::NotAnAnswer(200))
         }
-        // NVD answers 404 for an id it has never heard of.
-        404 => Ok(Record::Missing),
+        // NVD counts no records (`totalResults` 0) for a CVE it does not
+        // have. Its 404 says something else is wrong: an id that is
+        // none, a path that moved, or a proxy that answers for it.
+        404 => Err(Failure::NotAnAnswer(404)),
         other => Err(Failure::Status(other)),
     }
 }
@@ -366,6 +385,26 @@ mod tests {
 
     fn at(s: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    /// Red Hat's body for a CVE it has no record of, as its server sent
+    /// it on 2026-12-30.
+    const NOT_FOUND: &str = r#""{\"message\":\"Not Found\"}""#;
+
+    #[test]
+    fn red_hat_has_no_record_only_in_its_own_words() {
+        assert!(redhat_has_none(NOT_FOUND));
+        assert!(redhat_has_none(r#"{"message": "Not Found"}"#));
+        for other in [
+            // What it answers for a path it does not have.
+            r#"{"status":404,"error":"Not Found","path":"(unknown)"}"#,
+            r#"{"message": "Too busy"}"#,
+            r#""Not Found""#,
+            "<html>not found</html>",
+            "",
+        ] {
+            assert!(!redhat_has_none(other), "{other}");
+        }
     }
 
     #[test]
@@ -454,7 +493,7 @@ mod tests {
         let redhat = rt.block_on(MockServer::start());
         rt.block_on(
             Mock::given(method("GET"))
-                .respond_with(ResponseTemplate::new(404))
+                .respond_with(ResponseTemplate::new(404).set_body_string(NOT_FOUND))
                 .mount(&redhat),
         );
         let publishers = Endpoints::default()
@@ -535,18 +574,20 @@ mod tests {
                     200,
                     r#"{"public_date": "2999-01-01T00:00:00Z"}"#,
                 ),
-                ("CVE-2026-3", 404, ""),
-                ("CVE-2026-4", 404, ""),
+                ("CVE-2026-3", 404, NOT_FOUND),
+                ("CVE-2026-4", 404, NOT_FOUND),
                 ("CVE-2026-5", 503, ""),
-                ("CVE-2026-6", 404, ""),
-                ("CVE-2026-7", 404, ""),
-                ("CVE-2026-8", 404, ""),
-                ("CVE-2026-9", 404, ""),
-                ("CVE-2026-10", 404, ""),
-                ("CVE-2026-11", 404, ""),
-                ("CVE-2026-12", 404, ""),
+                ("CVE-2026-6", 404, NOT_FOUND),
+                ("CVE-2026-7", 404, NOT_FOUND),
+                ("CVE-2026-8", 404, NOT_FOUND),
+                ("CVE-2026-9", 404, NOT_FOUND),
+                ("CVE-2026-10", 404, NOT_FOUND),
+                ("CVE-2026-11", 404, NOT_FOUND),
+                ("CVE-2026-12", 404, NOT_FOUND),
                 ("CVE-2026-13", 200, "<html>busy</html>"),
-                ("CVE-2026-14", 404, ""),
+                ("CVE-2026-15", 404, "<html>not found</html>"),
+                ("CVE-2026-16", 404, NOT_FOUND),
+                ("CVE-2026-14", 404, NOT_FOUND),
             ] {
                 Mock::given(method("GET"))
                     .and(path(rh(cve)))
@@ -573,6 +614,7 @@ mod tests {
                 ("CVE-2026-11", 200, "<html>busy</html>".to_string()),
                 ("CVE-2026-12", 404, "<html>not found</html>".to_string()),
                 ("CVE-2026-14", 503, String::new()),
+                ("CVE-2026-16", 503, String::new()),
             ] {
                 Mock::given(method("GET"))
                     .and(path(format!("/api/cve/{cve}")))
@@ -581,8 +623,9 @@ mod tests {
                     .await;
             }
             // NVD is asked only for the CVEs cve.org gave no answer on:
-            // nothing is mounted for the others, and an unmounted path
-            // answers 404, which would read as "not public".
+            // nothing is mounted for the others. Nor is anything for
+            // CVE-2026-16, and an unmounted path answers 404, as a
+            // path that moved does.
             for (cve, status, total) in [
                 ("CVE-2026-6", 200, 1),
                 ("CVE-2026-7", 200, 0),
@@ -727,6 +770,31 @@ mod tests {
                 .to_string()
                 .ends_with(", and NVD's answer for CVE-2026-14 is not a record"),
             "{nvd_page}"
+        );
+        // A 404 is Red Hat's word that it has no record only in its own
+        // words, and is never NVD's.
+        let redhat_404 = asked("CVE-2026-15").unwrap_err();
+        assert!(
+            matches!(
+                &redhat_404,
+                Error::RedHat {
+                    why: Failure::NotAnAnswer(404),
+                    ..
+                }
+            ),
+            "{redhat_404:?}"
+        );
+        let nvd_404 = asked("CVE-2026-16").unwrap_err();
+        assert!(
+            matches!(
+                &nvd_404,
+                Error::CveOrgAndNvd {
+                    cveorg: Failure::Status(503),
+                    nvd: Failure::NotAnAnswer(404),
+                    ..
+                }
+            ),
+            "{nvd_404:?}"
         );
         let not_its_404 = asked("CVE-2026-12").unwrap_err();
         assert!(

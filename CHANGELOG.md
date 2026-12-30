@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### cpu-sig-tracker sync-updates gets past a CVE source that is stuck
+
+`cpu-sig-tracker sync-updates` stopped for good, without a word, when a
+service it asks whether a CVE is public accepted the connection and
+never answered. It also took any 404 from Red Hat or NVD as "no record
+of this CVE". With cve.org down and a proxy's error page in place of
+NVD's answer, it left out the update for a published CVE, and only
+`--verbose` said so.
+
+A service now has 30 seconds to answer, and is asked four times. When
+cve.org doesn't answer, NVD is asked instead. Red Hat is asked first
+about every CVE, so when it can't be reached, the updates that fix one
+are left out of the run with a warning, without waiting for it again.
+The tool also says when it starts checking the CVEs.
+
+A 404 counts as "no record" only with Red Hat's own message. One from
+NVD is a failure, which gives a warning: NVD answers 200 with a count of
+0 for a CVE it does not have. `sandogasa-cve`'s `disclosure::record`
+returns it as `Failure::NotAnAnswer` (Fixes #456).
+
 ### hs-relmon changes GitLab issues only with --apply (breaking CLI)
 
 `hs-relmon check-manifest` filed, updated and closed the packages'

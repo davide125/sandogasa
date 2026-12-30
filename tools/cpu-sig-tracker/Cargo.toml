@@ -12,7 +12,6 @@ repository.workspace = true
 chrono = { workspace = true }
 clap = { workspace = true }
 dirs = { workspace = true }
-reqwest = { workspace = true }
 sandogasa-cbs = { workspace = true }
 sandogasa-cli = { workspace = true, features = ["explain", "http"] }
 sandogasa-config = { workspace = true }

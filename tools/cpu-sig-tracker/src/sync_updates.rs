@@ -26,6 +26,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use sandogasa_cve::disclosure;
+
 use crate::file_issue::TYPE_LABELS;
 use crate::gitlab;
 use crate::utils::{gitlab_base, jira_base};
@@ -305,6 +307,54 @@ fn run_inner(args: &SyncUpdatesArgs) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// How long a source may take to say whether a CVE is public. One that
+/// is stuck is asked four times before it is given up on, so the usual
+/// two minutes would be eight.
+const CVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// What the sources said of each CVE this run, each asked about once:
+/// several releases' updates fix the same one.
+#[derive(Default)]
+struct Disclosed {
+    said: std::collections::HashMap<String, Result<disclosure::Record, String>>,
+    /// Red Hat's data could not be reached, retries included. It is
+    /// asked first about every CVE, so none can be answered after that,
+    /// and trying each would wait as long again.
+    redhat_down: bool,
+}
+
+impl Disclosed {
+    /// The answer for `cve`, from `ask` unless it is known already.
+    fn answer(
+        &mut self,
+        cve: &str,
+        ask: impl FnOnce(&str) -> Result<disclosure::Record, disclosure::Error>,
+    ) -> Result<disclosure::Record, String> {
+        if let Some(said) = self.said.get(cve) {
+            return said.clone();
+        }
+        if self.redhat_down {
+            return Err(format!(
+                "not asked about {cve}, as Red Hat's security data could not be reached"
+            ));
+        }
+        if self.said.is_empty() {
+            eprintln!("Checking that the CVEs the updates fix are public…");
+        }
+        let said = ask(cve);
+        self.redhat_down = matches!(
+            &said,
+            Err(disclosure::Error::RedHat {
+                why: disclosure::Failure::Unreachable(_),
+                ..
+            })
+        );
+        let said = said.map_err(|e| e.to_string());
+        self.said.insert(cve.to_string(), said.clone());
+        said
+    }
+}
+
 /// Every release's updates, read from GitLab, CBS Koji and Jira.
 fn gather(verbose: bool) -> Result<Vec<Section>, Box<dyn std::error::Error>> {
     // Anonymous on purpose: a confidential issue is then never listed.
@@ -324,19 +374,14 @@ fn gather(verbose: bool) -> Result<Vec<Section>, Box<dyn std::error::Error>> {
 
     let runtime = sandogasa_cli::runtime::runtime()?;
     let jira = sandogasa_jira::JiraClient::new(&jira_base());
-    let http = reqwest::Client::builder()
-        .user_agent(concat!(
-            env!("CARGO_PKG_NAME"),
-            "/",
-            env!("CARGO_PKG_VERSION")
-        ))
-        .build()?;
-    // A CVE's answer, once per run: several releases' updates fix the
-    // same one.
-    let mut disclosed: std::collections::HashMap<
-        String,
-        Result<sandogasa_cve::disclosure::Record, String>,
-    > = Default::default();
+    let http = sandogasa_cli::http::builder(concat!(
+        env!("CARGO_PKG_NAME"),
+        "/",
+        env!("CARGO_PKG_VERSION")
+    ))
+    .timeout(CVE_TIMEOUT)
+    .build()?;
+    let mut disclosed = Disclosed::default();
     let mut out = Vec::new();
     for release in releases {
         let built = builds(&release, verbose);
@@ -360,31 +405,22 @@ fn gather(verbose: bool) -> Result<Vec<Section>, Box<dyn std::error::Error>> {
             // answer keeps the update out of this run.
             let mut public = true;
             for cve in &cves {
-                let answer = match disclosed.get(cve) {
-                    Some(a) => a.clone(),
-                    None => {
-                        if verbose {
-                            eprintln!("[cpu-sig-tracker] checking {cve} is disclosed");
-                        }
-                        let a = runtime
-                            .block_on(sandogasa_cve::disclosure::record(
-                                &http,
-                                cve,
-                                &crate::jira_issue::cve_endpoints(),
-                            ))
-                            .map_err(|e| e.to_string());
-                        disclosed.insert(cve.clone(), a.clone());
-                        a
+                let answer = disclosed.answer(cve, |cve| {
+                    if verbose {
+                        eprintln!("[cpu-sig-tracker] checking {cve} is disclosed");
                     }
-                };
+                    runtime.block_on(disclosure::record(
+                        &http,
+                        cve,
+                        &crate::jira_issue::cve_endpoints(),
+                    ))
+                });
                 match answer {
                     Ok(said) if said.is_public() => {}
                     Ok(said) => {
                         if verbose {
                             let why = match said {
-                                sandogasa_cve::disclosure::Record::Missing => {
-                                    "no source has a record of it yet"
-                                }
+                                disclosure::Record::Missing => "no source has a record of it yet",
                                 _ => "it is not disclosed yet",
                             };
                             eprintln!(
@@ -527,6 +563,74 @@ fn builds(release: &str, verbose: bool) -> BTreeMap<String, (String, Stage)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cve_is_asked_about_once_a_run() {
+        use disclosure::{Error, Failure, Record};
+        let mut disclosed = Disclosed::default();
+        let first = disclosed.answer("CVE-1", |_| Ok(Record::Public));
+        assert_eq!(first, Ok(Record::Public));
+        let again = disclosed.answer("CVE-1", |_| panic!("asked again"));
+        assert_eq!(again, Ok(Record::Public));
+        // An answer Red Hat's server gave, though no use, is no reason
+        // to stop asking it about others. Nor is it asked again.
+        let busy = |cve: &str| {
+            Err(Error::RedHat {
+                cve: cve.to_string(),
+                why: Failure::Status(503),
+            })
+        };
+        let said = "Red Hat's security data answered HTTP 503 for CVE-2".to_string();
+        assert_eq!(disclosed.answer("CVE-2", busy), Err(said.clone()));
+        assert_eq!(disclosed.answer("CVE-2", |_| panic!()), Err(said));
+        let next = disclosed.answer("CVE-3", |_| Ok(Record::Missing));
+        assert_eq!(next, Ok(Record::Missing));
+    }
+
+    /// A Red Hat that is stuck is waited for once, not for every CVE.
+    #[test]
+    fn no_cve_is_asked_about_once_red_hat_cannot_be_reached() {
+        use disclosure::{Error, Failure, Record};
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = runtime.block_on(wiremock::MockServer::start());
+        runtime.block_on(
+            wiremock::Mock::given(wiremock::matchers::any())
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200)
+                        .set_delay(std::time::Duration::from_secs(30)),
+                )
+                .mount(&server),
+        );
+        let http = sandogasa_cli::http::builder("test")
+            .timeout(std::time::Duration::from_millis(50))
+            .build()
+            .unwrap();
+        let mut disclosed = Disclosed::default();
+        let known = disclosed.answer("CVE-1", |_| Ok(Record::Public));
+        assert_eq!(known, Ok(Record::Public));
+        let stuck = disclosed.answer("CVE-2", |cve| {
+            let e = runtime
+                .block_on(async { http.get(server.uri()).send().await })
+                .unwrap_err();
+            assert!(e.is_timeout(), "{e:?}");
+            Err(Error::RedHat {
+                cve: cve.to_string(),
+                why: Failure::Unreachable(e),
+            })
+        });
+        let stuck = stuck.unwrap_err();
+        assert!(
+            stuck.starts_with("cannot reach Red Hat's security data for CVE-2: "),
+            "{stuck}"
+        );
+        let after = disclosed.answer("CVE-3", |_| panic!("asked after Red Hat was given up on"));
+        assert_eq!(
+            after.unwrap_err(),
+            "not asked about CVE-3, as Red Hat's security data could not be reached"
+        );
+        // What was answered before still holds.
+        assert_eq!(disclosed.answer("CVE-1", |_| panic!()), known);
+    }
 
     #[test]
     fn an_issues_cves_leave_out_those_it_does_not_fix() {
@@ -763,7 +867,7 @@ mod tests {
             .await;
         Mock::given(method("GET"))
             .and(path("/hydra/rest/securitydata/cve/CVE-2026-22222.json"))
-            .respond_with(ResponseTemplate::new(404))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({"message": "Not Found"})))
             .mount(server)
             .await;
         // Reserved, not published: cve.org has no record of it, and
