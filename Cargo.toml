@@ -108,7 +108,7 @@ github-release = "announce"
 # Build dbranch alone rather than the default `cargo build
 # --workspace`. A workspace build unifies features across all sixteen
 # tools, which would switch sandogasa-cli's `tls` feature on and link
-# ring into dbranch after all — and ring compiles C, which is the one
+# aws-lc-rs into dbranch after all — and it compiles C, which is the one
 # thing that would make a musl target need a C toolchain on the runner.
 # Building the one app we ship keeps its dependency tree pure Rust.
 precise-builds = true
@@ -148,7 +148,7 @@ quick-xml = "0.42"
 rayon = "1"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "query", "rustls-no-provider", "http2"] }
 rpassword = "7"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "logging", "prefer-post-quantum", "std", "tls12"] }
 schemars = { version = "1", features = ["chrono04"] }
 sandogasa-archive = { version = "0.29", path = "crates/sandogasa-archive" }
 sandogasa-bodhi = { version = "0.29", path = "crates/sandogasa-bodhi" }

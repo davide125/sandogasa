@@ -240,17 +240,20 @@ pub fn init() {
     install_crypto_provider();
 }
 
-/// Install the ring-based rustls [`CryptoProvider`] as the process
+/// Install the `aws-lc-rs` rustls [`CryptoProvider`] as the process
 /// default.
 ///
-/// We build reqwest with the `rustls-no-provider` feature to keep
-/// `aws-lc-rs` — reqwest 0.13's default provider, which is not
-/// packaged in Fedora — out of the dependency tree. That leaves
-/// rustls with no compiled-in default provider, so one must be
-/// registered at runtime before the first HTTPS request or reqwest
-/// panics with "No provider set". `ring` is statically linked into
-/// the binary (a build-time dependency only); this just points
-/// rustls at it.
+/// We build reqwest with the `rustls-no-provider` feature, so that this
+/// crate alone picks the provider. That leaves reqwest with none, so
+/// one must be registered at runtime before the first HTTPS request or
+/// reqwest panics with "No provider set"; this just points rustls at
+/// it. The C library beneath it, AWS-LC, is built and statically linked
+/// into the binary, unless the build finds a copy of AWS-LC installed
+/// (`AWS_LC_SYS_USE_SYSTEM=0` rules that out).
+///
+/// It offers a post-quantum key exchange first (rustls's
+/// `prefer-post-quantum` feature), and the classical ones to a server
+/// that has none.
 ///
 /// Idempotent: the underlying `install_default` only takes effect
 /// on the first call and reports an error on subsequent ones, which
@@ -259,7 +262,7 @@ pub fn init() {
 /// [`CryptoProvider`]: rustls::crypto::CryptoProvider
 #[cfg(feature = "tls")]
 pub fn install_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// Environment variable that, when set to a non-empty value,
@@ -561,6 +564,18 @@ fn confirm_each_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The provider registered offers a post-quantum key exchange
+    /// first, and a classical one for a server without it (#448).
+    #[cfg(feature = "tls")]
+    #[test]
+    fn the_crypto_provider_prefers_a_post_quantum_key_exchange() {
+        install_crypto_provider();
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        let groups: Vec<_> = provider.kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(groups[0], rustls::NamedGroup::X25519MLKEM768, "{groups:?}");
+        assert!(groups.contains(&rustls::NamedGroup::X25519), "{groups:?}");
+    }
 
     /// `config --token` asks only about the hosts given, so it is not
     /// taken with `--all`; a token named is asked for again, and one

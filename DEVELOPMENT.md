@@ -320,13 +320,13 @@ nothing.
 **`precise-builds = true` is load-bearing; do not remove it as an
 optimization.** cargo-dist defaults to `cargo build --workspace`, which
 unifies features across every tool and switches `sandogasa-cli`'s `tls`
-feature back on, linking `ring` into `dbranch` after all. `ring` compiles
+feature back on, linking `aws-lc-rs` into `dbranch` after all. It compiles
 C, and on a musl target `cc` insists on a compiler named
 `<arch>-linux-musl-gcc` while Debian's `musl-tools` installs only
 `musl-gcc` — and it does not fall back, so the build fails with
 `ToolNotFound` even with `musl-gcc` on `PATH`. Building the one app that
 ships keeps its tree pure Rust and the runner free of a C toolchain.
-`cargo tree -p dbranch -e normal` finding no `ring` is the check.
+`cargo tree -p dbranch -e normal` finding no `aws-lc-rs` is the check.
 
 `.github/workflows/release.yml` is generated: change
 `[workspace.metadata.dist]` and run `dist generate`, never edit the YAML.

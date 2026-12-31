@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### TLS uses aws-lc-rs instead of ring, with post-quantum key exchange
+
+Building 0.29.2 on Fedora rawhide warns that `rustls`'s support for
+`ring` is deprecated, as it has no post-quantum algorithms. The tools
+that talk to a web service now encrypt with `aws-lc-rs`, and offer a
+post-quantum key exchange (X25519MLKEM768) first, so that traffic
+recorded today can't be decrypted by a quantum computer later. A server
+without it gets a classical one, as before.
+
+`ring` was used because `aws-lc-rs` wasn't packaged in Fedora. It now is,
+as in EPEL 9 and 10 and in Debian testing. Building needs a C compiler,
+as with `ring`, and no `cmake` by default. `rustls` has to be 0.23.46 or
+later, the first with the fixes for RUSTSEC-2026-0346 to 0349. `dbranch`
+still links neither library (Resolves #448).
+
 ### config asks before keeping another email or account for one tool alone (breaking)
 
 When a tool's `config --all` was given another email than the one the
