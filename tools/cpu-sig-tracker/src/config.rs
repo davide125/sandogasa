@@ -71,7 +71,9 @@ pub struct JiraConfig {
 /// is looked for first, and only an entry it does not account for
 /// counts as a token kept without one.
 pub fn jira_email(jira: Option<&JiraConfig>) -> Option<String> {
-    jira.and_then(|j| j.email.clone()).or_else(|| {
+    let own = jira.and_then(|j| j.email.as_deref()).map(str::trim);
+    let own = own.filter(|e| !e.is_empty()).map(str::to_string);
+    own.or_else(|| {
         let shared = sandogasa_config::identity::lookup(
             &sandogasa_config::identity::JIRA_EMAIL,
             &jira_host(),

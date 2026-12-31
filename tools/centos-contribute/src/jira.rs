@@ -104,10 +104,24 @@ pub fn credentials() -> (Option<String>, Option<String>) {
 /// it saves one for the saved account, and the variable goes on naming
 /// the other.
 pub fn other_account() -> Option<(String, String)> {
-    let named = FromEnv::read().email()?.trim().to_string();
+    let named = FromEnv::read().email()?.to_string();
     let own = config_file().load::<Config>().ok().and_then(|c| c.jira);
     let saved = saved_email(&site(), own.as_ref())?.trim().to_string();
     (!named.eq_ignore_ascii_case(&saved)).then_some((named, saved))
+}
+
+/// Why a run has no login, and what gives it one, for a run that
+/// [`login`] found no token for.
+pub fn no_login() -> String {
+    match other_account() {
+        Some((named, saved)) => format!(
+            "no Jira token is found for {named}, the account JIRA_EMAIL names, and the saved \
+             login is for {saved}: set JIRA_TOKEN to {named}'s token, or unset JIRA_EMAIL"
+        ),
+        None => {
+            format!("no Jira login is set up: run `{SET_UP}`, or set JIRA_EMAIL and JIRA_TOKEN")
+        }
+    }
 }
 
 /// A client for [`site`], logged in with `credentials` when they hold

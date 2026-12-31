@@ -651,28 +651,27 @@ fn public(
     let mut login = (found.email, found.token);
     if login.1.is_none() && args.issue.is_empty() {
         if args.file && !interactive {
-            return Err(format!(
-                "--file needs a Jira login: run `{SET_UP}`, or set JIRA_EMAIL and JIRA_TOKEN"
-            ));
+            return Err(format!("--file needs a Jira login: {}", jira::no_login()));
         }
         if interactive && !args.dry_run {
-            match jira::other_account() {
-                // Setting a login up would not give this run one: it
-                // is saved for the saved account.
-                Some((named, saved)) => println!(
-                    "No Jira token is found for {named}, the account JIRA_EMAIL names, and \
-                     the saved login is for {saved}: an issue can be drafted, but not filed. \
-                     To file one, set JIRA_TOKEN to {named}'s token, or unset JIRA_EMAIL."
-                ),
-                None => {
-                    println!("No Jira login is set up: an issue can be drafted, but not filed.");
-                    if ask::yes_no("Set one up now?", true).map_err(|e| e.to_string())? {
-                        match jira::configure(&sandogasa_cli::ConfigArgs::default()) {
-                            Ok(()) => login = jira::credentials(),
-                            Err(e) => eprintln!("warning: {e}; carrying on with a draft"),
-                        }
+            // Not offered when `JIRA_EMAIL` names another account than
+            // the saved one, which a login set up now would be for.
+            if jira::other_account().is_none() {
+                println!("No Jira login is set up: an issue can be drafted, but not filed.");
+                if ask::yes_no("Set one up now?", true).map_err(|e| e.to_string())? {
+                    match jira::configure(&sandogasa_cli::ConfigArgs::default()) {
+                        Ok(()) => login = jira::credentials(),
+                        Err(e) => eprintln!("warning: {e}; carrying on with a draft"),
                     }
                 }
+            }
+            // Asked again, as the login just set up can be for another
+            // account than the variable's too.
+            if login.1.is_none() && jira::other_account().is_some() {
+                println!(
+                    "An issue can be drafted, but not filed: {}.",
+                    jira::no_login()
+                );
             }
         }
     }
@@ -1292,7 +1291,7 @@ fn issue_for(
         return not_filed("--dry-run files nothing");
     }
     if !logged_in {
-        return not_filed(&format!("no Jira login is set up (`{SET_UP}`)"));
+        return not_filed(&jira::no_login());
     }
     if args.yes && args.file && assumed {
         return Err(format!(
@@ -3583,6 +3582,48 @@ mod tests {
         assert_eq!(answers.left(), 0);
         assert!(outcome.draft.is_some());
         assert_eq!(outcome.filed, None);
+        // Nor is it suggested to a run with nobody to ask.
+        let file = RunArgs {
+            file: true,
+            yes: true,
+            ..bugfix()
+        };
+        let err = run(&file, &world.env(false)).unwrap_err();
+        assert_eq!(
+            err,
+            "--file needs a Jira login: no Jira token is found for ci@example.com, the \
+             account JIRA_EMAIL names, and the saved login is for me@example.com: set \
+             JIRA_TOKEN to ci@example.com's token, or unset JIRA_EMAIL"
+        );
+        // A variable of only spaces names no account.
+        let _blank = EnvGuard::new(&[("JIRA_EMAIL", " ")]);
+        let answers = Answers::new(&["n", ""]);
+        run(&bugfix(), &world.env(true)).unwrap();
+        assert_eq!(answers.left(), 0);
+    }
+
+    /// With nothing saved, `config` is offered under any `JIRA_EMAIL`,
+    /// and the login given there can be for another account: the run
+    /// has none then, and says why.
+    #[test]
+    #[serial_test::serial]
+    fn a_login_set_up_for_another_account_than_the_variables_is_not_used() {
+        let world = world(None);
+        world.search(json!([]));
+        let _named = EnvGuard::new(&[("JIRA_EMAIL", "ci@example.com")]);
+        assert!(jira::no_login().starts_with("no Jira login is set up"));
+        // Set up, then the upstream link's question.
+        let answers = Answers::new(&["y", "me@example.com", "tok", ""]);
+        let outcome = run(&bugfix(), &world.env(true)).unwrap();
+        assert_eq!(answers.left(), 0);
+        assert!(outcome.draft.is_some());
+        assert_eq!(outcome.filed, None);
+        assert_eq!(
+            jira::no_login(),
+            "no Jira token is found for ci@example.com, the account JIRA_EMAIL names, and \
+             the saved login is for me@example.com: set JIRA_TOKEN to ci@example.com's \
+             token, or unset JIRA_EMAIL"
+        );
     }
 
     #[test]

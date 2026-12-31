@@ -358,14 +358,16 @@ impl Dirs {
     }
 }
 
-/// The string at `path` in `table`, if there is one and it is not empty.
+/// The string at `path` in `table`, without the spaces around it, if
+/// there is one and anything is left: a keyring entry is stored and
+/// looked up under it, so both have to read a hand-edited file alike.
 fn value_at(table: &toml::Table, path: &[&str]) -> Option<String> {
     let (last, tables) = path.split_last()?;
     let mut t = table;
     for key in tables {
         t = t.get(*key)?.as_table()?;
     }
-    let v = t.get(*last)?.as_str()?;
+    let v = t.get(*last)?.as_str()?.trim();
     (!v.is_empty()).then(|| v.to_string())
 }
 
@@ -645,6 +647,24 @@ mod tests {
             Some("me@example.com")
         );
         assert_eq!(lookup_in(&d, &JIRA_EMAIL, "other.atlassian.net"), None);
+    }
+
+    /// `config` stores a token under the email this gives, and a run
+    /// looks it up under the same one.
+    #[test]
+    fn a_shared_value_edited_by_hand_is_read_without_the_spaces_around_it() {
+        let (_tmp, d) = dirs();
+        write(&d.home, "sandogasa", &shared(" me@example.com "));
+        assert_eq!(
+            lookup_in(&d, &JIRA_EMAIL, HOST).as_deref(),
+            Some("me@example.com")
+        );
+        assert_eq!(
+            choose_in(&d, &JIRA_EMAIL, HOST, "cbspkg", ""),
+            Choice::Offer("me@example.com".into(), Source::Shared)
+        );
+        write(&d.home, "sandogasa", &shared(" "));
+        assert_eq!(lookup_in(&d, &JIRA_EMAIL, HOST), None);
     }
 
     #[test]

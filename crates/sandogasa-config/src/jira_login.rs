@@ -62,18 +62,22 @@ pub enum Unused {
 }
 
 impl FromEnv {
-    /// What the environment holds. An empty variable counts as unset.
+    /// What the environment holds.
     pub fn read() -> Self {
-        let variable = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let variable = |name: &str| std::env::var(name).ok();
         Self::new(variable("JIRA_EMAIL"), variable("JIRA_TOKEN"))
     }
 
-    /// As if `JIRA_EMAIL` and `JIRA_TOKEN` held these.
+    /// As if `JIRA_EMAIL` and `JIRA_TOKEN` held these. An empty one
+    /// counts as unset, and so does an email of only spaces.
     pub fn new(email: Option<String>, token: Option<String>) -> Self {
-        Self { email, token }
+        Self {
+            email: trimmed(email.as_deref()).map(str::to_string),
+            token: token.filter(|t| !t.is_empty()),
+        }
     }
 
-    /// `JIRA_EMAIL`.
+    /// `JIRA_EMAIL`, without the spaces around it.
     pub fn email(&self) -> Option<&str> {
         self.email.as_deref()
     }
@@ -172,7 +176,7 @@ pub fn cloud(
     saved_email: Option<&str>,
     file_token: Option<&str>,
 ) -> Login {
-    let (named, saved_email) = (trimmed(env.email()), trimmed(saved_email));
+    let (named, saved_email) = (env.email(), trimmed(saved_email));
     let off = file_token == Some(OFF);
     let file_token = file_token.filter(|t| !t.is_empty() && !off);
     let mut unused = Vec::new();
@@ -535,16 +539,22 @@ mod tests {
         );
     }
 
-    /// The process's own variables, read as they are: set, empty and
-    /// unset are told apart without changing them.
     #[test]
-    fn the_environment_is_read_with_an_empty_variable_as_unset() {
-        let read = FromEnv::read();
-        let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-        assert_eq!(read.email(), set("JIRA_EMAIL").as_deref());
-        assert_eq!(read.token(), set("JIRA_TOKEN").as_deref());
-        let given = env(Some("me@example.com"), None);
+    fn a_variable_with_nothing_in_it_counts_as_unset() {
+        let given = env(Some(" me@example.com "), Some("tok"));
         assert_eq!(given.email(), Some("me@example.com"));
-        assert_eq!(given.token(), None);
+        assert_eq!(given.token(), Some("tok"));
+        assert_eq!(env(Some(""), Some("")), FromEnv::default());
+        assert_eq!(env(Some("  "), None), FromEnv::default());
+    }
+
+    /// The process's own variables, whatever they hold.
+    #[test]
+    fn the_environment_is_read_from_the_two_variables() {
+        let variable = |name: &str| std::env::var(name).ok();
+        assert_eq!(
+            FromEnv::read(),
+            FromEnv::new(variable("JIRA_EMAIL"), variable("JIRA_TOKEN"))
+        );
     }
 }
