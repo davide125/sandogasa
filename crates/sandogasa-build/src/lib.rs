@@ -26,8 +26,9 @@ use std::process::Command;
 pub const ENV: &str = "SANDOGASA_GIT_DESCRIBE";
 
 /// Run from a tool's `build.rs`: emit `cargo:rustc-env=<ENV>=<git
-/// describe --tags --dirty --always>` when the manifest directory is
-/// inside a git checkout, and the `rerun-if-changed` lines that keep
+/// describe --tags --match v[0-9]* --dirty --always>` when the manifest
+/// directory is inside a git checkout, counting from the last release
+/// and no other tag (`koji-lag-store-2026-10-19`), and the `rerun-if-changed` lines that keep
 /// the value current — the checkout's HEAD, index and tags, and the
 /// tool's own sources for the dirty flag.
 pub fn emit_git_describe() {
@@ -39,7 +40,9 @@ pub fn emit_git_describe() {
     };
     let Some(describe) = git(
         &manifest_dir,
-        &["describe", "--tags", "--dirty", "--always"],
+        &[
+            "describe", "--tags", "--match", "v[0-9]*", "--dirty", "--always",
+        ],
     ) else {
         return;
     };
