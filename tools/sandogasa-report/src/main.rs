@@ -77,6 +77,11 @@ struct NoteArgs {
     #[arg(long, value_name = "UNTIL")]
     embargo: Option<String>,
 
+    /// The agent session the note is written in, by name, to find the
+    /// context behind it again.
+    #[arg(long, value_name = "NAME")]
+    session: Option<String>,
+
     /// The web page of the item the note is about (a PR, bug or Bodhi
     /// update); leave it out for work no report lists.
     #[arg(long)]
@@ -342,6 +347,7 @@ fn run_note(args: &NoteArgs) -> Result<(), String> {
         url: one_line("url", &args.url)?,
         date: at.date(),
         by: one_line("by", &args.by)?,
+        session: one_line("session", &args.session)?,
         headers: embargo.map(|v| ("embargo".into(), v)).into_iter().collect(),
         text,
     };

@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH sandogasa-report 1 2026-12-29 "sandogasa 0.29.2" "Sandogasa Manual"
+.TH sandogasa-report 1 2026-12-31 "sandogasa 0.29.2" "Sandogasa Manual"
 .SH NAME
 sandogasa\-report \- Activity reporting for Fedora, EPEL, and CentOS SIG packaging work
 .SH SYNOPSIS
@@ -35,7 +35,7 @@ Ask again only for the token kept for HOST (e.g. forge.fedoraproject.org, or its
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .SS sandogasa-report note
-\fBsandogasa\-report note\fR [\fB\-\-by\fR] [\fB\-\-date\fR] [\fB\-\-dir\fR] [\fB\-\-embargo\fR] [\fB\-\-url\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fITEXT\fR>
+\fBsandogasa\-report note\fR [\fB\-\-by\fR] [\fB\-\-date\fR] [\fB\-\-dir\fR] [\fB\-\-embargo\fR] [\fB\-\-session\fR] [\fB\-\-url\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fITEXT\fR>
 .PP
 Record a note on why a piece of work was done
 .TP
@@ -50,6 +50,9 @@ The notes directory to write to, one of those configured (default: the first pub
 .TP
 \fB\-\-embargo\fR \fI<UNTIL>\fR
 Mark the note embargoed until a day (YYYY\-MM\-DD) or `disclosed`; it goes only in a private notes directory
+.TP
+\fB\-\-session\fR \fI<NAME>\fR
+The agent session the note is written in, by name, to find the context behind it again
 .TP
 \fB\-\-url\fR \fI<URL>\fR
 The web page of the item the note is about (a PR, bug or Bodhi update); leave it out for work no report lists

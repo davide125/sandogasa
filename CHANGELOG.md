@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### sandogasa-report note records the session a note was written in
+
+A work note says who wrote it, but not which long-running agent session
+it came from, where the context behind it can be found again. A
+`session:` line added to its file by hand was kept, but `notes` and
+`report --notes` didn't show it.
+
+`note --session <NAME>` now writes that line after `by:`, and `notes` and
+`report --notes` show it beside who wrote the note. In `--json` output
+it is a field of its own, `session`, where one added by hand was among
+the `headers`. An embargoed note is printed without it, as a session's
+name can give the project away (Resolves #491).
+
 ### TLS uses aws-lc-rs instead of ring, with post-quantum key exchange
 
 Building 0.29.2 on Fedora rawhide warns that `rustls`'s support for

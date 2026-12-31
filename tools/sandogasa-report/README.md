@@ -264,8 +264,11 @@ sandogasa-report note --date 2026-12-01T21:45 --url https://github.com/o/r/pull/
 The note is shown with the file it goes to and written once
 confirmed, asked at the terminal even when the text comes from
 standard input; `--yes` writes it without asking, and is needed where
-there is no terminal at all. `--url` and `--by` take one line each. `--by` names who wrote the text
-when it was not you, such as an assistant (`Claude Code:<model>`).
+there is no terminal at all. `--url`, `--by` and `--session` take one
+line each. `--by` names who wrote the text when it was not you, such as
+an assistant (`Claude Code:<model>`), and `--session` the agent session
+it was written in, where the context behind the note can be found again.
+`notes` and `report --notes` show both.
 
 Each note is a file of header lines, a blank line, then the text:
 
@@ -273,6 +276,7 @@ Each note is a file of header lines, a blank line, then the text:
 url: https://github.com/o/r/pull/12
 date: 2026-11-18
 by: Claude Code:claude-opus-5-5
+session: fedora
 
 Reviewed to unblock the foo update.
 ```
@@ -285,8 +289,8 @@ current time of day, and without `--date` it is the current time.
 More notes from one host for the same minute get `-2`, `-3`, so
 machines syncing the directory never write the same file. Notes are
 listed by `date:`, then by file name, a `-2` after the note without a
-suffix and `-10` after `-9`. Headers other than `url`, `date` and `by` are
-kept as they are. Notes go in `[notes] dir` from the per-user overlay (`config` asks for
+suffix and `-10` after `-9`. Headers other than `url`, `date`, `by` and
+`session` are kept as they are. Notes go in `[notes] dir` from the per-user overlay (`config` asks for
 it), an absolute path or one starting with `~/` for the home
 directory, else
 `~/.local/share/sandogasa-report/notes`:
@@ -321,7 +325,8 @@ moves them to the first public directory, the header saying
 many such notes are still waiting.
 
 An embargoed note is printed without its link, which names the
-project, and its text, replaced by a line saying they are hidden, in
+project, its text, replaced by a line saying they are hidden, and its
+session, whose name can give the project away too, in
 `notes` and in `report --notes --private` (Markdown and JSON), so a
 shared screen, a recording or a pasted log does not give the issue
 away; its date, directory, author and `embargo:` header still show. A

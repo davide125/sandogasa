@@ -43,7 +43,10 @@ pub struct Note {
     /// Who wrote the text, when it was not the person themselves
     /// (an assistant, as `Agent:model`).
     pub by: Option<String>,
-    /// Headers other than `url`, `date` and `by` (such as
+    /// The agent session the note was written in, by name, where the
+    /// context behind it can be found again.
+    pub session: Option<String>,
+    /// Headers other than `url`, `date`, `by` and `session` (such as
     /// `embargo:`), in file order; an object in JSON.
     #[serde(serialize_with = "headers_as_object")]
     pub headers: Vec<(String, String)>,
@@ -133,6 +136,7 @@ pub fn parse(text: &str) -> Result<Note, String> {
     let mut url = None;
     let mut date = None;
     let mut by = None;
+    let mut session = None;
     let mut headers = Vec::new();
     let mut lines = text.lines();
     let mut ended = false;
@@ -158,6 +162,7 @@ pub fn parse(text: &str) -> Result<Note, String> {
                 )
             }
             "by" => by = Some(value),
+            "session" => session = Some(value),
             _ => headers.push((key.to_string(), value)),
         }
     }
@@ -171,6 +176,7 @@ pub fn parse(text: &str) -> Result<Note, String> {
         url,
         date,
         by,
+        session,
         headers,
         text,
     })
@@ -185,6 +191,9 @@ pub fn render(note: &Note) -> String {
     out.push_str(&format!("date: {}\n", note.date.format("%Y-%m-%d")));
     if let Some(by) = &note.by {
         out.push_str(&format!("by: {by}\n"));
+    }
+    if let Some(session) = &note.session {
+        out.push_str(&format!("session: {session}\n"));
     }
     for (key, value) in &note.headers {
         out.push_str(&format!("{key}: {value}\n"));
@@ -534,7 +543,7 @@ pub fn select(notes: Vec<Stored>, filter: &Filter) -> Vec<Stored> {
 
 /// Notes as `notes` prints them: the date and URL, marked when the
 /// note is in a private directory, then the text indented, with who
-/// wrote it.
+/// wrote it and in which session.
 pub fn format_list(notes: &[Stored]) -> String {
     let mut out = String::new();
     for (i, s) in notes.iter().enumerate() {
@@ -557,8 +566,11 @@ pub fn format_list(notes: &[Stored]) -> String {
                 out.push_str(&format!("  {line}\n"));
             }
         }
-        if let Some(by) = &n.by {
-            out.push_str(&format!("  (by {by})\n"));
+        match (&n.by, &n.session) {
+            (Some(by), Some(s)) => out.push_str(&format!("  (by {by}, session {s})\n")),
+            (Some(by), None) => out.push_str(&format!("  (by {by})\n")),
+            (None, Some(s)) => out.push_str(&format!("  (session {s})\n")),
+            (None, None) => {}
         }
     }
     out
@@ -1046,7 +1058,8 @@ fn indent_of(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
 
-/// `note`'s text as a quote at `indent`, with who wrote it.
+/// `note`'s text as a quote at `indent`, with who wrote it and in which
+/// session.
 fn quoted(note: &Note, indent: usize) -> String {
     let pad = " ".repeat(indent);
     let mut out = String::new();
@@ -1057,8 +1070,13 @@ fn quoted(note: &Note, indent: usize) -> String {
             out.push_str(&format!("{pad}> {}\n", line.trim_end()));
         }
     }
-    if let Some(by) = &note.by {
-        out.push_str(&format!("{pad}> (written by {by})\n"));
+    match (&note.by, &note.session) {
+        (Some(by), Some(s)) => {
+            out.push_str(&format!("{pad}> (written by {by}, session {s})\n"));
+        }
+        (Some(by), None) => out.push_str(&format!("{pad}> (written by {by})\n")),
+        (None, Some(s)) => out.push_str(&format!("{pad}> (written in session {s})\n")),
+        (None, None) => {}
     }
     out
 }
@@ -1270,13 +1288,15 @@ pub fn embargoed(note: &Note, today: NaiveDate) -> bool {
 /// What a hidden note says in place of its text.
 pub const HIDDEN_TEXT: &str = "(embargoed: link and text hidden; --show-embargoed shows them)";
 
-/// `stored` with its text withheld, and its URL too once it is
-/// [`shown`]; it is still placed under its item by the URL, which no
-/// printed output carries.
+/// `stored` with its text withheld, and its session, whose name can
+/// give the project away; and its URL too once it is [`shown`]: it is
+/// still placed under its item by the URL, which no printed output
+/// carries.
 pub fn hide(stored: Stored) -> Stored {
     Stored {
         hidden: true,
         note: Note {
+            session: None,
             text: HIDDEN_TEXT.into(),
             ..stored.note
         },
@@ -1452,6 +1472,7 @@ mod tests {
             url: url.map(String::from),
             date: day(date),
             by: None,
+            session: None,
             headers: Vec::new(),
             text: text.into(),
         }
@@ -1463,6 +1484,7 @@ mod tests {
             url: Some("https://github.com/o/r/pull/1".into()),
             date: day("2026-11-18"),
             by: Some("Claude Code:claude-opus-5-5".into()),
+            session: Some("fedora".into()),
             headers: vec![("embargo".into(), "until disclosed".into())],
             text: "Reviewed to unblock foo.\n\nSecond paragraph.".into(),
         };
@@ -1472,6 +1494,7 @@ mod tests {
             "url: https://github.com/o/r/pull/1\n\
              date: 2026-11-18\n\
              by: Claude Code:claude-opus-5-5\n\
+             session: fedora\n\
              embargo: until disclosed\n\
              \n\
              Reviewed to unblock foo.\n\
@@ -1480,6 +1503,40 @@ mod tests {
         );
         assert!(text.lines().all(|l| l == l.trim_end()));
         assert_eq!(parse(&text).unwrap(), n);
+    }
+
+    /// Printed with who wrote it, or alone; an embargoed note's stays
+    /// out, as its name can give the project away (#491).
+    #[test]
+    fn a_notes_session_is_shown_unless_it_is_hidden() {
+        let mut n = note(None, "2026-12-31", "Why.");
+        let stored = |note: &Note| Stored {
+            path: "n.md".into(),
+            private: false,
+            hidden: false,
+            note: note.clone(),
+        };
+        n.session = Some("fedora".into());
+        assert_eq!(
+            format_list(&[stored(&n)]),
+            "2026-12-31\n  Why.\n  (session fedora)\n"
+        );
+        assert_eq!(quoted(&n, 2), "  > Why.\n  > (written in session fedora)\n");
+        n.by = Some("A:m".into());
+        assert_eq!(
+            format_list(&[stored(&n)]),
+            "2026-12-31\n  Why.\n  (by A:m, session fedora)\n"
+        );
+        assert_eq!(
+            quoted(&n, 2),
+            "  > Why.\n  > (written by A:m, session fedora)\n"
+        );
+        let json = serde_json::to_value(stored(&n)).unwrap();
+        assert_eq!(json["session"], "fedora");
+        let hidden = hide(stored(&n));
+        assert!(!format_list(std::slice::from_ref(&hidden)).contains("fedora"));
+        assert!(!serde_json::to_string(&hidden).unwrap().contains("fedora"));
+        assert_eq!(hidden.note.by.as_deref(), Some("A:m"));
     }
 
     #[test]
@@ -1644,6 +1701,7 @@ mod tests {
                 url: url.map(String::from),
                 date: day("2026-11-18"),
                 by: Some("Claude Code:claude-opus-5-5".into()),
+                session: None,
                 headers: Vec::new(),
                 text: text.into(),
             },
