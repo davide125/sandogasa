@@ -68,6 +68,40 @@ has the release procedure itself.
   and "Testing and coverage".
 - **The release impact**, below.
 
+## What reviews here keep finding
+
+Most findings are of a few kinds, in contributors' changes and in the
+maintainers' own. Check a change against this list before opening the
+pull request:
+
+- **A write whose outcome isn't known is reported as failed.** After a
+  timeout or a 5xx, the issue may have been filed, and "not filed, do it
+  by hand" makes a second one. Say "not filed" only when the service
+  refused the request or was never reached (#468, #477, #484).
+- **A lookup that failed reads like an empty answer.** "No CVE found"
+  and "the CVE source could not be asked" need different messages, and
+  nothing is filed unasked on the second (#375, #484).
+- **What was typed is lost when a later step fails.** Check tokens, keys
+  and programs before the first question, and save or print the answers
+  if something still fails (#468, #484).
+- **Something writes without a person choosing it.** Enter never files,
+  forks or replaces anything shared; neither does a config file, nor
+  `--yes` where the evidence is missing (#468, #488).
+- **A credential goes to the wrong place**: with another account's
+  email, to another host, or into `{:?}` output (#358, #486, #487).
+- **An external program is only tested when it works.** Include what it
+  printed in the error, give it a time limit, and don't write all its
+  input before reading its output (#468, #484).
+- **The test data is too tidy.** Real packages have compat versions, a
+  Vendor nobody expected and paths from before the `/usr` merges. Run
+  the change on some, read-only or with `--dry-run` (#375, #466).
+- **A public API can't grow**: a missing `#[non_exhaustive]`, a `String`
+  as error, a long list of parameters (DEVELOPMENT.md, "Extensible APIs
+  before 1.0"; #358, #375).
+- **One of two sides is changed**: `hs-relmon` but not
+  `cpu-sig-tracker`, the writer but not the reader, the code but not the
+  message or README that describes it (#464, #488).
+
 ## Release impact: semver, milestones and releases
 
 ### Which crates semver covers

@@ -203,20 +203,29 @@ with the rules in `.markdownlint-cli2.jsonc`.
   cannot hold, such as code that only drives an external tool with no
   way to fake it in a test, and say why on that line. A pull request
   whose checks were not run before it was opened goes back to you.
+- **Check your change against "What reviews here keep finding" in
+  [`REVIEWING.md`](REVIEWING.md) before opening the pull request.** It
+  lists what we look for first, so it saves you a round of review. Most
+  of it isn't specific to this project: copy what helps you.
 - **Leave "Allow edits by maintainers" checked.** Review here often ends
   with a maintainer adding a commit or two to your branch, rather than a
   round of requests, so the pull request can land with its follow-ups
   fixed. GitHub cannot offer the option for a fork owned by an
   organization, so the check below lets such a pull request through;
   forking to your own account instead makes the review quicker.
+- **Stay with the pull request until CI has finished, after opening it
+  and after every push.** Fix what fails, on your branch. If a failure
+  isn't caused by your change, say so in a comment, with the failing
+  step and its first error. Review starts once the checks pass, or once
+  each failure is explained.
 - **Expect review to decide what your change means for the next
   release.** [`REVIEWING.md`](REVIEWING.md) says what a review checks,
   how a break in a library crate's API is handled, and when a release
   is cut to unblock something: read it before sending a new crate or
   tool, or a change to a crate's public API.
 - **Expect a wait on your first pull request.** GitHub runs CI for a
-  first-time contributor only once a maintainer approves it; later pull
-  requests run at once.
+  first-time contributor only once a maintainer approves it, so look at
+  the results after that; later pull requests run at once.
 
 A check named *Contribution checks* reports the linked issue and
 maintainer edits: it fails while maintainer edits are off, or while the

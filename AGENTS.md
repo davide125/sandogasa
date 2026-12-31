@@ -23,6 +23,10 @@ releases and the tracker to the maintainers.
   not by adding to it**, as `CONTRIBUTING.md`, "Pull requests", says:
   the issue linked on the template's own `Fixes #` line and no other.
   `gh pr create --body` and `--fill` leave the template out.
+- **Check the change against "What reviews here keep finding" in
+  `REVIEWING.md` before opening the pull request, and look at the CI
+  results after every push**, as `CONTRIBUTING.md`, "Pull requests",
+  says: opening the pull request is not the end of the task.
 - **Make every checklist item hold before opening the pull request**,
   as `CONTRIBUTING.md`, "Pull requests", says: a ticked box vouches
   that you ran that check on the code sent and it passed. Leave one
