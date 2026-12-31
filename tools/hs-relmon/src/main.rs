@@ -24,6 +24,7 @@ use hs_relmon::repos;
 use hs_relmon::retire;
 use hs_relmon::review;
 use hs_relmon::unbuilt;
+use sandogasa_cli::exit::{after_report, no_result};
 
 // The keyring lives here, not in the library: the library is built
 // without cfg(test) for this binary's tests, so a keyring it chose
@@ -339,6 +340,15 @@ stock. The repository is the segment between
     Config(sandogasa_cli::ConfigArgs),
 
     /// Find binary RPMs shipped by 2+ source packages in a tag.
+    ///
+    /// The exit status is 0 when there are none, 1 when there are some, and
+    /// 2 when there is no result, because CBS could not be read or has no
+    /// such repository or package. With 2, nothing is printed on standard output, only
+    /// the error on standard error.
+    ///
+    /// A --fix run at a terminal exits with 0 once it has asked about every
+    /// collision, whatever was answered, and with 1 when a build could not
+    /// be untagged.
     DupeSubpkgs {
         /// Interactively untag the redundant build of each
         /// collision.
@@ -406,6 +416,11 @@ EL9/EL10 (and the Stream variants) are scanned."
     },
 
     /// Find files shipped by 2+ sources across enabled repos.
+    ///
+    /// The exit status is 0 when there are none, 1 when there are some, and
+    /// 2 when there is no result, because CBS could not be read or has no
+    /// such repository or package. With 2, nothing is printed on standard output, only
+    /// the error on standard error.
     FileConflicts {
         /// Output as JSON instead of a table.
         #[arg(long)]
@@ -1081,25 +1096,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             json,
             verbose,
         } => {
-            let repos = prune_tags::parse_repositories(&repositories);
-            let els = resolve_releases(&release)?;
-            let els: Vec<&str> = els.iter().map(String::as_str).collect();
             let packages = package;
             // Only the interactive fix path untags, so it's the only
             // one that needs CBS auth — checked before the scan so a
             // missing session fails in seconds, not minutes.
             let interactive_fix = fix && !json && std::io::stdin().is_terminal();
             if interactive_fix {
-                ensure_cbs_auth(false)?;
+                ensure_cbs_auth(false).unwrap_or_else(|e| no_result(e));
             }
-            let client = cbs::Client::new();
-            let results = dupe_subpkgs::scan(
-                &repos,
-                &els,
-                |tag| client.list_tagged_binaries(tag),
-                verbose,
-            );
-            let results = dupe_subpkgs::filter_by_packages(results, &packages);
+            let (results, scope) = scan_dupe_subpkgs(&repositories, &release, &packages, verbose)
+                .unwrap_or_else(|e| no_result(e));
+            // The text report says so itself.
+            if json || interactive_fix {
+                eprintln!("Checked {scope}.");
+            }
 
             if fix {
                 let plans: Vec<dupe_subpkgs::TagFixPlan> = results
@@ -1110,6 +1120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .collect();
                 if json {
                     println!("{}", serde_json::to_string_pretty(&plans)?);
+                    after_report(!plans.is_empty());
                 } else if interactive_fix {
                     let outcome = dupe_subpkgs::apply_fix(&plans, verbose);
                     eprintln!(
@@ -1121,11 +1132,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 } else {
                     // No terminal: print the plan, untag nothing.
-                    print!("{}", dupe_subpkgs::render_fix_plans(&plans));
+                    print!("{}", dupe_subpkgs::render_fix_plans(&plans, &scope));
                     eprintln!("Not a terminal; nothing untagged. Run with a TTY to act.");
-                    if !plans.is_empty() {
-                        std::process::exit(1);
-                    }
+                    after_report(!plans.is_empty());
                 }
             } else {
                 if json {
@@ -1134,12 +1143,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         serde_json::to_string_pretty(&dupe_subpkgs::collision_report(&results))?
                     );
                 } else {
-                    print!("{}", dupe_subpkgs::render(&results));
+                    print!("{}", dupe_subpkgs::render(&results, &scope));
                 }
-                // Non-zero exit flags collisions for CI / scripting.
-                if !results.is_empty() {
-                    std::process::exit(1);
-                }
+                after_report(!results.is_empty());
             }
         }
         Command::FileConflicts {
@@ -1149,28 +1155,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             json,
             verbose,
         } => {
-            let repo_override = repositories.as_deref().map(prune_tags::parse_repositories);
-            let els = resolve_releases(&release)?;
-            let els: Vec<&str> = els.iter().map(String::as_str).collect();
             let packages = package;
-            let client = cbs::Client::new();
-            let results = file_conflicts::scan(
-                repo_override.as_deref(),
-                &els,
-                |tag| client.list_tagged_binaries(tag),
-                |ids| client.list_rpm_files_multi(ids),
-                verbose,
-            );
-            let results = file_conflicts::filter_by_packages(results, &packages);
+            let (results, scope) =
+                scan_file_conflicts(repositories.as_deref(), &release, &packages, verbose)
+                    .unwrap_or_else(|e| no_result(e));
+            if json {
+                eprintln!("Checked {scope}.");
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&results)?);
             } else {
-                print!("{}", file_conflicts::render(&results));
+                print!("{}", file_conflicts::render(&results, &scope));
             }
-            // Non-zero exit flags conflicts for CI / scripting.
-            if !results.is_empty() {
-                std::process::exit(1);
-            }
+            after_report(!results.is_empty());
         }
         Command::ListIssues {
             group,
@@ -1720,6 +1717,105 @@ fn resolve_releases(release: &[String]) -> Result<Vec<String>, Box<dyn std::erro
     }
 }
 
+/// What `dupe-subpkgs` found in the tags of `repositories` (CSV) for the
+/// releases given, all of them by default, limited to `packages` when
+/// there are any; and what it covered.
+fn scan_dupe_subpkgs(
+    repositories: &str,
+    release: &[String],
+    packages: &[String],
+    verbose: bool,
+) -> Result<(Vec<dupe_subpkgs::TagScan>, String), Box<dyn std::error::Error>> {
+    let repos = prune_tags::parse_repositories(repositories);
+    let named_releases = !prune_tags::normalize_releases(release)?.is_empty();
+    let releases: Vec<_> = resolve_releases(release)?
+        .into_iter()
+        .map(|el| (el, repos.clone()))
+        .collect();
+    let client = cbs::Client::new();
+    let existing = prune_tags::existing_managed_tags(&client, &repos)?;
+    let scope = prune_tags::Scope::new(
+        &releases,
+        &["release", "testing"],
+        &existing,
+        &repos,
+        named_releases,
+    )?;
+    let sources = Sources::default();
+    let fetch = |tag: &str| Ok(sources.noted(client.list_tagged_binaries(tag)?));
+    let found = dupe_subpkgs::scan(&scope.tags(&existing), fetch, verbose)?;
+    let checked = sources.checked(packages, &scope)?;
+    Ok((dupe_subpkgs::filter_by_packages(found, packages), checked))
+}
+
+/// What `file-conflicts` found in the repositories enabled together, or
+/// in `repositories` (CSV), for the releases given, all of them by
+/// default, limited to `packages` when there are any; and what it
+/// covered.
+fn scan_file_conflicts(
+    repositories: Option<&str>,
+    release: &[String],
+    packages: &[String],
+    verbose: bool,
+) -> Result<(Vec<file_conflicts::ElConflicts>, String), Box<dyn std::error::Error>> {
+    let named = repositories.map(prune_tags::parse_repositories);
+    let named_releases = !prune_tags::normalize_releases(release)?.is_empty();
+    let releases: Vec<_> = resolve_releases(release)?
+        .into_iter()
+        .map(|el| {
+            let repos = named
+                .clone()
+                .unwrap_or_else(|| file_conflicts::default_repos(&el));
+            (el, repos)
+        })
+        .collect();
+    let repos: Vec<String> = releases.iter().flat_map(|(_, r)| r.clone()).collect();
+    let client = cbs::Client::new();
+    let scope = prune_tags::Scope::new(
+        &releases,
+        &["release"],
+        &prune_tags::existing_managed_tags(&client, &repos)?,
+        &named.unwrap_or_default(),
+        named_releases,
+    )?;
+    let sources = Sources::default();
+    let found = file_conflicts::scan(
+        &scope.releases,
+        |tag| Ok(sources.noted(client.list_tagged_binaries(tag)?)),
+        |ids| client.list_rpm_files_multi(ids),
+        verbose,
+    )?;
+    let checked = sources.checked(packages, &scope)?;
+    Ok((file_conflicts::filter_by_packages(found, packages), checked))
+}
+
+/// The source packages a check came across.
+#[derive(Default)]
+struct Sources(std::cell::RefCell<HashSet<String>>);
+
+impl Sources {
+    /// `binaries`, with their source packages noted.
+    fn noted(&self, binaries: Vec<cbs::TaggedBinary>) -> Vec<cbs::TaggedBinary> {
+        let names = binaries.iter().map(|b| b.source.clone());
+        self.0.borrow_mut().extend(names);
+        binaries
+    }
+
+    /// What was checked, for the report's first line: `scope`, and the
+    /// `packages` the report is limited to. One that is nowhere in it is
+    /// an error, as nothing was checked for it.
+    fn checked(&self, packages: &[String], scope: &prune_tags::Scope) -> Result<String, String> {
+        let seen = self.0.borrow();
+        if let Some(p) = packages.iter().find(|p| !seen.contains(*p)) {
+            return Err(format!("no source package {p} in {scope}"));
+        }
+        Ok(match packages {
+            [] => scope.to_string(),
+            _ => format!("{scope}, involving {}", packages.join(", ")),
+        })
+    }
+}
+
 /// Reason a project can't accept new issues — archived or Issues
 /// feature disabled — or `None` when filing is allowed. On any
 /// lookup failure returns `None` (assume allowed) so a transient
@@ -2086,6 +2182,39 @@ fn sync_issues(
 
 #[cfg(test)]
 mod tests {
+    /// A mistyped package has nothing checked for it, so it gets no
+    /// clean report (#427).
+    #[test]
+    fn a_report_limited_to_a_package_needs_the_package() {
+        let tag = "hyperscale9s-packages-main-release".to_string();
+        let releases = [("9s".to_string(), vec!["main".to_string()])];
+        let scope = super::prune_tags::Scope::new(&releases, &["release"], &[tag], &[], true);
+        let scope = scope.unwrap();
+        let sources = super::Sources::default();
+        sources.noted(vec![super::cbs::TaggedBinary {
+            rpm_id: 1,
+            name: "perf".into(),
+            arch: "x86_64".into(),
+            source: "kernel-tools".into(),
+            source_nvr: "kernel-tools-1-1.hs.el9".into(),
+            build_id: 1,
+        }]);
+        let checked = |packages: &[&str]| {
+            let packages: Vec<String> = packages.iter().map(|p| p.to_string()).collect();
+            sources.checked(&packages, &scope)
+        };
+        assert_eq!(checked(&[]).unwrap(), "hyperscale9s (main)");
+        assert_eq!(
+            checked(&["kernel-tools"]).unwrap(),
+            "hyperscale9s (main), involving kernel-tools"
+        );
+        // The name of a binary package is not one of a source package.
+        assert_eq!(
+            checked(&["kernel-tools", "perf"]).unwrap_err(),
+            "no source package perf in hyperscale9s (main)"
+        );
+    }
+
     #[test]
     fn fedrq_reads_what_a_run_shows_or_tracks() {
         use hs_relmon::check_latest::{Distros, TrackRef};

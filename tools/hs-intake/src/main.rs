@@ -8,6 +8,7 @@ use clap::{Args, Parser, Subcommand};
 use hs_intake::{
     compare, compare_buildrequires, compare_provides, compare_requires, safe_to_backport,
 };
+use sandogasa_cli::exit::{after_report, no_result};
 
 #[derive(Parser)]
 #[command(
@@ -21,13 +22,6 @@ struct Cli {
     #[command(subcommand)]
     command: Commands,
 }
-
-/// Exit status of `safe-to-backport` for a report with concerns.
-const CONCERNS: i32 = 1;
-
-/// Exit status when there is no report, as a query failed, the package
-/// doesn't exist or the `--json-file` can't be written; clap exits with the same for a wrong command line.
-const NO_RESULT: i32 = 2;
 
 /// Positional arguments and flags shared by the three
 /// `compare-*` subcommands.
@@ -95,12 +89,6 @@ enum Commands {
         #[arg(long, value_name = "PATH")]
         json_file: Option<PathBuf>,
     },
-}
-
-/// Say why there is no result, and exit.
-fn no_result(error: impl std::fmt::Display) -> ! {
-    eprintln!("Error: {error}");
-    std::process::exit(NO_RESULT);
 }
 
 /// Run one `compare-*` subcommand: `compare` produces the diff for
@@ -213,9 +201,7 @@ fn main() {
                             &source_branch,
                         );
                     }
-                    if !result.safe {
-                        std::process::exit(CONCERNS);
-                    }
+                    after_report(!result.safe);
                 }
                 Err(e) => no_result(e),
             }

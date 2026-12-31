@@ -39,7 +39,7 @@ use std::io::{BufRead, Write};
 use sandogasa_koji::untag_build;
 
 use crate::cbs::TaggedBinary;
-use crate::prune_tags::{KOJI_PROFILE, candidate_tags};
+use crate::prune_tags::KOJI_PROFILE;
 
 /// A source build shipping a colliding binary RPM.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -161,37 +161,23 @@ pub fn find_collisions(binaries: &[TaggedBinary]) -> Vec<Collision> {
         .collect()
 }
 
-/// Scan the managed candidate tags for collisions, retaining each
-/// colliding tag's full binary listing. Only tags whose EL token is
-/// in `els` (e.g. `["9s", "10s"]`) are scanned. The fetch is
-/// injected so tests can supply canned tag contents; in production
-/// it is `cbs::Client::list_tagged_binaries`. Tags that error out
-/// (don't exist on this hub, transport hiccup) are skipped.
-pub fn scan<F>(repositories: &[String], els: &[&str], fetch: F, verbose: bool) -> Vec<TagScan>
+/// Scan `tags` for collisions, retaining each colliding tag's full
+/// binary listing. The fetch is injected so tests can supply canned tag
+/// contents; in production it is `cbs::Client::list_tagged_binaries`.
+///
+/// `tags` are ones that exist (`prune_tags::Scope::tags`), so one that
+/// can't be read is an error: left out, it would make a tag nobody
+/// looked at read as a clean one.
+pub fn scan<F>(tags: &[String], fetch: F, verbose: bool) -> Result<Vec<TagScan>, String>
 where
     F: Fn(&str) -> Result<Vec<TaggedBinary>, Box<dyn std::error::Error>>,
 {
     let mut out = Vec::new();
-    for tag in candidate_tags(repositories) {
-        if !els
-            .iter()
-            .any(|el| tag.starts_with(&format!("hyperscale{el}-")))
-        {
-            continue;
-        }
+    for tag in tags {
         if verbose {
             eprintln!("[hs-relmon] scanning {tag}");
         }
-        let binaries = match fetch(&tag) {
-            Ok(b) if !b.is_empty() => b,
-            Ok(_) => continue,
-            Err(e) => {
-                if verbose {
-                    eprintln!("[hs-relmon] {tag}: skipped ({e})");
-                }
-                continue;
-            }
-        };
+        let binaries = fetch(tag).map_err(|e| format!("cannot read {tag}: {e}"))?;
         let collisions = find_collisions(&binaries);
         if verbose {
             eprintln!(
@@ -202,13 +188,13 @@ where
         }
         if !collisions.is_empty() {
             out.push(TagScan {
-                tag,
+                tag: tag.clone(),
                 binaries,
                 collisions,
             });
         }
     }
-    out
+    Ok(out)
 }
 
 /// Total number of colliding binary RPMs across all tags.
@@ -244,14 +230,15 @@ pub fn collision_report(results: &[TagScan]) -> Vec<TagCollisions> {
         .collect()
 }
 
-/// Render the detect results for human review.
-pub fn render(results: &[TagScan]) -> String {
+/// Render the detect results for human review; the first line says what
+/// was checked (`scope`).
+pub fn render(results: &[TagScan], scope: &str) -> String {
     if results.is_empty() {
-        return "No duplicate binary RPMs found.\n".to_string();
+        return format!("No duplicate binary RPMs found in {scope}.\n");
     }
     let total = total_collisions(results);
     let mut out = format!(
-        "Found {total} duplicate binary RPM(s) across {} tag(s):\n",
+        "Found {total} duplicate binary RPM(s) across {} tag(s) of {scope}:\n",
         results.len()
     );
     for tc in results {
@@ -392,12 +379,13 @@ pub fn filter_plan_by_packages(mut plan: TagFixPlan, packages: &[String]) -> Tag
     plan
 }
 
-/// Render an entire set of fix plans for review (no prompting).
-pub fn render_fix_plans(plans: &[TagFixPlan]) -> String {
+/// Render an entire set of fix plans for review (no prompting); the
+/// first line says what was checked (`scope`).
+pub fn render_fix_plans(plans: &[TagFixPlan], scope: &str) -> String {
     if plans.is_empty() {
-        return "No duplicate binary RPMs found.\n".to_string();
+        return format!("No duplicate binary RPMs found in {scope}.\n");
     }
-    let mut out = String::new();
+    let mut out = format!("Duplicate binary RPMs in {scope}:\n\n");
     for plan in plans {
         out.push_str(&format!("{}:\n", plan.tag));
         for cluster in &plan.clusters {
@@ -622,7 +610,7 @@ mod tests {
     }
 
     #[test]
-    fn scan_groups_collisions_by_tag_and_skips_clean_and_errored() {
+    fn scan_groups_collisions_by_tag_and_skips_clean() {
         let fetch = |tag: &str| -> Result<Vec<TaggedBinary>, Box<dyn std::error::Error>> {
             match tag {
                 "hyperscale9s-packages-main-release" => Ok(vec![
@@ -633,13 +621,11 @@ mod tests {
                 "hyperscale10s-packages-main-release" => {
                     Ok(vec![bin("foo", "x86_64", "foo", "foo-1-1.hs.el10", 300)])
                 }
-                // Everything else: empty or error (e.g. tag absent).
-                t if t.contains("testing") => Err("no such tag".into()),
                 _ => Ok(vec![]),
             }
         };
-        let els = ["9", "9s", "10", "10s"];
-        let results = scan(&["main".to_string()], &els, fetch, false);
+        let tags = crate::prune_tags::candidate_tags(&["main".to_string()]);
+        let results = scan(&tags, fetch, false).unwrap();
         // Only the one tag with a real collision is reported.
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].tag, "hyperscale9s-packages-main-release");
@@ -649,21 +635,23 @@ mod tests {
         assert_eq!(results[0].binaries.len(), 2);
     }
 
+    /// A tag nobody could look at is not a clean one (#427).
     #[test]
-    fn scan_release_selector_limits_tags() {
-        // The same fetch as above, but restricting to EL10s skips the
-        // EL9s collision entirely.
+    fn a_scan_that_read_too_little_is_an_error() {
         let fetch = |tag: &str| -> Result<Vec<TaggedBinary>, Box<dyn std::error::Error>> {
-            match tag {
-                "hyperscale9s-packages-main-release" => Ok(vec![
-                    bin("ynl", "x86_64", "ethtool", "ethtool-7.0-1.hs.el9", 100),
-                    bin("ynl", "x86_64", "ynl", "ynl-1.0-1.hs.el9", 200),
-                ]),
-                _ => Ok(vec![]),
+            match tag.ends_with("-testing") {
+                true => Err("HTTP error: timed out".into()),
+                false => Ok(vec![]),
             }
         };
-        let results = scan(&["main".to_string()], &["10s"], fetch, false);
-        assert!(results.is_empty());
+        let tags = [
+            "hyperscale10s-packages-main-release".to_string(),
+            "hyperscale10s-packages-main-testing".to_string(),
+        ];
+        assert_eq!(
+            scan(&tags, fetch, false).unwrap_err(),
+            "cannot read hyperscale10s-packages-main-testing: HTTP error: timed out"
+        );
     }
 
     #[test]
@@ -713,7 +701,10 @@ mod tests {
 
     #[test]
     fn render_empty_is_clear() {
-        assert_eq!(render(&[]), "No duplicate binary RPMs found.\n");
+        assert_eq!(
+            render(&[], "hyperscale9s (main)"),
+            "No duplicate binary RPMs found in hyperscale9s (main).\n"
+        );
     }
 
     #[test]
@@ -725,8 +716,10 @@ mod tests {
                 bin("ynl", "x86_64", "ynl", "ynl-1.0-1.hs.el9", 200),
             ],
         )];
-        let rendered = render(&results);
-        assert!(rendered.contains("Found 1 duplicate binary RPM(s) across 1 tag(s)"));
+        let rendered = render(&results, "hyperscale9s (main)");
+        assert!(rendered.starts_with(
+            "Found 1 duplicate binary RPM(s) across 1 tag(s) of hyperscale9s (main):\n"
+        ));
         assert!(rendered.contains("hyperscale9s-packages-main-release"));
         assert!(rendered.contains("ynl shipped by 2 sources"));
         assert!(rendered.contains("ethtool (ethtool-7.0-1.hs.el9)"));
@@ -799,6 +792,31 @@ mod tests {
         assert_eq!(other.source, "perf");
         assert!(!other.recommended);
         assert!(other.unique.is_empty());
+    }
+
+    #[test]
+    fn a_fix_plan_says_what_was_checked() {
+        let scope = "hyperscale9s (main)";
+        assert_eq!(
+            render_fix_plans(&[], scope),
+            "No duplicate binary RPMs found in hyperscale9s (main).\n"
+        );
+        let plan = build_fix_plan(&scan_of(
+            "hyperscale9s-packages-main-release",
+            vec![
+                bin("ynl", "x86_64", "ethtool", "ethtool-7.0-1.hs.el9", 100),
+                bin("ynl", "x86_64", "ynl", "ynl-1.0-1.hs.el9", 200),
+            ],
+        ));
+        let text = render_fix_plans(&[plan], scope);
+        assert!(
+            text.starts_with(
+                "Duplicate binary RPMs in hyperscale9s (main):\n\n\
+                 hyperscale9s-packages-main-release:\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("untag ethtool-7.0-1.hs.el9"), "{text}");
     }
 
     #[test]

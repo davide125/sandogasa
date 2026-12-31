@@ -63,7 +63,8 @@ hs-intake safe-to-backport libbpf c9s f44 --json
 hs-intake safe-to-backport libbpf c9s f44 --json-file libbpf.json
 ```
 
-`safe-to-backport` exits with one of these:
+`safe-to-backport` exits with one of these
+([exit statuses](../../docs/exit-status.md)):
 
 - 0: safe to backport;
 - 1: there are concerns;

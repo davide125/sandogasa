@@ -137,6 +137,13 @@ impl Client {
         }
     }
 
+    /// Call `method`, which only reads, trying again when the hub can't be
+    /// reached or a proxy answers for it: for a check that a single
+    /// failed request would end without a result.
+    fn read(&self, method: &str, params: &[Value]) -> Result<Value, sandogasa_kojihub::Error> {
+        sandogasa_kojihub::retry(2, || self.hub.call(method, params))
+    }
+
     /// Look up the numeric package ID for a package name.
     pub fn get_package_id(&self, name: &str) -> Result<Option<i64>, Box<dyn std::error::Error>> {
         // A package koji has never heard of answers nil, which is not an
@@ -182,7 +189,7 @@ impl Client {
             Value::Nil,
             Value::String(pattern.to_string()),
         ];
-        tag_names_from(&self.hub.call("listTags", &params)?)
+        tag_names_from(&self.read("listTags", &params)?)
     }
 
     /// Every build currently tagged directly in `tag`, all packages
@@ -250,7 +257,7 @@ impl Client {
             Value::Boolean(false),
             Value::Boolean(true),
         ];
-        tagged_binaries_from(&self.hub.call("listTaggedRPMS", &params)?)
+        tagged_binaries_from(&self.read("listTaggedRPMS", &params)?)
     }
 
     /// List the files of many RPMs in one shot, batching the
@@ -259,8 +266,8 @@ impl Client {
     /// requests rather than one per RPM (which would look like
     /// scraping). Returns `(rpm_id, files)` in the input order.
     ///
-    /// A per-call fault (e.g. an RPM that vanished) yields an empty
-    /// file list for that ID rather than failing the batch.
+    /// A fault for any of them fails the lot: an empty list in its place
+    /// would read as an RPM without files, which conflicts with nothing.
     pub fn list_rpm_files_multi(
         &self,
         rpm_ids: &[i64],
@@ -269,8 +276,8 @@ impl Client {
         let mut out = Vec::with_capacity(rpm_ids.len());
         for chunk in rpm_ids.chunks(BATCH) {
             let calls: Vec<Value> = chunk.iter().map(one_rpm_file_call).collect();
-            let response = self.hub.call("system.multicall", &[Value::Array(calls)])?;
-            let per_call = multicall_rpmfiles_from(&response)?;
+            let response = self.read("system.multicall", &[Value::Array(calls)])?;
+            let per_call = multicall_rpmfiles_from(chunk, &response)?;
             if per_call.len() != chunk.len() {
                 return Err(format!(
                     "multicall returned {} results for {} calls",
@@ -571,23 +578,36 @@ fn rpmfile_from(value: &Value) -> Option<RpmFile> {
 /// One file list per call of a `system.multicall` wrapping `listRPMFiles`.
 ///
 /// Each element is either `[result]` — an array holding the single return
-/// value, itself an array of file structs — or a fault struct. Faults and
-/// malformed entries become an empty file list so one bad RPM does not sink
-/// the batch.
-fn multicall_rpmfiles_from(value: &Value) -> Result<Vec<Vec<RpmFile>>, Box<dyn std::error::Error>> {
+/// value, itself an array of file structs — or a fault struct, which is an
+/// error here, as is an entry that is neither; it names the RPM by its ID
+/// in `rpm_ids`, the calls' own.
+fn multicall_rpmfiles_from(
+    rpm_ids: &[i64],
+    value: &Value,
+) -> Result<Vec<Vec<RpmFile>>, Box<dyn std::error::Error>> {
     let results = value
         .as_array()
         .ok_or("expected multicall array response")?;
-    Ok(results
+    results
         .iter()
-        .map(|item| {
-            item.as_array()
+        .enumerate()
+        .map(|(i, item)| {
+            let rpm = || {
+                rpm_ids
+                    .get(i)
+                    .map_or("?".into(), |id| format!("rpmID={id}"))
+            };
+            if let Some(fault) = item.get("faultString").and_then(Value::as_str) {
+                return Err(format!("{}: {fault}", rpm()).into());
+            }
+            let entries = item
+                .as_array()
                 .and_then(|wrapper| wrapper.first())
                 .and_then(Value::as_array)
-                .map(|entries| entries.iter().filter_map(rpmfile_from).collect())
-                .unwrap_or_default()
+                .ok_or_else(|| format!("{}: unexpected answer", rpm()))?;
+            Ok(entries.iter().filter_map(rpmfile_from).collect())
         })
-        .collect())
+        .collect()
 }
 
 /// A string member of a struct value, owned: these are short names that
@@ -654,6 +674,82 @@ mod tests {
         assert_eq!(builds.len(), 1);
         assert_eq!(builds[0].name, "openssh");
         assert_eq!(builds[0].build_id, 7);
+    }
+
+    /// A check reads on after a request that failed once; a fault, which
+    /// is the hub's answer, is not tried again (#427).
+    #[test]
+    fn a_read_is_tried_again_unless_the_hub_answered() {
+        let reply = |value: &str| {
+            format!(
+                "<?xml version='1.0'?><methodResponse><params><param><value>{value}</value>\
+                 </param></params></methodResponse>"
+            )
+        };
+        let mut server = mockito::Server::new();
+        let failed = server.mock("POST", "/").with_status(502).expect(1).create();
+        let listed = server
+            .mock("POST", "/")
+            .match_body(mockito::Matcher::Regex("listTags".into()))
+            .with_body(reply(
+                "<array><data><value><struct><member><name>name</name><value><string>\
+                 hyperscale9s-packages-main-release</string></value></member></struct></value>\
+                 </data></array>",
+            ))
+            .expect(1)
+            .create();
+        let client = Client::with_hub_url(&server.url());
+        assert_eq!(
+            client.list_tags_matching("hyperscale*").unwrap(),
+            ["hyperscale9s-packages-main-release"]
+        );
+        failed.assert();
+        listed.assert();
+        let fault = server
+            .mock("POST", "/")
+            .match_body(mockito::Matcher::Regex("listTaggedRPMS".into()))
+            .with_body(
+                "<?xml version='1.0'?><methodResponse><fault><value><struct>\
+                 <member><name>faultCode</name><value><int>1000</int></value></member>\
+                 <member><name>faultString</name><value><string>No such tagInfo</string>\
+                 </value></member></struct></value></fault></methodResponse>",
+            )
+            .expect(1)
+            .create();
+        let err = client.list_tagged_binaries("gone").unwrap_err();
+        assert!(err.to_string().contains("No such tagInfo"), "{err}");
+        fault.assert();
+    }
+
+    /// Each file list goes with the RPM it was asked for, and an answer
+    /// with one missing is an error.
+    #[test]
+    fn file_lists_come_in_one_call_with_their_rpms() {
+        let one = "<value><array><data><value><array><data><value><struct>\
+                   <member><name>name</name><value><string>/usr/bin/perf</string></value></member>\
+                   <member><name>mode</name><value><int>33261</int></value></member>\
+                   <member><name>flags</name><value><int>0</int></value></member>\
+                   </struct></value></data></array></value></data></array></value>";
+        let none = "<value><array><data><value><array><data></data></array></value></data>\
+                    </array></value>";
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("POST", "/")
+            .match_body(mockito::Matcher::Regex("system.multicall".into()))
+            .with_body(format!(
+                "<?xml version='1.0'?><methodResponse><params><param><value><array><data>\
+                 {one}{none}</data></array></value></param></params></methodResponse>"
+            ))
+            .expect(2)
+            .create();
+        let client = Client::with_hub_url(&server.url());
+        let files = client.list_rpm_files_multi(&[7, 8]).unwrap();
+        assert_eq!(files[0].0, 7);
+        assert_eq!(files[0].1[0].path, "/usr/bin/perf");
+        assert_eq!((files[1].0, files[1].1.len()), (8, 0));
+        let err = client.list_rpm_files_multi(&[7, 8, 9]).unwrap_err();
+        assert_eq!(err.to_string(), "multicall returned 2 results for 3 calls");
+        mock.assert();
     }
 
     #[test]
@@ -992,7 +1088,7 @@ mod tests {
 <value><array><data></data></array></value>
 </data></array></value>
 </data></array></value></param></params></methodResponse>"#;
-        let per_call = multicall_rpmfiles_from(&decoded(xml)).unwrap();
+        let per_call = multicall_rpmfiles_from(&[7, 8], &decoded(xml)).unwrap();
         assert_eq!(per_call.len(), 2);
         // First call: three entries returned.
         assert_eq!(per_call[0].len(), 3);
@@ -1004,6 +1100,27 @@ mod tests {
         assert!(per_call[0][2].is_ghost()); // %ghost log
         // Second call: no files.
         assert!(per_call[1].is_empty());
+    }
+
+    /// An RPM whose files were not listed is not one without files.
+    #[test]
+    fn a_fault_among_the_file_lists_is_an_error() {
+        let answer = |second: Value| {
+            let none = Value::Array(vec![Value::Array(vec![])]);
+            multicall_rpmfiles_from(&[7, 8], &Value::Array(vec![none, second]))
+                .map_err(|e| e.to_string())
+        };
+        let fault = Value::Struct(HashMap::from([
+            ("faultCode".to_string(), Value::Int(1000)),
+            (
+                "faultString".to_string(),
+                Value::String("database error".into()),
+            ),
+        ]));
+        assert_eq!(answer(fault).unwrap_err(), "rpmID=8: database error");
+        assert!(answer(Value::Nil).is_err());
+        let empty = Value::Array(vec![Value::Array(vec![])]);
+        assert_eq!(answer(empty).unwrap().len(), 2);
     }
 
     #[test]

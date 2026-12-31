@@ -160,6 +160,9 @@ allowed to do and where to create it, are listed in
 [docs/tokens.md](docs/tokens.md). Each tool's `config` command says the
 same for its own tokens.
 
+What a tool's exit status says, for a script that runs it, is in
+[docs/exit-status.md](docs/exit-status.md).
+
 ## Development
 
 `make help` lists the available targets — checks, coverage, man page

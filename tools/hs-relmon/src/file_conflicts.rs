@@ -126,44 +126,32 @@ pub fn find_file_conflicts(per_rpm: &[(String, Vec<RpmFile>)]) -> Vec<SourceConf
 /// data; in production they are `cbs::Client::list_tagged_binaries`
 /// and `cbs::Client::list_rpm_files_multi`.
 ///
-/// `repo_override`, when set, replaces the per-EL defaults for
-/// every EL. Tags that error out (absent on this hub, e.g. a
-/// `kernel` repo on EL9) are skipped.
+/// `releases` are EL tokens with the repositories enabled together for
+/// each, all of which exist (`prune_tags::Scope`). Whatever can't be
+/// read is an error: left out, it would make packages nobody compared
+/// read as free of conflicts.
 pub fn scan<R, F>(
-    repo_override: Option<&[String]>,
-    els: &[&str],
+    releases: &[(String, Vec<String>)],
     fetch_rpms: R,
     fetch_files: F,
     verbose: bool,
-) -> Vec<ElConflicts>
+) -> Result<Vec<ElConflicts>, String>
 where
     R: Fn(&str) -> Result<Vec<TaggedBinary>, Box<dyn std::error::Error>>,
     F: Fn(&[i64]) -> Result<Vec<(i64, Vec<RpmFile>)>, Box<dyn std::error::Error>>,
 {
     let mut out = Vec::new();
-    for el in els {
-        let repos: Vec<String> = match repo_override {
-            Some(o) => o.to_vec(),
-            None => default_repos(el),
-        };
+    for (el, repos) in releases {
         // rpm_id -> source across every enabled repo's release tag.
         let mut rid_source: BTreeMap<i64, String> = BTreeMap::new();
-        for repo in &repos {
+        for repo in repos {
             let tag = format!("hyperscale{el}-packages-{repo}-release");
             if verbose {
                 eprintln!("[hs-relmon] scanning {tag}");
             }
-            match fetch_rpms(&tag) {
-                Ok(bins) => {
-                    for b in bins {
-                        rid_source.insert(b.rpm_id, b.source);
-                    }
-                }
-                Err(e) => {
-                    if verbose {
-                        eprintln!("[hs-relmon] {tag}: skipped ({e})");
-                    }
-                }
+            let bins = fetch_rpms(&tag).map_err(|e| format!("cannot read {tag}: {e}"))?;
+            for b in bins {
+                rid_source.insert(b.rpm_id, b.source);
             }
         }
         if rid_source.is_empty() {
@@ -176,19 +164,11 @@ where
                 ids.len()
             );
         }
-        let files = match fetch_files(&ids) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("EL{el}: file list fetch failed: {e}");
-                continue;
-            }
-        };
+        let files =
+            fetch_files(&ids).map_err(|e| format!("EL{el}: cannot read the file lists: {e}"))?;
         // How many files came back, not just how many RPMs were asked
-        // about. A conflict needs two sources shipping one path, so file
-        // lists that arrive empty produce "no conflicts found" — the same
-        // answer as a genuinely clean tag. Without this line the two are
-        // indistinguishable, which is a poor property for the only check
-        // standing between a repo and a file conflict.
+        // about. A conflict needs two sources shipping one path, so a
+        // release whose file lists all arrive empty would read as clean.
         let total_files: usize = files.iter().map(|(_, fs)| fs.len()).sum();
         if verbose {
             eprintln!(
@@ -196,12 +176,11 @@ where
                 files.len()
             );
         }
-        if total_files == 0 && !ids.is_empty() {
-            eprintln!(
-                "warning: EL{el}: {} RPM(s) reported no files at all — \
-                 treating as no conflicts, but nothing was actually compared",
+        if total_files == 0 {
+            return Err(format!(
+                "EL{el}: CBS listed no files for any of {} RPM(s), so nothing was compared",
                 ids.len()
-            );
+            ));
         }
         let per_rpm: Vec<(String, Vec<RpmFile>)> = files
             .into_iter()
@@ -217,12 +196,12 @@ where
         if !conflicts.is_empty() {
             out.push(ElConflicts {
                 el: el.to_string(),
-                repos,
+                repos: repos.clone(),
                 conflicts,
             });
         }
     }
-    out
+    Ok(out)
 }
 
 /// Total number of conflicting file paths across all EL versions.
@@ -252,18 +231,20 @@ pub fn filter_by_packages(mut results: Vec<ElConflicts>, packages: &[String]) ->
     results
 }
 
-/// Render the scan results for human review. Each source set's file
+/// Render the scan results for human review; the first line says what
+/// was checked (`scope`). Each source set's file
 /// list is capped at `FILE_CAP` lines with a "… and N more" tail so
 /// a big overlap doesn't flood the terminal; `--json` carries the
 /// full list.
-pub fn render(results: &[ElConflicts]) -> String {
+pub fn render(results: &[ElConflicts], scope: &str) -> String {
     const FILE_CAP: usize = 25;
     if results.is_empty() {
-        return "No file conflicts found.\n".to_string();
+        return format!("No file conflicts found in {scope}.\n");
     }
     let total = total_conflicting_files(results);
     let pairs: usize = results.iter().map(|e| e.conflicts.len()).sum();
-    let mut out = format!("Found {total} conflicting file(s) across {pairs} source set(s):\n");
+    let mut out =
+        format!("Found {total} conflicting file(s) across {pairs} source set(s) in {scope}:\n");
     for el in results {
         out.push_str(&format!(
             "\nhyperscale{} (repos: {}):\n",
@@ -411,11 +392,8 @@ mod tests {
                     Ok(vec![tb(1, "python3-kernel-tools", "kernel")])
                 }
                 "hyperscale10s-packages-main-release" => Ok(vec![tb(2, "python3-ynl", "ynl")]),
-                // EL9 main exists but is conflict-free; kernel repo
-                // doesn't exist on EL9 (errors -> skipped).
                 "hyperscale9s-packages-main-release" => Ok(vec![tb(3, "foo", "foo")]),
-                "hyperscale9s-packages-kernel-release" => Err("no such tag".into()),
-                _ => Ok(vec![]),
+                other => Err(format!("asked for {other}").into()),
             }
         };
         type FilesResult = Result<Vec<(i64, Vec<RpmFile>)>, Box<dyn std::error::Error>>;
@@ -431,7 +409,8 @@ mod tests {
                 })
                 .collect())
         };
-        let results = scan(None, EL_TOKENS, fetch_rpms, fetch_files, false);
+        let releases = ["9s", "10s"].map(|el| (el.to_string(), default_repos(el)));
+        let results = scan(&releases, fetch_rpms, fetch_files, false).unwrap();
         // Only EL10s has a conflict (main+kernel share /usr/bin/ynl).
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].el, "10s");
@@ -440,6 +419,39 @@ mod tests {
         assert_eq!(results[0].conflicts[0].sources, vec!["kernel", "ynl"]);
         assert_eq!(results[0].conflicts[0].files, vec!["/usr/bin/ynl"]);
         assert_eq!(total_conflicting_files(&results), 1);
+    }
+
+    /// Packages nobody compared are not free of conflicts (#427).
+    #[test]
+    fn a_scan_that_read_too_little_is_an_error() {
+        type Files = Result<Vec<(i64, Vec<RpmFile>)>, Box<dyn std::error::Error>>;
+        let el9s = [("9s".to_string(), vec!["main".to_string()])];
+        let rpms = |_: &str| -> Result<Vec<TaggedBinary>, Box<dyn std::error::Error>> {
+            Ok(vec![tb(1, "foo", "foo")])
+        };
+        let down = |_: &str| -> Result<Vec<TaggedBinary>, Box<dyn std::error::Error>> {
+            Err("HTTP error: timed out".into())
+        };
+        let files = |_: &[i64]| -> Files { Ok(vec![(1, vec![file("/usr/bin/foo")])]) };
+        let no_files = |_: &[i64]| -> Files { Ok(vec![(1, vec![])]) };
+        let lost = |_: &[i64]| -> Files { Err("HTTP error: reset".into()) };
+        assert!(scan(&el9s, rpms, files, false).unwrap().is_empty());
+        for (got, want) in [
+            (
+                scan(&el9s, down, files, false),
+                "cannot read hyperscale9s-packages-main-release: HTTP error: timed out",
+            ),
+            (
+                scan(&el9s, rpms, lost, false),
+                "EL9s: cannot read the file lists: HTTP error: reset",
+            ),
+            (
+                scan(&el9s, rpms, no_files, false),
+                "EL9s: CBS listed no files for any of 1 RPM(s), so nothing was compared",
+            ),
+        ] {
+            assert_eq!(got.unwrap_err(), want);
+        }
     }
 
     #[test]
@@ -475,7 +487,10 @@ mod tests {
 
     #[test]
     fn render_empty_and_populated() {
-        assert_eq!(render(&[]), "No file conflicts found.\n");
+        assert_eq!(
+            render(&[], "hyperscale9s (main)"),
+            "No file conflicts found in hyperscale9s (main).\n"
+        );
         let results = vec![ElConflicts {
             el: "10s".to_string(),
             repos: vec!["main".to_string(), "kernel".to_string()],
@@ -484,8 +499,10 @@ mod tests {
                 files: vec!["/usr/bin/ynl".to_string()],
             }],
         }];
-        let r = render(&results);
-        assert!(r.contains("Found 1 conflicting file(s) across 1 source set(s)"));
+        let r = render(&results, "hyperscale10s (main, kernel)");
+        assert!(r.starts_with(
+            "Found 1 conflicting file(s) across 1 source set(s) in hyperscale10s (main, kernel):\n"
+        ));
         assert!(r.contains("hyperscale10s (repos: main, kernel)"));
         assert!(r.contains("kernel + ynl — 1 file(s)"));
         assert!(r.contains("/usr/bin/ynl"));

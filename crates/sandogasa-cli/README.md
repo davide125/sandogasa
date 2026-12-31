@@ -80,6 +80,12 @@ visible flag and subcommand — the tools call it from a test, since a
 binary's clap type is private to it. The feature is off by default and
 enabled as a dev-dependency, so no binary carries the renderer.
 
+The `exit` module has the exit statuses of a command that checks
+something, the same in every tool
+([docs/exit-status.md](../../docs/exit-status.md)): `after_report` exits
+with 1 when the printed report has findings, and `no_result` says why
+there is none on standard error and exits with 2.
+
 The `defaults` module implements the workspace-wide flag-defaults
 pattern: `parse_with_defaults::<Cli>(tool)` parses the command line
 like `Cli::parse()`, then applies a `[defaults]` table from the

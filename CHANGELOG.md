@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### hs-relmon's checks no longer report "none found" when CBS can't be read (breaking CLI)
+
+With CBS unreachable, `hs-relmon dupe-subpkgs` printed "No duplicate
+binary RPMs found." and exited with 0, and `file-conflicts` did the same.
+A tag that could not be read was skipped, which only `--verbose` said, as
+if it didn't exist. A mistyped `--repositories` gave the same answer.
+
+Both now ask CBS which tags exist first, and stop with an error when one
+of those can't be read, or a repository or release given has none. So
+does a `--package` that is in none of them. `file-conflicts` also stops
+when CBS can't list the files of an RPM, which counted as one without
+files. A request that fails on the way is tried three times. The first
+line of each report names the releases and repositories checked; with
+`--json`, that goes to standard error.
+
+Their exit statuses tell a finding from an error, as `hs-intake
+safe-to-backport`'s do: 0 when nothing is found, 1 when something is, and
+2 when there is no result, with nothing on standard output. An error used
+to be 1. The new [docs/exit-status.md](docs/exit-status.md) says what each
+status means and which commands follow this.
+
+`sandogasa-cli` gains an `exit` module with the statuses, for the other
+tools to use too (Resolves #427).
+
 ### sandogasa-report note records the session a note was written in
 
 A work note says who wrote it, but not which long-running agent session

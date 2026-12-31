@@ -235,6 +235,104 @@ pub fn existing_managed_tags(
         .collect())
 }
 
+/// What a check of the Hyperscale tags covers: for each release (its EL
+/// token), the repositories enabled together, of the ones asked for,
+/// that have a tag in the stages it reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scope {
+    /// The releases with at least one repository, and those of each.
+    pub releases: Vec<(String, Vec<String>)>,
+    stages: &'static [&'static str],
+}
+
+impl Scope {
+    /// The scope of `releases`, each with the repositories wanted for
+    /// it, among the `existing` tags. A repository missing for some of
+    /// the releases is left out there, as `kernel` is on EL9.
+    ///
+    /// Anything asked for by name that has no tag at all is an error,
+    /// not a part of the check to leave out in silence: a repository of
+    /// `named_repositories`, or with `named_releases` a release.
+    pub fn new(
+        releases: &[(String, Vec<String>)],
+        stages: &'static [&'static str],
+        existing: &[String],
+        named_repositories: &[String],
+        named_releases: bool,
+    ) -> Result<Self, String> {
+        let hyperscale = |els: Vec<&String>| {
+            let names: Vec<String> = els.iter().map(|el| format!("hyperscale{el}")).collect();
+            names.join(", ")
+        };
+        let stage = stages.join(" or ");
+        let found: Vec<(String, Vec<String>)> = releases
+            .iter()
+            .map(|(el, repos)| {
+                let has = |repo: &&String| {
+                    stages
+                        .iter()
+                        .any(|s| existing.contains(&managed_tag(el, repo, s)))
+                };
+                (el.clone(), repos.iter().filter(has).cloned().collect())
+            })
+            .collect();
+        for repo in named_repositories {
+            if !found.iter().any(|(_, repos)| repos.contains(repo)) {
+                return Err(format!(
+                    "CBS has no {stage} tag of the {repo} repository for {}",
+                    hyperscale(releases.iter().map(|(el, _)| el).collect())
+                ));
+            }
+        }
+        let (some, none): (Vec<_>, Vec<_>) =
+            found.into_iter().partition(|(_, repos)| !repos.is_empty());
+        if some.is_empty() || (named_releases && !none.is_empty()) {
+            return Err(format!(
+                "CBS has no {stage} tag to check for {}",
+                hyperscale(none.iter().map(|(el, _)| el).collect())
+            ));
+        }
+        Ok(Self {
+            releases: some,
+            stages,
+        })
+    }
+
+    /// The tags to read, those of `existing` in the scope, sorted.
+    pub fn tags(&self, existing: &[String]) -> Vec<String> {
+        let mut tags: Vec<String> = self
+            .releases
+            .iter()
+            .flat_map(|(el, repos)| {
+                repos
+                    .iter()
+                    .flat_map(move |repo| self.stages.iter().map(move |s| managed_tag(el, repo, s)))
+            })
+            .filter(|t| existing.contains(t))
+            .collect();
+        tags.sort();
+        tags
+    }
+}
+
+/// `hyperscale9s (main), hyperscale10s (main, kernel)`, for the first
+/// line of a report.
+impl std::fmt::Display for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let parts: Vec<String> = self
+            .releases
+            .iter()
+            .map(|(el, repos)| format!("hyperscale{el} ({})", repos.join(", ")))
+            .collect();
+        f.write_str(&parts.join(", "))
+    }
+}
+
+/// The tag of a release's repository at `stage`.
+fn managed_tag(el: &str, repository: &str, stage: &str) -> String {
+    format!("hyperscale{el}-packages-{repository}-{stage}")
+}
+
 /// Enumerate the managed-tag names this run will consider.
 /// We cross-multiply EL-version-suffix (`9`, `9s`, `10`, `10s`),
 /// repository (from `--repositories`), and stage (`release`,
@@ -245,7 +343,7 @@ pub fn candidate_tags(repositories: &[String]) -> Vec<String> {
     for el in ["9", "9s", "10", "10s"] {
         for repo in repositories {
             for stage in ["release", "testing"] {
-                out.push(format!("hyperscale{el}-packages-{repo}-{stage}"));
+                out.push(managed_tag(el, repo, stage));
             }
         }
     }
@@ -610,6 +708,71 @@ mod tests {
                 "hyperscale9s-packages-main-testing",
             ]
         );
+    }
+
+    /// What was asked for by name and isn't there is an error; what is
+    /// missing for some releases only is left out of those (#427).
+    #[test]
+    fn a_scope_covers_all_that_was_asked_for_by_name() {
+        let existing = [
+            "hyperscale10s-packages-kernel-release",
+            "hyperscale10s-packages-main-release",
+            "hyperscale10s-packages-new-testing",
+            "hyperscale9s-packages-main-release",
+            "hyperscale9s-packages-main-testing",
+        ]
+        .map(String::from);
+        const BOTH: &[&str] = &["release", "testing"];
+        let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let scope = |els: &[&str], repos: &[&str], stages, named_releases| {
+            let repos = strings(repos);
+            let releases: Vec<_> = els
+                .iter()
+                .map(|el| (el.to_string(), repos.clone()))
+                .collect();
+            Scope::new(&releases, stages, &existing, &repos, named_releases)
+        };
+        let all = scope(EL_TOKENS, &["main", "kernel"], BOTH, false).unwrap();
+        assert_eq!(
+            all.to_string(),
+            "hyperscale9s (main), hyperscale10s (main, kernel)"
+        );
+        assert_eq!(
+            all.tags(&existing),
+            [
+                "hyperscale10s-packages-kernel-release",
+                "hyperscale10s-packages-main-release",
+                "hyperscale9s-packages-main-release",
+                "hyperscale9s-packages-main-testing",
+            ]
+        );
+        for (got, want) in [
+            // A typo beside one that exists.
+            (
+                scope(EL_TOKENS, &["main", "nosuch"], BOTH, false),
+                "CBS has no release or testing tag of the nosuch repository for hyperscale9, hyperscale9s, hyperscale10, \
+                 hyperscale10s",
+            ),
+            (
+                scope(&["9s"], &["main", "kernel"], BOTH, true),
+                "CBS has no release or testing tag of the kernel repository for hyperscale9s",
+            ),
+            (
+                scope(&["9", "10s"], &["main"], BOTH, true),
+                "CBS has no release or testing tag to check for hyperscale9",
+            ),
+            // In testing only, for a check that reads the release tags.
+            (
+                scope(EL_TOKENS, &["main", "new"], &["release"], false),
+                "CBS has no release tag of the new repository for hyperscale9, hyperscale9s, hyperscale10, \
+                 hyperscale10s",
+            ),
+        ] {
+            assert_eq!(got.unwrap_err(), want);
+        }
+        // Not named, so nothing asked for is missing, but all of it is.
+        let releases = [("9".to_string(), strings(&["main"]))];
+        assert!(Scope::new(&releases, BOTH, &existing, &[], false).is_err());
     }
 
     #[test]

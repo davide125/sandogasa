@@ -33,6 +33,7 @@ macro_rules! banner {
 }
 
 pub mod defaults;
+pub mod exit;
 #[cfg(feature = "explain")]
 pub mod explain;
 #[cfg(feature = "http")]

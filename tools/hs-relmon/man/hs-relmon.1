@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH hs-relmon 1 2026-12-30 "sandogasa 0.29.2" "Sandogasa Manual"
+.TH hs-relmon 1 2026-12-31 "sandogasa 0.29.2" "Sandogasa Manual"
 .SH NAME
 hs\-relmon \- Release monitoring tool for CentOS Hyperscale SIG packages
 .SH SYNOPSIS
@@ -250,7 +250,11 @@ Print help
 .SS hs-relmon dupe-subpkgs
 \fBhs\-relmon dupe\-subpkgs\fR [\fB\-\-fix\fR] [\fB\-\-json\fR] [\fB\-\-package\fR] [\fB\-\-release\fR] [\fB\-\-repositories\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
 .PP
-Find binary RPMs shipped by 2+ source packages in a tag
+Find binary RPMs shipped by 2+ source packages in a tag.
+.PP
+The exit status is 0 when there are none, 1 when there are some, and 2 when there is no result, because CBS could not be read or has no such repository or package. With 2, nothing is printed on standard output, only the error on standard error.
+.PP
+A \-\-fix run at a terminal exits with 0 once it has asked about every collision, whatever was answered, and with 1 when a build could not be untagged.
 .TP
 \fB\-\-fix\fR
 For each collision, show the candidate builds and the
@@ -292,7 +296,9 @@ Print help (see a summary with \*(Aq\-h\*(Aq)
 .SS hs-relmon file-conflicts
 \fBhs\-relmon file\-conflicts\fR [\fB\-\-json\fR] [\fB\-\-package\fR] [\fB\-\-release\fR] [\fB\-\-repositories\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
 .PP
-Find files shipped by 2+ sources across enabled repos
+Find files shipped by 2+ sources across enabled repos.
+.PP
+The exit status is 0 when there are none, 1 when there are some, and 2 when there is no result, because CBS could not be read or has no such repository or package. With 2, nothing is printed on standard output, only the error on standard error.
 .TP
 \fB\-\-json\fR
 Output as JSON instead of a table

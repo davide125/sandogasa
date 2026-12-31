@@ -878,12 +878,31 @@ so whatever a caller finds on standard output is a whole report.
 `hs-intake safe-to-backport` is the model, and its
 `tests/exit_status.rs` runs the binary to check this.
 
-Give the statuses in the subcommand's doc comment, which puts them in
-`--help` and the man page, and in the README.
+- **Use `sandogasa_cli::exit`**: `no_result` for 2, and `after_report`
+  for 0 or 1 once the report is printed.
+- **Something that could not be read is no result, never a clean one.**
+  `hs-relmon dupe-subpkgs` skipped a tag on any error, meant for tags
+  that don't exist, so it reported "no duplicates" with CBS unreachable
+  (#427). Ask what exists first; then every error is a real one.
+- **Give the statuses in the subcommand's doc comment**, which puts them
+  in `--help` and the man page, and in the README, and add the command to
+  `docs/exit-status.md`.
 
 A command with nothing to find can exit with 1 for an error, as most
-here do. Known exception, until that tool is next reworked: `hs-relmon
-dupe-subpkgs` exits with 1 both for collisions and for an error.
+here do. #493 is about the checks that don't follow this yet.
+
+## A wrapper passes a tool's report on without a flag for it
+
+A program outside this repository may run a tool and attach its report to
+a task somewhere (#427). The tools have no flag for that; what they owe
+such a wrapper is:
+
+- the exit statuses above, and standard output that is empty when there
+  is no result;
+- a report that can be read on its own: its first line names what was
+  checked, and every section says what it lists;
+- `--json` for a program to read. A change that breaks it is marked
+  `(breaking JSON)` in the CHANGELOG.
 
 ## Flag defaults come from the config file — a common pattern
 

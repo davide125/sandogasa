@@ -491,12 +491,16 @@ more distinct sources. Detection is per-tag, since a collision only
 matters when both providers land in the same enabled repository.
 `-debuginfo`/`-debugsource` RPMs are excluded — a collision there
 only mirrors the base binary's. The scan is read-only (no Koji
-authentication needed) and exits non-zero when any collision is
-found.
+authentication needed). It exits with 0 when there is no collision, 1
+when there are some, and 2, with nothing on standard output, when CBS
+could not be read or has no such repository or package
+([exit statuses](../../docs/exit-status.md)). A `--fix` run at a terminal
+exits with 0 once it has asked about every collision, and with 1 when a
+build could not be untagged.
 
 ```
-$ hs-relmon dupe-subpkgs
-Found 4 duplicate binary RPM(s) across 1 tag(s):
+$ hs-relmon dupe-subpkgs --release 9s
+Found 4 duplicate binary RPM(s) across 1 tag(s) of hyperscale9s (main):
 
 hyperscale9s-packages-main-release:
   perf shipped by 2 sources:
@@ -560,8 +564,8 @@ distinct source packages. Directories, `%ghost` entries, and debug
 payloads under `/usr/lib/debug` / `/usr/src/debug` are excluded.
 
 ```
-$ hs-relmon file-conflicts
-Found 192 conflicting file(s) across 1 source set(s):
+$ hs-relmon file-conflicts --release 9s
+Found 192 conflicting file(s) across 1 source set(s) in hyperscale9s (main):
 
 hyperscale9s (repos: main):
   kernel-tools + perf — 192 file(s):
@@ -579,8 +583,8 @@ machine-readable output, and `--verbose` to watch the scan.
 separated list. The full
 repo set is still scanned even with `--package` (a package's
 conflicts are only found by comparing it against everything else), so
-that flag narrows the report, not the work. The scan is read-only and
-exits non-zero when any conflict is found.
+that flag narrows the report, not the work. The scan is read-only, and
+its exit statuses are those of `dupe-subpkgs`.
 
 ### Listing issues
 
