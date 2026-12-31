@@ -34,6 +34,8 @@ either way, though a stock instance serves one string).
   configured email skips silently, otherwise prompt via a
   caller-supplied confirm closure) and a helper to add
   `assigned_to` to an update body
+- Add builds to a bug's "Fixed In Version" without losing what is there
+  (`fixed_in::with_builds`)
 
 ## Usage
 

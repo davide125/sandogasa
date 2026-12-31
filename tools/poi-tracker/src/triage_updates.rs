@@ -14,7 +14,7 @@
 //! Independently of priorities, every open release-monitoring bug
 //! is also checked against Bodhi (unless `--skip-stale`): if
 //! builds with the advertised version (or newer) already exist,
-//! the latest addressing build per release is recorded in the
+//! the latest addressing build per release is added to the
 //! bug's Fixed In Version field, and the bug is closed as
 //! `ERRATA` when the fix is stable in every active release the
 //! package has a branch for, moved to `MODIFIED` while any
@@ -289,9 +289,11 @@ pub struct StaleBugPlan {
     /// Version the bug advertises as available.
     pub version: String,
     pub action: StaleAction,
-    /// Space-joined latest addressing NVR per release, for the
+    /// Space-joined latest addressing NVR per release, to add to the
     /// bug's Fixed In Version field.
     pub fixed_in: String,
+    /// What that field said when the bug was searched for.
+    pub fixed_in_before: String,
     pub findings: Vec<ReleaseFinding>,
 }
 
@@ -388,6 +390,7 @@ pub fn plan_stale_bug(
         version: version.to_string(),
         action,
         fixed_in,
+        fixed_in_before: bug.cf_fixed_in.clone(),
         findings,
     })
 }
@@ -749,9 +752,17 @@ pub async fn run(
         }
     }
 
+    let ids: Vec<u64> = stale_plans.iter().map(|p| p.bug_id).collect();
+    let now = sandogasa_bugzilla::fixed_in::current(client, &ids).await;
+    let now = now.unwrap_or_else(|e| {
+        eprintln!("warning: reading Fixed In Version again: {e}; using what it said before");
+        Default::default()
+    });
     for plan in &stale_plans {
+        let said = now.get(&plan.bug_id).unwrap_or(&plan.fixed_in_before);
+        let builds: Vec<&str> = plan.fixed_in.split(' ').collect();
         let mut body = serde_json::json!({
-            "cf_fixed_in": plan.fixed_in,
+            "cf_fixed_in": sandogasa_bugzilla::fixed_in::with_builds(said, &builds),
             "comment": { "body": stale_comment(plan) },
         });
         let outcome = match plan.action {
@@ -1440,15 +1451,30 @@ mod tests {
             assert_eq!((tag, pkg), ("f43-updates", "foo"));
             Ok(Some("foo-1.2.0-1.fc43".to_string()))
         };
-        // The close PUT: ERRATA + Fixed In Version from both
-        // releases. The priority bump for the same bug must be
+        // Bodhi has added a build since the search, which showed none
+        // (#502).
+        let mut later = bug_json(1, "foo-1.2.0 is available");
+        later["cf_fixed_in"] = serde_json::json!("foo-1.2.0-1.fc45 foo-1.2.0-1.el10_2");
+        Mock::given(method("GET"))
+            .and(path("/rest/bug"))
+            .and(query_param("id", "1"))
+            .respond_with(move |r: &wiremock::Request| {
+                ResponseTemplate::new(200).set_body_json(sandogasa_bugzilla::test_support::answer(
+                    std::slice::from_ref(&later),
+                    r.url.query(),
+                ))
+            })
+            .mount(&server)
+            .await;
+        // The close PUT: ERRATA + Fixed In Version with both
+        // releases added. The priority bump for the same bug must be
         // dropped (the bug is closing), so this is the only PUT.
         Mock::given(method("PUT"))
             .and(path("/rest/bug/1"))
             .and(body_partial_json(serde_json::json!({
                 "status": "CLOSED",
                 "resolution": "ERRATA",
-                "cf_fixed_in": "foo-1.2.0-1.fc45 foo-1.2.0-1.fc43"
+                "cf_fixed_in": "foo-1.2.0-1.fc45 foo-1.2.0-1.el10_2 foo-1.2.0-1.fc43"
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
             .expect(1)

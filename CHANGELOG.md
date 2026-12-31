@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### fedora-cve-triage and poi-tracker no longer overwrite a bug's Fixed In Version
+
+When `fedora-cve-triage`'s `bodhi-check` closed a bug that an update had
+already fixed, or `poi-tracker triage-updates` closed one or marked it
+`MODIFIED`, the bug's Fixed In Version was replaced with the builds they
+found. Whatever Bodhi or a person had put there was lost.
+
+They now add the builds after what is there, leaving out those it already
+names, as `bodhi-check` did for a bug it left open. Both read the field
+again right before they write it, as Bodhi may have added a build since
+the run started. The new `sandogasa_bugzilla::fixed_in` does it for both
+(Fixes #502).
+
 ### fedora-review-digest asks whether a local review was inspected too (breaking CLI)
 
 A review made with `run`, or by `fedora-review` itself, went straight to

@@ -1017,8 +1017,8 @@ to explicitly opt out of a workload default.
 Independently of priorities, every open release-monitoring bug
 is also checked against Bodhi for builds that already carry the
 advertised version (or newer). When found, the latest addressing
-build per release is recorded in the bug's **Fixed In Version**
-field, and:
+build per release is added to the bug's **Fixed In Version**
+field, after what is there, and:
 
 - stable in **every** active release the package has a branch
   for → the bug is closed as `ERRATA`, with a comment listing

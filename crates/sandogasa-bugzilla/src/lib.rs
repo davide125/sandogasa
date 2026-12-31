@@ -2,6 +2,7 @@
 
 pub mod claim;
 mod client;
+pub mod fixed_in;
 pub mod models;
 #[cfg(feature = "test-support")]
 pub mod test_support;
