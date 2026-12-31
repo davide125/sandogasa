@@ -962,6 +962,8 @@ Guarantees the helper enforces (don't reimplement them per tool):
     `centos-contribute contribute` and `cpu-sig-tracker jira`, and takes
     the path of a file to read in `cpu-sig-tracker sync-updates` and
     `hs-meetings sync`.
+  - `--fresh` is refused only in `fedora-review-digest`
+    (`NEVER_DEFAULTED_IN`), where it replaces the review that is there.
 
 A tool can add a second source of defaults computed from the command
 line itself — `poi-tracker`'s workspace file, named by `-w` or found as

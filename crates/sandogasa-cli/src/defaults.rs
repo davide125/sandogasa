@@ -75,6 +75,14 @@ const NEVER_DEFAULTED: &[&str] = &[
 /// path of a file to read, which a config file may well name.
 const NEVER_DEFAULTED_SWITCHES: &[&str] = &["file"];
 
+/// Flags refused like [`NEVER_DEFAULTED`]'s in one tool, by its name:
+/// another has a flag called the same that a config file may set.
+///
+/// `fedora-review-digest`'s `--fresh` replaces the review that is there
+/// without asking, on every run if it were a default. `dbranch new
+/// --fresh` only leaves out another package's `debian/`.
+const NEVER_DEFAULTED_IN: &[(&str, &str)] = &[("fedora-review-digest", "fresh")];
+
 /// Parse the command line like `T::parse()`, applying `[defaults]`
 /// from the tool's config layers (`/etc/<tool>/config.toml`, then
 /// `~/.config/<tool>/config.toml` overriding it per key) for flags
@@ -322,6 +330,7 @@ fn plan_injections(
             }
             for (sub_key, sub_value) in sub_table {
                 plan_one(
+                    cmd.get_name(),
                     sub_cmd,
                     sub_matches,
                     Some((cmd, matches)),
@@ -332,14 +341,32 @@ fn plan_injections(
                 )?;
             }
         } else if find_arg(cmd, key).is_some() {
-            plan_one(cmd, matches, None, "", key, value, &mut extra)?;
+            plan_one(
+                cmd.get_name(),
+                cmd,
+                matches,
+                None,
+                "",
+                key,
+                value,
+                &mut extra,
+            )?;
         } else if let Some((invoked, sub_matches)) = matches.subcommand().filter(|(name, _)| {
             cmd.find_subcommand(name)
                 .and_then(|s| find_arg(s, key))
                 .is_some()
         }) {
             let sub_cmd = cmd.find_subcommand(invoked).expect("filtered above");
-            plan_one(sub_cmd, sub_matches, None, "", key, value, &mut extra)?;
+            plan_one(
+                cmd.get_name(),
+                sub_cmd,
+                sub_matches,
+                None,
+                "",
+                key,
+                value,
+                &mut extra,
+            )?;
         } else if !cmd.get_subcommands().any(|s| find_arg(s, key).is_some()) {
             // Neither a top-level flag nor any subcommand's:
             // a typo. (Known on *some* subcommand but not the
@@ -352,8 +379,11 @@ fn plan_injections(
 
 /// Plan the tokens for one `key = value` entry in scope `cmd` /
 /// `matches`. `parent` is the enclosing command for subcommand
-/// scopes, so entries can also name global args defined there.
+/// scopes, so entries can also name global args defined there. `tool` is
+/// the whole command's name.
+#[allow(clippy::too_many_arguments)]
 fn plan_one(
+    tool: &str,
     cmd: &Command,
     matches: &ArgMatches,
     parent: Option<(&Command, &ArgMatches)>,
@@ -381,6 +411,7 @@ fn plan_one(
     }
     let name = key.replace('_', "-");
     let authorizes = NEVER_DEFAULTED.contains(&name.as_str())
+        || NEVER_DEFAULTED_IN.contains(&(tool, name.as_str()))
         || (NEVER_DEFAULTED_SWITCHES.contains(&name.as_str())
             && matches!(arg.get_action(), ArgAction::SetTrue | ArgAction::SetFalse));
     if authorizes {
@@ -573,6 +604,34 @@ mod tests {
         assert!(err.contains("--yes"), "{err}");
         assert!(err.contains("authorizes a write"), "{err}");
         assert!(err.contains("command line"), "{err}");
+    }
+
+    /// `--fresh` replaces a review in one tool, and only skips a template
+    /// in another (#475).
+    #[test]
+    fn refuses_a_flag_only_in_the_tool_where_it_writes() {
+        #[derive(Parser)]
+        struct FreshCli {
+            #[command(subcommand)]
+            command: FreshCommand,
+        }
+        #[derive(clap::Subcommand)]
+        enum FreshCommand {
+            Run {
+                #[arg(long)]
+                fresh: bool,
+            },
+        }
+        let planned = |tool: &'static str, table: &str| {
+            let cmd = augment_command(FreshCli::command().name(tool));
+            let matches = cmd.clone().try_get_matches_from([tool, "run"]).unwrap();
+            plan_injections(&cmd, &matches, &table.parse().unwrap())
+        };
+        for table in ["fresh = true", "[run]\nfresh = true"] {
+            let err = planned("fedora-review-digest", table).unwrap_err();
+            assert!(err.contains("--fresh authorizes a write"), "{err}");
+            assert_eq!(planned("dbranch", table).unwrap(), ["--fresh"]);
+        }
     }
 
     /// `centos-contribute contribute --fork` forks a package on GitLab

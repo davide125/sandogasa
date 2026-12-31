@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### fedora-review-digest --fresh starts over instead of using the review that is there
+
+To download the Fedora review service's build again, or to be asked again
+whether it was inspected, its directory had to be deleted by hand. `run`
+offered to delete it, but only at a terminal.
+
+`digest --fresh` now downloads the service's latest build in place of the
+one that is there, which is deleted only once the new one is complete. A
+local review is left alone.
+
+`run --fresh` runs `fedora-review` again without asking. The result that
+was there is moved aside, deleted once there is a new one, and moved back
+if there is none. When the run fails halfway or is interrupted, both are
+kept, and later runs say where.
+
+`--fresh` can't be a default in the config file, as every run would then
+replace the review that is there (Resolves #475).
+
 ### fedora-review-digest no longer asks to update a pre-release crate to an older version
 
 A review of a package of `7.0.0-rc.15`, while the latest stable version

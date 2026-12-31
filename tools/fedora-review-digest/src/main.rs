@@ -72,6 +72,13 @@ struct RunArgs {
     )]
     copr: Vec<String>,
 
+    /// Run fedora-review again over a result that is there
+    ///
+    /// Without asking what to do with it. It is moved aside first, deleted
+    /// once the new review is complete, and moved back if there is none.
+    #[arg(long, help_heading = "Build")]
+    fresh: bool,
+
     /// Mock config; doubles as the COPR chroot name
     #[arg(short, long, value_name = "NAME", help_heading = "Build")]
     mock_config: Option<String>,
@@ -102,12 +109,12 @@ struct RunArgs {
     #[arg(long, value_name = "TEXT", help_heading = "Build")]
     uniqueext: Option<String>,
 
-    #[command(flatten, next_help_heading = "Digest")]
-    opts: DigestOpts,
-
     /// Print the fedora-review command without running it
     #[arg(long, help_heading = "Writing")]
     dry_run: bool,
+
+    #[command(flatten)]
+    opts: DigestOpts,
 }
 
 #[derive(Args)]
@@ -116,37 +123,50 @@ struct DigestArgs {
     #[arg(value_name = "DIR-OR-BUGID")]
     input: Option<String>,
 
+    /// Download the Fedora review service's build again
+    ///
+    /// In place of the one that is there, which is deleted once the new
+    /// one is complete, along with the mark that it was inspected. A local
+    /// review is left alone: `run --fresh` repeats it.
+    #[arg(long, conflicts_with = "no_net", help_heading = "Selection")]
+    fresh: bool,
+
     #[command(flatten)]
     opts: DigestOpts,
 }
 
 /// Digest options shared by the default action and `run` (which
 /// flows into a digest after the fedora-review build).
-#[derive(Args)]
+#[derive(Args, Clone)]
 struct DigestOpts {
+    /// Skip service lookup, registry check and pyp2spec comparison
+    #[arg(long, help_heading = "Selection")]
+    no_net: bool,
+
+    /// Base directory for bug-id lookup
+    #[arg(
+        long,
+        value_name = "DIR",
+        default_value = ".",
+        help_heading = "Selection"
+    )]
+    reviews_dir: PathBuf,
+
+    /// Post to Bugzilla: comment, review flag, claim
+    #[arg(long, help_heading = "Writing")]
+    post: bool,
+
+    /// Accept inferred checklist marks without prompting
+    #[arg(short = 'y', long, help_heading = "Writing")]
+    yes: bool,
+
     /// Reviewer note placed above the review ("LGTM!")
-    #[arg(short, long, value_name = "TEXT")]
+    #[arg(short, long, value_name = "TEXT", help_heading = "Output")]
     comment: Option<String>,
 
     /// Show a Python spec's changes from pyp2spec with CMD (e.g. difft)
-    #[arg(long, value_name = "CMD")]
+    #[arg(long, value_name = "CMD", help_heading = "Output")]
     diff_tool: Option<String>,
-
-    /// Skip service lookup, registry check and pyp2spec comparison
-    #[arg(long)]
-    no_net: bool,
-
-    /// Post to Bugzilla: comment, review flag, claim
-    #[arg(long)]
-    post: bool,
-
-    /// Base directory for bug-id lookup
-    #[arg(long, value_name = "DIR", default_value = ".")]
-    reviews_dir: PathBuf,
-
-    /// Accept inferred checklist marks without prompting
-    #[arg(short = 'y', long)]
-    yes: bool,
 }
 
 fn main() -> ExitCode {
@@ -158,7 +178,7 @@ fn main() -> ExitCode {
         None => {
             // The bare form, kept until the next breaking release (#162).
             if let Some(input) = &cli.digest.input {
-                warn_bare_form(input, &cli.digest.opts);
+                warn_bare_form(input, &cli.digest);
             }
             run(&cli.digest, true).map(|text| print!("{text}"))
         }
@@ -178,8 +198,12 @@ fn main() -> ExitCode {
 /// apart by blank lines. At a terminal it waits for Enter, so the
 /// warning is read before the review scrolls it away; without one it
 /// carries on.
-fn warn_bare_form(input: &str, opts: &DigestOpts) {
+fn warn_bare_form(input: &str, digest: &DigestArgs) {
     use sandogasa_cli::style;
+    let subcommand = match digest.fresh {
+        true => "digest --fresh",
+        false => "digest",
+    };
     let color = style::stderr_color();
     eprintln!(
         "\n{}\n  {}\n(or `run <BUGID>` to run fedora-review first)\n",
@@ -190,12 +214,12 @@ fn warn_bare_form(input: &str, opts: &DigestOpts) {
             color,
         ),
         style::paint(
-            &command_hint("digest", input, opts),
+            &command_hint(subcommand, input, &digest.opts),
             &format!("{}{}", style::BOLD, style::GREEN),
             color,
         ),
     );
-    if !opts.yes && std::io::stdin().is_terminal() {
+    if !digest.opts.yes && std::io::stdin().is_terminal() {
         eprint!("Press Enter to go on, Ctrl-C to stop: ");
         let _ = std::io::stderr().flush();
         let _ = read_answer();
@@ -346,6 +370,11 @@ fn cmd_run(args: &RunArgs) -> Result<(), String> {
         println!("{}", runner::display_command(&review_args));
         match &existing {
             Ok(None) => {}
+            Ok(Some(dir)) if args.fresh => eprintln!(
+                "note: {} is already there; the real run moves it aside, and deletes it once \
+                 the new review is complete",
+                dir.display()
+            ),
             Ok(Some(dir)) => eprintln!(
                 "note: {} is already there; the real run asks whether to reuse it",
                 dir.display()
@@ -355,13 +384,25 @@ fn cmd_run(args: &RunArgs) -> Result<(), String> {
         return Ok(());
     }
     let existing = existing?;
+    note_earlier(&args.opts.reviews_dir, &args.bug);
     let built_differently = !args.copr.is_empty()
         || !args.repo.is_empty()
         || args.mock_config.is_some()
         || !args.mock_option.is_empty()
         || args.uniqueext.is_some();
+    let mut review = || runner::run_fedora_review(&review_args, &args.opts.reviews_dir);
     let reuse = match &existing {
         None => false,
+        Some(dir) if args.fresh => {
+            // Known before the result there is touched.
+            check_replaceable(dir)?;
+            runner::check_installed()?;
+            if !args.no_digest {
+                interactive(&args.opts, "accept the inferred marks")?;
+            }
+            review_again(dir, &args.bug, &args.opts.reviews_dir, &mut review)?;
+            true
+        }
         Some(dir) => {
             let interactive = !args.opts.yes && std::io::stdin().is_terminal();
             settle_existing(
@@ -376,7 +417,7 @@ fn cmd_run(args: &RunArgs) -> Result<(), String> {
         }
     };
     if !reuse {
-        runner::run_fedora_review(&review_args, &args.opts.reviews_dir)?;
+        review()?;
     }
     if args.no_digest {
         let dir = find_review_dir(&args.opts.reviews_dir, &args.bug)?;
@@ -385,16 +426,123 @@ fn cmd_run(args: &RunArgs) -> Result<(), String> {
     }
     let digest = DigestArgs {
         input: Some(args.bug.clone()),
-        opts: DigestOpts {
-            comment: args.opts.comment.clone(),
-            diff_tool: args.opts.diff_tool.clone(),
-            yes: args.opts.yes,
-            reviews_dir: args.opts.reviews_dir.clone(),
-            no_net: args.opts.no_net,
-            post: args.opts.post,
-        },
+        fresh: false,
+        opts: args.opts.clone(),
     };
     run(&digest, false).map(|text| print!("{text}"))
+}
+
+/// The results for `bug` under `reviews` that a `--fresh` moved aside
+/// ([`service::aside`]) and that are still there: it was interrupted, or
+/// failed halfway, or could not delete them.
+fn earlier_results(reviews: &Path, bug: &str) -> Vec<PathBuf> {
+    let prefix = service::aside_prefix(bug);
+    let in_dir = |dir: &Path| {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        entries.map(|e| e.path()).collect::<Vec<_>>()
+    };
+    let named = |path: &PathBuf| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with(&prefix)
+    };
+    let mut found: Vec<PathBuf> = in_dir(reviews)
+        .iter()
+        .filter(|p| named(p))
+        .flat_map(|aside| in_dir(aside))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Say where [`earlier_results`] are, which nothing else here looks for.
+fn note_earlier(reviews: &Path, bug: &str) {
+    for dir in earlier_results(reviews, bug) {
+        eprintln!(
+            "note: an earlier result for bug {bug} is in {}, where --fresh moved it. Delete it \
+             once there is a complete new one, or move it back.",
+            dir.display()
+        );
+    }
+}
+
+/// Whether `run --fresh` may put a new review in place of `dir`, which it
+/// found by its name alone: only of what fedora-review or this tool made,
+/// if only a part of it, and not from inside it, as `.` and `..` then name
+/// something else once it is moved.
+fn check_replaceable(dir: &Path) -> Result<(), String> {
+    let made = ["review.txt", "review.json", "service-review.toml", "srpm"];
+    if !made.iter().any(|name| dir.join(name).exists()) {
+        return Err(format!(
+            "{} does not look like a review, so --fresh does not replace it; move it away",
+            dir.display()
+        ));
+    }
+    let full = std::fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if std::env::current_dir().is_ok_and(|here| here.starts_with(&full)) {
+        return Err(format!(
+            "{} would be replaced: run this from outside it",
+            full.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Run `review` for `bug` in place of the result in `dir`, under
+/// `reviews`, which is moved aside for it: fedora-review refuses to start
+/// with it there. It is deleted once there is a new one, and moved back
+/// when there is none. A review that fails can leave a part of one, to see
+/// why from: then both are kept.
+fn review_again(
+    dir: &Path,
+    bug: &str,
+    reviews: &Path,
+    review: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let kept = service::aside(bug, dir, reviews)?;
+    let emptied = || {
+        let _ = kept.parent().map(std::fs::remove_dir);
+    };
+    if let Err(e) = std::fs::rename(dir, &kept) {
+        emptied();
+        return Err(format!("moving {}: {e}", dir.display()));
+    }
+    eprintln!(
+        "Moved {} to {} until the new review is complete.",
+        dir.display(),
+        kept.display()
+    );
+    let done = review();
+    let made = existing_result(reviews, bug);
+    match (&done, &made) {
+        (Ok(()), Ok(Some(_))) => {
+            if let Err(e) = std::fs::remove_dir_all(&kept) {
+                eprintln!(
+                    "warning: removing the earlier result, now {}: {e}",
+                    kept.display()
+                );
+            }
+            emptied();
+            Ok(())
+        }
+        (_, Ok(None)) => {
+            let why = done
+                .err()
+                .unwrap_or_else(|| "fedora-review left no result".into());
+            if let Err(e) = std::fs::rename(&kept, dir) {
+                return Err(format!(
+                    "{why}\nThe earlier result is still in {}: moving it back failed: {e}",
+                    kept.display()
+                ));
+            }
+            emptied();
+            eprintln!("Moved the earlier result back to {}.", dir.display());
+            Err(why)
+        }
+        _ => {
+            eprintln!("The earlier result is kept in {}.", kept.display());
+            done.and(made.map(|_| ()))
+        }
+    }
 }
 
 /// What keeps the review from covering the package's current files, when
@@ -529,15 +677,20 @@ fn page(files: &[PathBuf], colors: bool, wait: &mut dyn FnMut()) -> Result<(), S
 
 /// Whether the reviewer has inspected the package in `dir`: what they
 /// said before of this build, or say now to `confirm`, which is kept in
-/// the directory. `confirm` takes a question and what Enter answers.
+/// the directory. `confirm` takes a question and what Enter answers, and
+/// `again` is the command to be asked anew with.
 fn mark_inspected(
     dir: &Path,
     record: &mut Record,
+    again: Option<&str>,
     confirm: &mut dyn FnMut(&str, bool) -> bool,
     page: &mut dyn FnMut(&[PathBuf]) -> Result<(), String>,
 ) -> Result<bool, String> {
     if let Some(day) = &record.inspected {
         eprintln!("Build marked as inspected on {day}: {}", dir.display());
+        if let Some(again) = again {
+            eprintln!("To download it again and be asked anew:\n  {again}");
+        }
         return Ok(true);
     }
     eprintln!(
@@ -593,6 +746,77 @@ fn unattended(issues: &[Issue]) -> Result<(), String> {
     }
 }
 
+/// Download `build` in place of the service's build in `dir`, which is
+/// deleted once the new one is complete.
+fn fetch_over(dir: &Path, bug: u64, build: &service::Build) -> Result<PathBuf, String> {
+    // The parent of a directory given as `.` or a bare name is only in its
+    // full path.
+    let full = std::fs::canonicalize(dir).map_err(|e| format!("finding {}: {e}", dir.display()))?;
+    let reviews = full.parent().ok_or("the review is in no directory")?;
+    service::fetch(bug, build, reviews, Some(&full))
+}
+
+/// The `subcommand` command line for the review in `dir`, given as
+/// `input`: by its bug, in the directory it is in. `None` when its name
+/// doesn't start with a bug.
+fn hint_for(subcommand: &str, input: &str, dir: &Path, opts: &DigestOpts) -> Option<String> {
+    let full = std::fs::canonicalize(dir).ok()?;
+    let bug = bug_id(input, &full)?;
+    let mut opts = opts.clone();
+    if !looks_like_bug_id(input) {
+        opts.reviews_dir = full.parent()?.to_path_buf();
+    }
+    Some(command_hint(subcommand, &bug.to_string(), &opts))
+}
+
+/// The review in `dir`, for `digest --fresh`: of the review service's
+/// latest build, downloaded again. A local review isn't the service's to
+/// replace.
+fn fresh_review(input: &str, dir: &Path, opts: &DigestOpts) -> Result<(PathBuf, Review), String> {
+    let Some(old) = Record::read(dir)? else {
+        let hint = hint_for("run --fresh", input, dir, opts)
+            .map(|hint| format!("\nTo run fedora-review again:\n  {hint}"));
+        return Err(format!(
+            "{} holds a local review, which the Fedora review service's build does not replace{}",
+            dir.display(),
+            hint.unwrap_or_default()
+        ));
+    };
+    // Its name is only in the full path when it is given as `.`.
+    let full = std::fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // A directory can be renamed; the build says which bug it is for.
+    let bug = match (old.bug(), bug_id(input, &full)) {
+        (Some(built), Some(named)) if built != named => {
+            return Err(format!(
+                "{} is of bug {built}'s build, not of bug {named}'s, so --fresh does not replace \
+                 it",
+                dir.display()
+            ));
+        }
+        (built, named) => built
+            .or(named)
+            .ok_or_else(|| format!("{}: cannot tell which bug it is for", full.display()))?,
+    };
+    // Known before anything is downloaded.
+    interactive(opts, "print its digest")?;
+    if opts.yes && opts.post {
+        unattended(&[unread_issue()])?;
+    }
+    eprintln!("Looking up the latest Fedora review service comment on bug {bug}…");
+    let unchanged = |why: String| format!("{why}\n{} is left as it was", dir.display());
+    let found = service::find(bug).map_err(unchanged)?;
+    let failed = "latest Fedora review service build did not succeed";
+    let build = found.build.as_ref();
+    let build = build.ok_or_else(|| unchanged(failed.into()))?;
+    // Worth knowing before all of it is downloaded.
+    if service::generator(build).map_err(unchanged)? == Generator::Unknown {
+        return Err(unchanged(nothing_to_digest(&build.package)));
+    }
+    let new = fetch_over(dir, bug, build)?;
+    let record = Record::of(build);
+    service_review(input, new, record, Some(Ok(found)), opts)
+}
+
 /// The review in `dir`, made from the review service's build that
 /// `record` names, with an issue for each thing that keeps it from being
 /// approved: a newer build, a package that may have changed, or one the
@@ -632,12 +856,7 @@ fn service_review(
                 );
                 let replace = format!("Download the new build? This deletes {}", dir.display());
                 if interactive && confirm(&replace, false) {
-                    // The parent of a directory given as `.` or a bare
-                    // name is only in its full path.
-                    let full = std::fs::canonicalize(&dir)
-                        .map_err(|e| format!("finding {}: {e}", dir.display()))?;
-                    let reviews = full.parent().ok_or("the review is in no directory")?;
-                    dir = service::fetch(bug, &build, reviews, Some(&full))?;
+                    dir = fetch_over(&dir, bug, &build)?;
                     record = Record::of(&build);
                 } else {
                     outdated = Some("the service has built the package again since");
@@ -660,13 +879,27 @@ fn service_review(
         return Err(nothing_to_digest(&dir.display().to_string()));
     }
     // An answer from an earlier run counts under `-y` too, and is said.
+    // Not with -y --post, which a build nobody has inspected is refused.
+    let asked = DigestOpts {
+        no_net: false,
+        post: false,
+        yes: false,
+        ..opts.clone()
+    };
+    let again = hint_for("digest --fresh", input, &dir, &asked);
     let inspected = (interactive || record.inspected.is_some())
-        && mark_inspected(&dir, &mut record, &mut confirm, &mut |files| {
-            let colors = color::wanted() && std::io::stdout().is_terminal();
-            page(files, colors, &mut || {
-                read_answer();
-            })
-        })?;
+        && mark_inspected(
+            &dir,
+            &mut record,
+            again.as_deref(),
+            &mut confirm,
+            &mut |files| {
+                let colors = color::wanted() && std::io::stdout().is_terminal();
+                page(files, colors, &mut || {
+                    read_answer();
+                })
+            },
+        )?;
     if !inspected {
         review.issues.insert(0, unread_issue());
     }
@@ -705,7 +938,12 @@ fn run(cli: &DigestArgs, allow_service: bool) -> Result<String, String> {
         .input
         .as_deref()
         .ok_or("provide a fedora-review result directory or a bug id")?;
+    // `run`, which gets here with `allow_service` off, has said it.
+    if allow_service && looks_like_bug_id(input) {
+        note_earlier(&cli.opts.reviews_dir, input);
+    }
     let (dir, mut review) = match resolve_input(input, &cli.opts.reviews_dir) {
+        Ok(dir) if cli.fresh => fresh_review(input, &dir, &cli.opts)?,
         Ok(dir) => match Record::read(&dir)? {
             None => {
                 let review = Review::from_dir(&dir)?;
@@ -1227,7 +1465,8 @@ fn shell_word(arg: &str) -> String {
 /// given, to suggest: `run` when there is no result yet, `digest` when
 /// `run` will not run over one.
 fn command_hint(subcommand: &str, bug: &str, opts: &DigestOpts) -> String {
-    let mut argv = vec!["fedora-review-digest".to_string(), subcommand.to_string()];
+    let mut argv = vec!["fedora-review-digest".to_string()];
+    argv.extend(subcommand.split(' ').map(str::to_string));
     if opts.reviews_dir != Path::new(".") {
         argv.push("--reviews-dir".into());
         argv.push(opts.reviews_dir.display().to_string());
@@ -1294,14 +1533,14 @@ fn settle_existing(
     if !interactive && from_service {
         return Err(format!(
             "{} is already there, made from the Fedora review service's build, not by a local \
-             review, and fedora-review will not run over it; remove it and run again",
+             review, and fedora-review will not run over it; add --fresh to run it in its place",
             dir.display()
         ));
     }
     if !interactive {
         return Err(format!(
             "{} is already there, and fedora-review will not run over it; \
-             digest it with `{}`, or remove it and run again",
+             digest it with `{}`, or add --fresh to run it again",
             dir.display(),
             command_hint("digest", bug, opts)
         ));
@@ -1602,6 +1841,7 @@ mod tests {
         let inspected = mark_inspected(
             dir.path(),
             &mut record,
+            None,
             &mut |question, default| {
                 asked.push((question.to_string(), default));
                 asked.len() == 1
@@ -1625,14 +1865,14 @@ mod tests {
         // Said once, it is kept with the build.
         let mut yes = |_: &str, _: bool| true;
         assert_eq!(
-            mark_inspected(dir.path(), &mut record, &mut yes, &mut |_| Ok(())),
+            mark_inspected(dir.path(), &mut record, None, &mut yes, &mut |_| Ok(())),
             Ok(true)
         );
         let mut kept = Record::read(dir.path()).unwrap().unwrap();
         assert!(kept.inspected.is_some());
         let mut never = |question: &str, _: bool| panic!("asked {question}");
         assert_eq!(
-            mark_inspected(dir.path(), &mut kept, &mut never, &mut |_| Ok(())),
+            mark_inspected(dir.path(), &mut kept, None, &mut never, &mut |_| Ok(())),
             Ok(true)
         );
     }

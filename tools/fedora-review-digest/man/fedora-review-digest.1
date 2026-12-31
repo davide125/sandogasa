@@ -1,40 +1,48 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH fedora-review-digest 1 2026-12-29 "sandogasa 0.29.2" "Sandogasa Manual"
+.TH fedora-review-digest 1 2026-12-31 "sandogasa 0.29.2" "Sandogasa Manual"
 .SH NAME
 fedora\-review\-digest \- Condense a fedora\-review run of an auto\-generated spec into a review comment
 .SH SYNOPSIS
-\fBfedora\-review\-digest\fR [\fB\-c\fR|\fB\-\-comment\fR] [\fB\-\-diff\-tool\fR] [\fB\-\-no\-net\fR] [\fB\-\-post\fR] [\fB\-\-reviews\-dir\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIDIR\-OR\-BUGID\fR] [\fIsubcommands\fR]
+\fBfedora\-review\-digest\fR [\fB\-\-fresh\fR] [\fB\-\-no\-net\fR] [\fB\-\-reviews\-dir\fR] [\fB\-\-post\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-c\fR|\fB\-\-comment\fR] [\fB\-\-diff\-tool\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIDIR\-OR\-BUGID\fR] [\fIsubcommands\fR]
 .SH DESCRIPTION
 Condense a fedora\-review run of an auto\-generated spec into a review comment
 .SH OPTIONS
 .TP
-\fB\-c\fR, \fB\-\-comment\fR \fI<TEXT>\fR
-Reviewer note placed above the review ("LGTM!")
-.TP
-\fB\-\-diff\-tool\fR \fI<CMD>\fR
-Show a Python spec\*(Aqs changes from pyp2spec with CMD (e.g. difft)
-.TP
-\fB\-\-no\-net\fR
-Skip service lookup, registry check and pyp2spec comparison
-.TP
-\fB\-\-post\fR
-Post to Bugzilla: comment, review flag, claim
-.TP
-\fB\-\-reviews\-dir\fR \fI<DIR>\fR [default: .]
-Base directory for bug\-id lookup
-.TP
-\fB\-y\fR, \fB\-\-yes\fR
-Accept inferred checklist marks without prompting
-.TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 \fB\-V\fR, \fB\-\-version\fR
 Print version
 .TP
 [\fIDIR\-OR\-BUGID\fR]
 Result directory or bug id (local first, then Fedora review service)
+.SH SELECTION
+.TP
+\fB\-\-fresh\fR
+Download the Fedora review service\*(Aqs build again
+
+In place of the one that is there, which is deleted once the new one is complete, along with the mark that it was inspected. A local review is left alone: `run \-\-fresh` repeats it.
+.TP
+\fB\-\-no\-net\fR
+Skip service lookup, registry check and pyp2spec comparison
+.TP
+\fB\-\-reviews\-dir\fR \fI<DIR>\fR [default: .]
+Base directory for bug\-id lookup
+.SH WRITING
+.TP
+\fB\-\-post\fR
+Post to Bugzilla: comment, review flag, claim
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+Accept inferred checklist marks without prompting
+.SH OUTPUT
+.TP
+\fB\-c\fR, \fB\-\-comment\fR \fI<TEXT>\fR
+Reviewer note placed above the review ("LGTM!")
+.TP
+\fB\-\-diff\-tool\fR \fI<CMD>\fR
+Show a Python spec\*(Aqs changes from pyp2spec with CMD (e.g. difft)
 .SH COMMANDS
 .SS fedora-review-digest config
 \fBfedora\-review\-digest config\fR [\fB\-\-all\fR] [\fB\-\-token\fR] [\fB\-h\fR|\fB\-\-help\fR]
@@ -50,40 +58,48 @@ Ask again only for the token kept for HOST (e.g. forge.fedoraproject.org, or its
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .SS fedora-review-digest digest
-\fBfedora\-review\-digest digest\fR [\fB\-c\fR|\fB\-\-comment\fR] [\fB\-\-diff\-tool\fR] [\fB\-\-no\-net\fR] [\fB\-\-post\fR] [\fB\-\-reviews\-dir\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIDIR\-OR\-BUGID\fR]
+\fBfedora\-review\-digest digest\fR [\fB\-\-fresh\fR] [\fB\-\-no\-net\fR] [\fB\-\-reviews\-dir\fR] [\fB\-\-post\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-c\fR|\fB\-\-comment\fR] [\fB\-\-diff\-tool\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIDIR\-OR\-BUGID\fR]
 .PP
 Digest an existing fedora\-review result
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+[\fIDIR\-OR\-BUGID\fR]
+Result directory or bug id (local first, then Fedora review service)
+.SH SELECTION
+.TP
+\fB\-\-fresh\fR
+Download the Fedora review service\*(Aqs build again
+
+In place of the one that is there, which is deleted once the new one is complete, along with the mark that it was inspected. A local review is left alone: `run \-\-fresh` repeats it.
+.TP
+\fB\-\-no\-net\fR
+Skip service lookup, registry check and pyp2spec comparison
+.TP
+\fB\-\-reviews\-dir\fR \fI<DIR>\fR [default: .]
+Base directory for bug\-id lookup
+.SH WRITING
+.TP
+\fB\-\-post\fR
+Post to Bugzilla: comment, review flag, claim
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+Accept inferred checklist marks without prompting
+.SH OUTPUT
 .TP
 \fB\-c\fR, \fB\-\-comment\fR \fI<TEXT>\fR
 Reviewer note placed above the review ("LGTM!")
 .TP
 \fB\-\-diff\-tool\fR \fI<CMD>\fR
 Show a Python spec\*(Aqs changes from pyp2spec with CMD (e.g. difft)
-.TP
-\fB\-\-no\-net\fR
-Skip service lookup, registry check and pyp2spec comparison
-.TP
-\fB\-\-post\fR
-Post to Bugzilla: comment, review flag, claim
-.TP
-\fB\-\-reviews\-dir\fR \fI<DIR>\fR [default: .]
-Base directory for bug\-id lookup
-.TP
-\fB\-y\fR, \fB\-\-yes\fR
-Accept inferred checklist marks without prompting
-.TP
-\fB\-h\fR, \fB\-\-help\fR
-Print help
-.TP
-[\fIDIR\-OR\-BUGID\fR]
-Result directory or bug id (local first, then Fedora review service)
 .SS fedora-review-digest run
-\fBfedora\-review\-digest run\fR [\fB\-\-copr\fR] [\fB\-m\fR|\fB\-\-mock\-config\fR] [\fB\-\-mock\-option\fR] [\fB\-\-no\-digest\fR] [\fB\-\-repo\fR] [\fB\-\-uniqueext\fR] [\fB\-c\fR|\fB\-\-comment\fR] [\fB\-\-diff\-tool\fR] [\fB\-\-no\-net\fR] [\fB\-\-post\fR] [\fB\-\-reviews\-dir\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-dry\-run\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIBUGID\fR>
+\fBfedora\-review\-digest run\fR [\fB\-\-copr\fR] [\fB\-\-fresh\fR] [\fB\-m\fR|\fB\-\-mock\-config\fR] [\fB\-\-mock\-option\fR] [\fB\-\-no\-digest\fR] [\fB\-\-repo\fR] [\fB\-\-uniqueext\fR] [\fB\-\-dry\-run\fR] [\fB\-\-no\-net\fR] [\fB\-\-reviews\-dir\fR] [\fB\-\-post\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-c\fR|\fB\-\-comment\fR] [\fB\-\-diff\-tool\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIBUGID\fR>
 .PP
 Run fedora\-review on a bug, then digest the result
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 <\fIBUGID\fR>
 Review\-request Bugzilla bug id (fedora\-review \-b)
@@ -91,6 +107,11 @@ Review\-request Bugzilla bug id (fedora\-review \-b)
 .TP
 \fB\-\-copr\fR \fI<OWNER/PROJECT>\fR
 COPR(s) with staged deps (owner/project; CSV ok)
+.TP
+\fB\-\-fresh\fR
+Run fedora\-review again over a result that is there
+
+Without asking what to do with it. It is moved aside first, deleted once the new review is complete, and moved back if there is none.
 .TP
 \fB\-m\fR, \fB\-\-mock\-config\fR \fI<NAME>\fR
 Mock config; doubles as the COPR chroot name
@@ -106,26 +127,27 @@ Extra repo baseurl(s) to build against (CSV ok)
 .TP
 \fB\-\-uniqueext\fR \fI<TEXT>\fR
 Unique mock buildroot suffix (mock \-\-uniqueext)
-.SH DIGEST
+.SH WRITING
+.TP
+\fB\-\-dry\-run\fR
+Print the fedora\-review command without running it
+.TP
+\fB\-\-post\fR
+Post to Bugzilla: comment, review flag, claim
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+Accept inferred checklist marks without prompting
+.SH SELECTION
+.TP
+\fB\-\-no\-net\fR
+Skip service lookup, registry check and pyp2spec comparison
+.TP
+\fB\-\-reviews\-dir\fR \fI<DIR>\fR [default: .]
+Base directory for bug\-id lookup
+.SH OUTPUT
 .TP
 \fB\-c\fR, \fB\-\-comment\fR \fI<TEXT>\fR
 Reviewer note placed above the review ("LGTM!")
 .TP
 \fB\-\-diff\-tool\fR \fI<CMD>\fR
 Show a Python spec\*(Aqs changes from pyp2spec with CMD (e.g. difft)
-.TP
-\fB\-\-no\-net\fR
-Skip service lookup, registry check and pyp2spec comparison
-.TP
-\fB\-\-post\fR
-Post to Bugzilla: comment, review flag, claim
-.TP
-\fB\-\-reviews\-dir\fR \fI<DIR>\fR [default: .]
-Base directory for bug\-id lookup
-.TP
-\fB\-y\fR, \fB\-\-yes\fR
-Accept inferred checklist marks without prompting
-.SH WRITING
-.TP
-\fB\-\-dry\-run\fR
-Print the fedora\-review command without running it

@@ -89,10 +89,34 @@ pub fn generator(build: &Build) -> Result<Generator, String> {
     Ok(detect_generator(&text))
 }
 
+/// What the hidden directories start with that the results for `bug` are
+/// moved to while a new one is made.
+pub fn aside_prefix(bug: &str) -> String {
+    format!(".{bug}-before-")
+}
+
+/// Where to move the result in `dir` for `bug` while a new one is made: in
+/// a new directory under `reviews`, hidden, so that it isn't taken for a
+/// result of the bug's. It stays when this process is interrupted.
+pub fn aside(bug: &str, dir: &Path, reviews: &Path) -> Result<PathBuf, String> {
+    let name = dir.file_name().ok_or("the review directory has no name")?;
+    let made = tempfile::Builder::new()
+        .prefix(&aside_prefix(bug))
+        .tempdir_in(reviews)
+        .map_err(|e| format!("making a directory in {}: {e}", reviews.display()))?
+        .keep();
+    // As `reviews` is given, not with the full path tempfile makes of it.
+    Ok(reviews
+        .join(made.file_name().unwrap_or_default())
+        .join(name))
+}
+
 /// Download `build` into `<bug>-<package>` under `reviews`, laid out as
 /// `fedora-review` does it, and record in it where it came from. The
 /// directory is only there with everything in it. `replaces` is the
-/// directory of an older build, deleted once the new one is complete.
+/// directory of an older build, deleted once the new one is complete and
+/// is known to be one that can be digested; an error says what became of
+/// it.
 pub fn fetch(
     bug: u64,
     build: &Build,
@@ -106,6 +130,10 @@ pub fn fetch(
     if dir.exists() && !replaces.is_some_and(replaced) {
         return Err(format!("{} is already there", dir.display()));
     }
+    let unchanged = |why: String| match replaces {
+        Some(old) => format!("{why}\n{} is left as it was", old.display()),
+        None => why,
+    };
     eprintln!(
         "Downloading the Fedora review service's build from {}/",
         build.url
@@ -115,12 +143,37 @@ pub fn fetch(
         .tempdir_in(reviews)
         .map_err(|e| format!("making a directory in {}: {e}", reviews.display()))?;
     let new = tmp.path().join("review");
-    fs::create_dir(&new).map_err(|e| e.to_string())?;
-    collect(&new, &build.url, &build.package, download)?;
-    unpack(&new)?;
-    Record::of(build).write(&new)?;
-    put(&new, &dir, replaces, &tmp.path().join("old"))?;
-    Ok(dir)
+    let complete = || -> Result<(), String> {
+        fs::create_dir(&new).map_err(|e| e.to_string())?;
+        collect(&new, &build.url, &build.package, download)?;
+        unpack(&new)?;
+        Record::of(build).write(&new)?;
+        if replaces.is_some() && printable(&new)?.spec.generator == Generator::Unknown {
+            return Err("the new build's spec is not one that can be digested".into());
+        }
+        Ok(())
+    };
+    complete().map_err(unchanged)?;
+    let Some(old) = replaces else {
+        return match put(&new, &dir, None, &new) {
+            Ok(()) => Ok(dir),
+            Err(Failure::Unchanged(why) | Failure::Stranded(why)) => Err(why),
+        };
+    };
+    let aside = aside(&bug.to_string(), old, reviews).map_err(unchanged)?;
+    let done = put(&new, &dir, replaces, &aside);
+    if let Err(Failure::Stranded(why)) = done {
+        return Err(format!(
+            "{why}\nThe earlier build is now in {}",
+            aside.display()
+        ));
+    }
+    // Only when it is empty, as when the old build could not be deleted.
+    let _ = aside.parent().map(fs::remove_dir);
+    match done {
+        Ok(()) => Ok(dir),
+        Err(Failure::Unchanged(why) | Failure::Stranded(why)) => Err(unchanged(why)),
+    }
 }
 
 /// Whether the files `links` lead to are the ones that the build in the
@@ -136,10 +189,7 @@ pub fn check(dir: &Path, record: &Record, links: &Links) -> Checked {
 /// Its texts go to the terminal and into the review comment, so control
 /// characters are kept out of them.
 pub fn read(dir: &Path, record: &Record) -> Result<Review, String> {
-    let mut review = Review::from_dir(dir)?;
-    if review.spec_text.contains(unprintable) {
-        return Err("the spec has control characters".into());
-    }
+    let mut review = printable(dir)?;
     for issue in &mut review.issues {
         let parts = [&mut issue.name, &mut issue.text];
         for part in parts.into_iter().chain(issue.note.as_mut()) {
@@ -184,18 +234,49 @@ pub fn read(dir: &Path, record: &Record) -> Result<Review, String> {
     Ok(review)
 }
 
+/// The review in `dir`, unless its spec has control characters.
+fn printable(dir: &Path) -> Result<Review, String> {
+    let review = Review::from_dir(dir)?;
+    match review.spec_text.contains(unprintable) {
+        true => Err("the spec has control characters".into()),
+        false => Ok(review),
+    }
+}
+
+/// Why [`put`] failed, by where that leaves the directory to replace.
+#[derive(Debug)]
+enum Failure {
+    /// It is where it was.
+    Unchanged(String),
+    /// It could not be moved back, and is still aside.
+    Stranded(String),
+}
+
 /// Move the complete directory `new` to `dir`, and delete the one it
 /// `replaces`, which is moved to `aside` first and back when `new` cannot
-/// take its place.
-fn put(new: &Path, dir: &Path, replaces: Option<&Path>, aside: &Path) -> Result<(), String> {
+/// take its place; `rename` moves them.
+fn put_with(
+    new: &Path,
+    dir: &Path,
+    replaces: Option<&Path>,
+    aside: &Path,
+    rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), Failure> {
     if let Some(old) = replaces {
-        fs::rename(old, aside).map_err(|e| format!("moving {}: {e}", old.display()))?;
+        rename(old, aside)
+            .map_err(|e| Failure::Unchanged(format!("moving {}: {e}", old.display())))?;
     }
-    if let Err(e) = fs::rename(new, dir) {
-        if let Some(old) = replaces {
-            fs::rename(aside, old).map_err(|e| format!("moving {} back: {e}", old.display()))?;
+    if let Err(e) = rename(new, dir) {
+        let why = format!("making {}: {e}", dir.display());
+        if let Some(old) = replaces
+            && let Err(e) = rename(aside, old)
+        {
+            return Err(Failure::Stranded(format!(
+                "{why}, and moving {} back: {e}",
+                old.display()
+            )));
         }
-        return Err(format!("making {}: {e}", dir.display()));
+        return Err(Failure::Unchanged(why));
     }
     if replaces.is_some()
         && let Err(e) = fs::remove_dir_all(aside)
@@ -206,6 +287,11 @@ fn put(new: &Path, dir: &Path, replaces: Option<&Path>, aside: &Path) -> Result<
         );
     }
     Ok(())
+}
+
+/// [`put_with`] the file system's own rename.
+fn put(new: &Path, dir: &Path, replaces: Option<&Path>, aside: &Path) -> Result<(), Failure> {
+    put_with(new, dir, replaces, aside, &|from, to| fs::rename(from, to))
 }
 
 /// Whether `part` can stand as one part of a URL's path as it is.
@@ -664,11 +750,26 @@ mod tests {
         let aside = tmp.path().join("aside");
         // Never over a directory it was not told to replace.
         let err = put(&new, &dir, None, &aside).unwrap_err();
-        assert!(err.contains("making"), "{err}");
+        assert!(
+            matches!(&err, Failure::Unchanged(e) if e.contains("making")),
+            "{err:?}"
+        );
         // The old one is back when there is nothing to replace it.
         let none = tmp.path().join("none");
-        put(&none, &dir, Some(&dir), &aside).unwrap_err();
+        let err = put(&none, &dir, Some(&dir), &aside).unwrap_err();
+        assert!(matches!(err, Failure::Unchanged(_)), "{err:?}");
         assert!(dir.join("older").exists());
+        // Nor can it be moved back, as something took its place meanwhile:
+        // it is still aside, and said to be.
+        let first = std::cell::Cell::new(true);
+        let once = |from: &Path, to: &Path| match first.replace(false) {
+            true => fs::rename(from, to),
+            false => Err(std::io::ErrorKind::DirectoryNotEmpty.into()),
+        };
+        let err = put_with(&new, &dir, Some(&dir), &aside, &once).unwrap_err();
+        assert!(matches!(err, Failure::Stranded(_)), "{err:?}");
+        assert!(aside.join("older").exists() && !dir.exists());
+        fs::rename(&aside, &dir).unwrap();
         put(&new, &dir, Some(&dir), &aside).unwrap();
         assert!(dir.join("newer").exists() && !dir.join("older").exists());
         assert!(!new.exists() && !aside.exists());

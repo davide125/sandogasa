@@ -33,6 +33,13 @@ impl Record {
         }
     }
 
+    /// The bug the build is for, which its directory on Copr names
+    /// (`…/fedora-review-<bug>-<package>/…`).
+    pub fn bug(&self) -> Option<u64> {
+        let (_, rest) = self.build.split_once("/fedora-review-")?;
+        rest.split_once('-')?.0.parse().ok()
+    }
+
     /// The record in `dir`; `None` for a review `fedora-review` made. One
     /// that cannot be read is an error, as the review would pass for a
     /// local one.
@@ -60,6 +67,23 @@ impl Record {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_bug_is_in_the_builds_address() {
+        let of = |build: &str| {
+            let (build, reported) = (build.to_string(), String::new());
+            super::Record {
+                build,
+                reported,
+                inspected: None,
+            }
+            .bug()
+        };
+        let results = "https://download.copr.fedorainfracloud.org/results/@fedora-review";
+        let build = format!("{results}/fedora-review-2489102-rust-demo/rawhide/12-rust-demo");
+        assert_eq!(of(&build), Some(2489102));
+        assert_eq!(of("https://example.org/12-demo"), None);
+    }
+
     use super::*;
 
     #[test]

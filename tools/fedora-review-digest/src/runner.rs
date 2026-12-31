@@ -129,16 +129,22 @@ pub fn display_command(args: &[String]) -> String {
     out
 }
 
+/// Whether there is a `fedora-review` to run.
+pub fn check_installed() -> Result<(), String> {
+    match sandogasa_cli::tool_exists("fedora-review") {
+        true => Ok(()),
+        false => Err("fedora-review not found on PATH.\n\
+             Install it with: sudo dnf install fedora-review"
+            .to_string()),
+    }
+}
+
 /// Run `fedora-review` in `reviews_dir` with output streaming to
 /// the terminal (mock builds run for minutes; the user should see
 /// progress). The result directory lands as
 /// `<reviews_dir>/<bug>-<name>/`.
 pub fn run_fedora_review(args: &[String], reviews_dir: &Path) -> Result<(), String> {
-    if !sandogasa_cli::tool_exists("fedora-review") {
-        return Err("fedora-review not found on PATH.\n\
-             Install it with: sudo dnf install fedora-review"
-            .to_string());
-    }
+    check_installed()?;
     eprintln!("running: {}", display_command(args));
     let status = std::process::Command::new("fedora-review")
         .args(args)

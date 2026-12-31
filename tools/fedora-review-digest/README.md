@@ -62,7 +62,8 @@ and stays there when it differs from the shared one on purpose.
 
 ```
 fedora-review-digest digest <DIR-OR-BUGID> [--comment <TEXT>] [-y]
-    [--reviews-dir <DIR>] [--no-net] [--post] [--diff-tool <CMD>]
+    [--reviews-dir <DIR>] [--fresh | --no-net] [--post]
+    [--diff-tool <CMD>]
 ```
 
 `digest` reads a finished review — either the directory `fedora-review`
@@ -130,6 +131,11 @@ the directory. If its newest build failed, the one you have cannot be
 approved. With `-y`, nothing is asked: a review from the service is
 approved, and posted with `--post`, only when you marked that build as
 inspected on an earlier run, and the package is the same.
+
+`--fresh` downloads the service's latest build again, in place of the one
+you have, and asks whether you inspected it anew. The directory, with
+anything you added to it, is deleted only once the new build is complete.
+A local review is not replaced: `run --fresh` repeats that.
 
 The packages come from whoever asked for the review. They are unpacked
 with a limit on the size of each, and nothing in them is run. Copr does not
@@ -287,6 +293,14 @@ directory, so when one is already there, `run` asks whether to reuse
 it (digest it as it is, the default), delete it and run fedora-review
 again (confirmed once more), or stop; without a terminal, or under
 `-y`, it stops and says how to do either.
+
+`--fresh` runs `fedora-review` again without asking, unless the directory
+does not look like a review. It is moved aside first, to a hidden one next
+to it, and deleted once there is a new review. It is moved back when
+`fedora-review` leaves none; when it fails and leaves a part of one, both
+are kept, and the tool says where. After Ctrl-C the earlier result is
+still in the hidden directory, `.<id>-before-…`; `digest` and `run` point
+to it from then on.
 
 ## Posting to Bugzilla
 
