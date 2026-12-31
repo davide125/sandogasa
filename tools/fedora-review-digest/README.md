@@ -294,13 +294,13 @@ it (digest it as it is, the default), delete it and run fedora-review
 again (confirmed once more), or stop; without a terminal, or under
 `-y`, it stops and says how to do either.
 
-`--fresh` runs `fedora-review` again without asking, unless the directory
-does not look like a review. It is moved aside first, to a hidden one next
-to it, and deleted once there is a new review. It is moved back when
-`fedora-review` leaves none; when it fails and leaves a part of one, both
-are kept, and the tool says where. After Ctrl-C the earlier result is
-still in the hidden directory, `.<id>-before-…`; `digest` and `run` point
-to it from then on.
+`--fresh` runs `fedora-review` again without asking, unless the
+directory does not look like a review. It is moved aside first, to a
+hidden one next to it, and deleted once there is a new review. It is
+moved back when `fedora-review` leaves none, or could not download the
+package; when it fails later, both are kept, and the tool says where.
+After Ctrl-C the earlier result is still in the hidden directory,
+`.<id>-before-…`; `digest` and `run` point to it from then on.
 
 ## Posting to Bugzilla
 

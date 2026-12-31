@@ -417,7 +417,12 @@ fn cmd_run(args: &RunArgs) -> Result<(), String> {
         }
     };
     if !reuse {
-        review()?;
+        review().map_err(|why| {
+            format!(
+                "{why}; partial results (build logs, root.log) may still be under {}",
+                args.opts.reviews_dir.display()
+            )
+        })?;
     }
     if args.no_digest {
         let dir = find_review_dir(&args.opts.reviews_dir, &args.bug)?;
@@ -487,11 +492,24 @@ fn check_replaceable(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether fedora-review stopped before it downloaded the package into the
+/// review directory `dir`. It makes the directory first, with mock's logs
+/// from starting up, and leaves that when a link on the bug is dead. What
+/// cannot be read may hold a package.
+fn has_no_srpm(dir: &Path) -> bool {
+    let mut files = match std::fs::read_dir(dir.join("srpm")) {
+        Ok(files) => files,
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+    };
+    files.all(|file| file.is_ok_and(|f| !f.file_name().to_string_lossy().ends_with(".src.rpm")))
+}
+
 /// Run `review` for `bug` in place of the result in `dir`, under
 /// `reviews`, which is moved aside for it: fedora-review refuses to start
 /// with it there. It is deleted once there is a new one, and moved back
-/// when there is none. A review that fails can leave a part of one, to see
-/// why from: then both are kept.
+/// when there is none, or none with a package in it ([`has_no_srpm`]). A
+/// review that fails later leaves a part of one, to see why from: then both
+/// are kept.
 fn review_again(
     dir: &Path,
     bug: &str,
@@ -512,7 +530,15 @@ fn review_again(
         kept.display()
     );
     let done = review();
-    let made = existing_result(reviews, bug);
+    let mut made = existing_result(reviews, bug);
+    if let (Err(_), Ok(Some(new))) = (&done, &made)
+        && has_no_srpm(new)
+    {
+        match std::fs::remove_dir_all(new) {
+            Ok(()) => made = Ok(None),
+            Err(e) => eprintln!("warning: removing {}: {e}", new.display()),
+        }
+    }
     match (&done, &made) {
         (Ok(()), Ok(Some(_))) => {
             if let Err(e) = std::fs::remove_dir_all(&kept) {
@@ -539,6 +565,9 @@ fn review_again(
             Err(why)
         }
         _ => {
+            if let Ok(Some(new)) = &made {
+                eprintln!("What the failed run left is in {}.", new.display());
+            }
             eprintln!("The earlier result is kept in {}.", kept.display());
             done.and(made.map(|_| ()))
         }
@@ -1782,6 +1811,23 @@ mod tests {
         });
         record.write(dir.path()).unwrap();
         (dir, record)
+    }
+
+    /// Only a directory known to hold no package is taken for a run that
+    /// never got one.
+    #[test]
+    fn a_package_that_may_be_there_counts_as_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let srpm = dir.path().join("srpm");
+        assert!(has_no_srpm(dir.path()));
+        std::fs::write(&srpm, "").unwrap();
+        assert!(!has_no_srpm(dir.path()), "it cannot be listed");
+        std::fs::remove_file(&srpm).unwrap();
+        std::fs::create_dir(&srpm).unwrap();
+        std::fs::write(srpm.join("demo.spec"), "").unwrap();
+        assert!(has_no_srpm(dir.path()));
+        std::fs::write(srpm.join("demo-1-1.src.rpm"), "").unwrap();
+        assert!(!has_no_srpm(dir.path()));
     }
 
     #[test]

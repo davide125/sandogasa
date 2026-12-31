@@ -567,10 +567,17 @@ fn a_fresh_run_that_makes_nothing_leaves_the_result_that_was_there() {
     for (body, why) in [
         ("exit 1", "fedora-review exited with"),
         ("exit 0", "fedora-review left no result"),
+        // What fedora-review 0.12.0 leaves when the SRPM's link is dead.
+        (
+            "mkdir 42-rust-demo 42-rust-demo/srpm 42-rust-demo/results; \
+             touch 42-rust-demo/results/root.log; exit 1",
+            "fedora-review exited with",
+        ),
     ] {
         let (ok, said, left, dir) = run_fresh(body);
         assert!(!ok && said.contains(why), "{said}");
         assert!(said.contains("Moved the earlier result back to"), "{said}");
+        assert!(!said.contains("partial results"), "{said}");
         assert_eq!(left, [DIR]);
         assert!(dir.path().join(DIR).join("old").exists());
     }
@@ -649,7 +656,8 @@ fn the_command_to_start_over_works_as_printed() {
 
 #[test]
 fn a_fresh_run_that_fails_halfway_keeps_both() {
-    let body = "mkdir 42-rust-demo; touch 42-rust-demo/root.log; exit 1";
+    let body = "mkdir 42-rust-demo 42-rust-demo/srpm; \
+                touch 42-rust-demo/root.log 42-rust-demo/srpm/rust-demo-1-1.src.rpm; exit 1";
     let (ok, said, left, dir) = run_fresh(body);
     assert!(!ok, "{said}");
     assert!(dir.path().join(DIR).join("root.log").exists());
@@ -661,7 +669,9 @@ fn a_fresh_run_that_fails_halfway_keeps_both() {
     );
     let kept = format!("./{}/{DIR}", left[0]);
     assert!(
-        said.contains(&format!("The earlier result is kept in {kept}.")),
+        said.contains(&format!(
+            "What the failed run left is in ./{DIR}.\nThe earlier result is kept in {kept}."
+        )),
         "{said}"
     );
     // Later runs say so too, as nothing else would.

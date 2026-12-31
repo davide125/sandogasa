@@ -152,11 +152,7 @@ pub fn run_fedora_review(args: &[String], reviews_dir: &Path) -> Result<(), Stri
         .status()
         .map_err(|e| format!("failed to run fedora-review: {e}"))?;
     if !status.success() {
-        return Err(format!(
-            "fedora-review exited with {status}; partial results (build \
-             logs, root.log) may still be under {}",
-            reviews_dir.display()
-        ));
+        return Err(format!("fedora-review exited with {status}"));
     }
     Ok(())
 }

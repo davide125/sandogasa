@@ -14,8 +14,8 @@ local review is left alone.
 
 `run --fresh` runs `fedora-review` again without asking. The result that
 was there is moved aside, deleted once there is a new one, and moved back
-if there is none. When the run fails halfway or is interrupted, both are
-kept, and later runs say where.
+if there is none, or if the package could not be downloaded. When the run
+fails later or is interrupted, both are kept, and later runs say where.
 
 `--fresh` can't be a default in the config file, as every run would then
 replace the review that is there (Resolves #475).
