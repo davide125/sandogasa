@@ -202,6 +202,7 @@ pub async fn cmd_config(args: &sandogasa_cli::ConfigArgs) -> Result<(), String> 
     // sandogasa tools share (#259), offered from there or from another
     // tool when poi-tracker has none.
     let email_host = sandogasa_config::identity::host_of(&config.bugzilla.url);
+    let own_email = config.bugzilla.email.clone();
     if !args.tokens_only() {
         config.bugzilla.email = sandogasa_config::identity::prompt(
             &sandogasa_config::identity::BUGZILLA_EMAIL,
@@ -285,8 +286,8 @@ pub async fn cmd_config(args: &sandogasa_cli::ConfigArgs) -> Result<(), String> 
             &sandogasa_config::identity::BUGZILLA_EMAIL,
             &email_host,
             env!("CARGO_PKG_NAME"),
-            &email,
-            &args.reenable(),
+            &sandogasa_config::identity::Answer::new(&own_email, &email, args.all),
+            &args.ask_to_share(),
         )
         .map_err(|e| format!("failed to share the e-mail: {e}"))?;
     }
@@ -685,7 +686,7 @@ mod tests {
                 ResponseTemplate::new(400)
                     .set_body_json(serde_json::json!({"code": 106, "message": "no product"})),
             )
-            .expect(1)
+            .expect(2)
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().unwrap();
@@ -721,6 +722,20 @@ mod tests {
             .lookup(&crate::secrets::bugzilla(&server.uri()))
             .unwrap();
         assert_eq!(kept.as_deref(), Some("key-1"));
+        // Another email is asked about, though the file holds it by then
+        // (#488).
+        // The key, the email and the dist-git token, then the question,
+        // which Enter alone does not answer.
+        let answers =
+            sandogasa_config::test_support::Answers::new(&["", "ci@example.com", "", "", "y"]);
+        cmd_config(&args(&["poi-tracker", "--all"])).await.unwrap();
+        let asked = answers.asked();
+        assert_eq!(answers.left(), 0, "{asked:?}");
+        let last = asked.last().unwrap();
+        assert!(last.contains("replacing me@example.com?"), "{asked:?}");
+        let shared = std::fs::read_to_string(dir.path().join("sandogasa/config.toml")).unwrap();
+        assert!(!shared.contains("me@example.com"), "{shared}");
+        assert_eq!(resolve_email().as_deref(), Some("ci@example.com"));
         // The keyring in memory is every test's: leave no entry behind.
         crate::secrets::keyring()
             .clear(&crate::secrets::bugzilla(&server.uri()))

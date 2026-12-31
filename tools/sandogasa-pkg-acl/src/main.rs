@@ -328,8 +328,8 @@ async fn cmd_config(args: &sandogasa_cli::ConfigArgs) -> Result<(), Box<dyn std:
                     &identity::FAS_USERNAME,
                     identity::FAS_HOST,
                     TOOL_NAME,
-                    &username,
-                    &args.reenable(),
+                    &identity::Answer::new(&config.dist_git.username, &username, args.all),
+                    &args.ask_to_share(),
                 )?;
                 println!("{}", sandogasa_config::saved_line(cf.path()));
                 return Ok(());

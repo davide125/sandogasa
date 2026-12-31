@@ -190,6 +190,28 @@ pub enum Choice {
     Nothing,
 }
 
+/// What a `config` run got for an identity, for [`settle`].
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct Answer<'a> {
+    /// The value the tool's own file held before the run saved it, empty
+    /// for none. The file holds the answer by the time [`settle`] is
+    /// called, so it can't say.
+    pub own: &'a str,
+    /// The value the run got.
+    pub value: &'a str,
+    /// Whether the run asks about every setting again (`config --all`).
+    pub all: bool,
+}
+
+impl<'a> Answer<'a> {
+    /// `value`, got by a run that found `own` in the tool's file (empty
+    /// for none), as [`prompt`] takes it; `all` is `config --all`.
+    pub fn new(own: &'a str, value: &'a str, all: bool) -> Self {
+        Self { own, value, all }
+    }
+}
+
 /// What a tool keeps in its own field once [`settle`] is done.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Kept {
@@ -306,13 +328,14 @@ pub fn prompt(
 /// and tidy up the copies:
 ///
 /// - With no shared value, `answer` becomes it.
-/// - When the shared value differs, `ask` decides (default yes) whether
-///   `answer` replaces it for every tool; declined, `tool` keeps
+/// - When the shared value differs, `ask` decides (with no default)
+///   whether `answer` replaces it for every tool; declined, `tool` keeps
 ///   `answer` as its own and the shared value stays.
 /// - Each other tool's copy equal to `answer` is offered for removal
 ///   (default yes); one that differs is left, and said to override it.
 /// - `tool`'s own copy is removed from its file, unless it keeps one: an
-///   override it already held and was given again stays, unasked.
+///   override it already held ([`Answer::own`]) and was given again
+///   stays, and is asked about only with [`Answer::all`].
 /// - A copy the tool needs stays in its file, or is written there, and
 ///   is not offered for removal: one beside a token saved in that file,
 ///   which is that account's, and one without which `/etc`'s file for
@@ -321,22 +344,53 @@ pub fn prompt(
 /// Call it once the tool's own config is saved, with the field set, so
 /// nothing moves unless that save worked. Its file keeps the field when
 /// told [`Kept::Own`] and has lost it when told [`Kept::Shared`], but
-/// for a copy it needs; the removal prints nothing, so the caller says what its file holds
-/// afterward (it may be gone, if nothing else was in it). `ask` is the prompt
-/// (question, default yes?); [`crate::secret::never`] declines every
-/// question for a run that must not ask. An empty `answer` changes
+/// for a copy it needs; the removal prints nothing, so the caller says
+/// what its file holds afterward (it may be gone, if nothing else was in
+/// it). `ask` is the prompt (question, default if any): [`ask`], or
+/// [`never`] for a run that must not ask. An empty `answer` changes
 /// nothing.
 pub fn settle(
     identity: &Identity,
     host: &str,
     tool: &str,
-    answer: &str,
-    ask: &dyn Fn(&str, bool) -> bool,
+    answer: &Answer<'_>,
+    ask: &dyn Fn(&str, Option<bool>) -> bool,
 ) -> Result<Kept, Box<dyn std::error::Error>> {
     match Dirs::here() {
         Some(dirs) => settle_in(&dirs, identity, host, tool, answer, ask),
-        None => Ok(Kept::Own(answer.to_string())),
+        None => Ok(Kept::Own(answer.value.to_string())),
     }
+}
+
+/// Ask a yes/no `question` for [`settle`], where Enter answers
+/// `default`; with none, anything but a yes or a no asks again. No when
+/// standard input is not a terminal, or ends: nothing changes unasked.
+pub fn ask(question: &str, default: Option<bool>) -> bool {
+    if !crate::can_ask() {
+        return false;
+    }
+    let hint = match default {
+        Some(true) => "[Y/n]",
+        Some(false) => "[y/N]",
+        None => "[y/n]",
+    };
+    let prompt = format!("{question} {hint}: ");
+    loop {
+        let Ok(answer) = crate::read_line_from_terminal(&prompt, false) else {
+            return false;
+        };
+        match (answer.trim().to_ascii_lowercase().as_str(), default) {
+            ("y" | "yes", _) => return true,
+            ("n" | "no", _) => return false,
+            (_, Some(d)) => return d,
+            _ => println!("Enter y or n."),
+        }
+    }
+}
+
+/// Decline every question of [`settle`], for a run that must not ask.
+pub fn never(_question: &str, _default: Option<bool>) -> bool {
+    false
 }
 
 /// The config directories: the user's, and the system layer's.
@@ -493,10 +547,10 @@ fn settle_in(
     identity: &Identity,
     host: &str,
     tool: &str,
-    answer: &str,
-    ask: &dyn Fn(&str, bool) -> bool,
+    given: &Answer<'_>,
+    ask: &dyn Fn(&str, Option<bool>) -> bool,
 ) -> Result<Kept, Box<dyn std::error::Error>> {
-    let answer = answer.trim();
+    let answer = given.value.trim();
     if answer.is_empty() {
         return Ok(Kept::Shared);
     }
@@ -516,7 +570,7 @@ fn settle_in(
             );
         }
         // An override kept before, and kept again: nothing to ask.
-        Some(_) if own_copy(dirs, tool, identity).as_deref() == Some(answer) => {
+        Some(_) if !given.all && given.own.trim() == answer => {
             return Ok(Kept::Own(answer.to_string()));
         }
         Some(v) => {
@@ -524,8 +578,13 @@ fn settle_in(
                 "Use {answer} as the {} for {host} in every sandogasa tool, replacing {v}?",
                 identity.what
             );
-            if !ask(&question, true) {
-                eprintln!("Keeping {answer} for {tool} alone.");
+            if !ask(&question, None) {
+                eprintln!(
+                    "{}",
+                    wrapped(&format!(
+                        "Keeping {answer} for {tool} alone; `{tool} config --all` asks again."
+                    ))
+                );
                 return Ok(Kept::Own(answer.to_string()));
             }
             set(&shared, &key, answer)?;
@@ -557,7 +616,7 @@ fn settle_in(
         }
         let question =
             format!("Remove the copy in {other}'s config, now that the shared file holds it?");
-        if ask(&question, true) {
+        if ask(&question, Some(true)) {
             remove_field(dirs, other, identity)?;
         }
     }
@@ -776,7 +835,7 @@ mod tests {
             &JIRA_EMAIL,
             HOST,
             "cpu-sig-tracker",
-            "me@example.com",
+            &Answer::new("", "me@example.com", false),
             &|q, _| panic!("asked {q}"),
         )
         .unwrap();
@@ -795,11 +854,18 @@ mod tests {
         let (_tmp, d) = dirs();
         let pair = "[jira]\nemail = \"me@example.com\"\naccess_token = \"tok\"\n";
         let settle = |tool: &str, answer: &str, yes: bool| {
-            settle_in(&d, &JIRA_EMAIL, HOST, tool, answer, &|q, _| {
-                assert!(yes, "asked {q}");
-                assert!(q.contains("replacing"), "{q}");
-                true
-            })
+            settle_in(
+                &d,
+                &JIRA_EMAIL,
+                HOST,
+                tool,
+                &Answer::new("", answer, false),
+                &|q, _| {
+                    assert!(yes, "asked {q}");
+                    assert!(q.contains("replacing"), "{q}");
+                    true
+                },
+            )
             .unwrap()
         };
         write(&d.home, "cpu-sig-tracker", pair);
@@ -848,9 +914,14 @@ mod tests {
         );
         write(&d.home, "cpu-sig-tracker", own);
         for tool in ["cpu-sig-tracker", "centos-contribute"] {
-            settle_in(&d, &JIRA_EMAIL, HOST, tool, "me@example.com", &|q, _| {
-                panic!("asked {q}")
-            })
+            settle_in(
+                &d,
+                &JIRA_EMAIL,
+                HOST,
+                tool,
+                &Answer::new("", "me@example.com", false),
+                &|q, _| panic!("asked {q}"),
+            )
             .unwrap();
             assert_eq!(read(&d.home, "sandogasa"), shared("me@example.com"));
             assert_eq!(read(&d.home, "cpu-sig-tracker"), own, "{tool}");
@@ -862,7 +933,7 @@ mod tests {
             &JIRA_EMAIL,
             HOST,
             "cpu-sig-tracker",
-            "me@example.com",
+            &Answer::new("", "me@example.com", false),
             &|q, _| panic!("asked {q}"),
         )
         .unwrap();
@@ -878,7 +949,7 @@ mod tests {
             &JIRA_EMAIL,
             HOST,
             "cbspkg",
-            "me@example.com",
+            &Answer::new("", "me@example.com", false),
             &|q, _| panic!("asked {q}"),
         )
         .unwrap();
@@ -895,10 +966,10 @@ mod tests {
             &JIRA_EMAIL,
             HOST,
             "cbspkg",
-            "new@example.com",
+            &Answer::new("", "new@example.com", false),
             &|q, default| {
                 assert!(q.contains("replacing old@example.com"), "{q}");
-                assert!(default);
+                assert_eq!(default, None);
                 false
             },
         )
@@ -910,14 +981,21 @@ mod tests {
             &JIRA_EMAIL,
             HOST,
             "cbspkg",
-            "new@example.com",
+            &Answer::new("", "new@example.com", false),
             &|_, _| true,
         )
         .unwrap();
         assert_eq!(kept, Kept::Shared);
         assert_eq!(read(&d.home, "sandogasa"), shared("new@example.com"));
         // Nothing answered, nothing changed.
-        let kept = settle_in(&d, &JIRA_EMAIL, HOST, "cbspkg", "", &|q, _| panic!("{q}"));
+        let kept = settle_in(
+            &d,
+            &JIRA_EMAIL,
+            HOST,
+            "cbspkg",
+            &Answer::new("", "", false),
+            &|q, _| panic!("{q}"),
+        );
         assert_eq!(kept.unwrap(), Kept::Shared);
         assert_eq!(read(&d.home, "sandogasa"), shared("new@example.com"));
     }
@@ -935,7 +1013,7 @@ mod tests {
             &JIRA_EMAIL,
             HOST,
             "cbspkg",
-            "me@example.com",
+            &Answer::new("", "me@example.com", false),
             &|q, _| panic!("asked {q}"),
         )
         .unwrap();
@@ -947,6 +1025,46 @@ mod tests {
             lookup_in(&d, &JIRA_EMAIL, HOST).as_deref(),
             Some("me@example.com")
         );
+    }
+
+    /// A tool saves its file before it settles, so its file holds the
+    /// answer by then, new or not: only what it held before tells an
+    /// override from an email just typed (#488).
+    #[test]
+    fn a_new_answer_already_in_the_tools_file_is_still_asked_about() {
+        let saved = "[jira]\nemail = \"new@example.com\"\n";
+        for own in ["", "me@example.com", "older@example.com"] {
+            for yes in [true, false] {
+                let (_tmp, d) = dirs();
+                write(&d.home, "sandogasa", &shared("me@example.com"));
+                write(&d.home, "cpu-sig-tracker", saved);
+                let asked = std::cell::Cell::new(0);
+                let kept = settle_in(
+                    &d,
+                    &JIRA_EMAIL,
+                    HOST,
+                    "cpu-sig-tracker",
+                    &Answer::new(own, "new@example.com", false),
+                    &|q, _| {
+                        assert!(q.contains("replacing me@example.com"), "{q}");
+                        asked.set(asked.get() + 1);
+                        yes
+                    },
+                )
+                .unwrap();
+                assert_eq!(asked.get(), 1, "own {own:?}");
+                let tool = read(&d.home, "cpu-sig-tracker");
+                if yes {
+                    assert_eq!(kept, Kept::Shared);
+                    assert_eq!(read(&d.home, "sandogasa"), shared("new@example.com"));
+                    assert_eq!(tool, "");
+                } else {
+                    assert_eq!(kept, Kept::Own("new@example.com".into()));
+                    assert_eq!(read(&d.home, "sandogasa"), shared("me@example.com"));
+                    assert_eq!(tool, saved);
+                }
+            }
+        }
     }
 
     #[test]
@@ -963,12 +1081,36 @@ mod tests {
             &JIRA_EMAIL,
             HOST,
             "cpu-sig-tracker",
-            "work@example.com",
+            &Answer::new("work@example.com", "work@example.com", false),
             &|q, _| panic!("asked {q}"),
         )
         .unwrap();
         assert_eq!(kept, Kept::Own("work@example.com".into()));
         assert!(read(&d.home, "cpu-sig-tracker").contains("work@example.com"));
+    }
+
+    /// `config --all` goes over every setting, so it asks about an
+    /// override too, as [`prompt`] says it does (#488).
+    #[test]
+    fn an_override_is_asked_about_with_all() {
+        let (_tmp, d) = dirs();
+        write(&d.home, "sandogasa", &shared("me@example.com"));
+        write(
+            &d.home,
+            "cpu-sig-tracker",
+            "[jira]\nemail = \"work@example.com\"\n",
+        );
+        let kept = settle_in(
+            &d,
+            &JIRA_EMAIL,
+            HOST,
+            "cpu-sig-tracker",
+            &Answer::new("work@example.com", "work@example.com", true),
+            &|q, _| q.contains("replacing me@example.com"),
+        );
+        assert_eq!(kept.unwrap(), Kept::Shared);
+        assert_eq!(read(&d.home, "sandogasa"), shared("work@example.com"));
+        assert!(!read(&d.home, "cpu-sig-tracker").contains("email"));
     }
 
     #[test]
@@ -985,7 +1127,7 @@ mod tests {
             &JIRA_EMAIL,
             HOST,
             "cbspkg",
-            "me@example.com",
+            &Answer::new("", "me@example.com", false),
             &|q, _| {
                 assert!(q.contains("cpu-sig-tracker's config"), "{q}");
                 asked.set(asked.get() + 1);
@@ -1000,7 +1142,7 @@ mod tests {
             &JIRA_EMAIL,
             HOST,
             "cbspkg",
-            "me@example.com",
+            &Answer::new("", "me@example.com", false),
             &|_, _| true,
         )
         .unwrap();
@@ -1017,7 +1159,7 @@ mod tests {
             &JIRA_EMAIL,
             HOST,
             "cbspkg",
-            "me@example.com",
+            &Answer::new("", "me@example.com", false),
             &|q, _| panic!("asked {q}"),
         )
         .unwrap();
@@ -1066,7 +1208,7 @@ mod tests {
             &BUGZILLA_EMAIL,
             REDHAT_BUGZILLA,
             "fedora-cve-triage",
-            "me@example.com",
+            &Answer::new("", "me@example.com", false),
             &|q, _| {
                 assert!(q.contains("ebranch's config"), "{q}");
                 true
@@ -1164,6 +1306,23 @@ mod tests {
     }
 
     #[test]
+    fn a_question_with_no_default_is_asked_until_answered() {
+        use crate::test_support::Answers;
+        let answers = Answers::new(&["", "maybe", " Yes "]);
+        assert!(ask("Replace it?", None));
+        assert_eq!(answers.asked(), ["Replace it? [y/n]: "; 3]);
+        let _answers = Answers::new(&["", "n", "", "x", "y"]);
+        assert!(!ask("Replace it?", None));
+        assert!(ask("Remove it?", Some(true)));
+        assert!(!ask("Remove it?", Some(false)));
+        assert!(ask("Remove it?", Some(false)));
+        // Input ended: no, whatever the default.
+        assert!(!ask("Replace it?", None));
+        assert!(!ask("Remove it?", Some(true)));
+        assert!(!never("Remove it?", Some(true)));
+    }
+
+    #[test]
     fn a_tools_own_value_comes_before_the_shared_one() {
         assert_eq!(
             resolve(&BUGZILLA_EMAIL, "no-such-host.invalid", " own@example.com "),
@@ -1206,9 +1365,14 @@ mod tests {
             choose_in(&d, &FAS_USERNAME, FAS_HOST, "ebranch", " "),
             Choice::Nothing
         );
-        settle_in(&d, &FAS_USERNAME, FAS_HOST, "ebranch", "  ", &|q, _| {
-            panic!("asked {q}")
-        })
+        settle_in(
+            &d,
+            &FAS_USERNAME,
+            FAS_HOST,
+            "ebranch",
+            &Answer::new("", "  ", false),
+            &|q, _| panic!("asked {q}"),
+        )
         .unwrap();
         assert!(!d.home.join("sandogasa/config.toml").exists());
     }

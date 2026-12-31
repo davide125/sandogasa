@@ -148,8 +148,9 @@ pub fn credentials(
                 &identity::BUGZILLA_EMAIL,
                 &email_host,
                 "fedora-review-digest",
-                e,
-                &sandogasa_config::secret::never,
+                // Typed as there was none, here or shared.
+                &identity::Answer::new("", e, false),
+                &identity::never,
             )?;
         }
         Ok(())

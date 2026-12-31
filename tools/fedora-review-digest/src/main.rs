@@ -284,6 +284,7 @@ fn cmd_config(args: &sandogasa_cli::ConfigArgs) -> Result<(), String> {
     // The email is the one the sandogasa tools share (#259): offered
     // from there, or from another tool, when this one has none.
     let email_host = identity::host_of(BUGZILLA_URL);
+    let own_email = cfg.bugzilla.email.clone();
     if !args.tokens_only() {
         cfg.bugzilla.email = identity::prompt(
             &identity::BUGZILLA_EMAIL,
@@ -314,8 +315,8 @@ fn cmd_config(args: &sandogasa_cli::ConfigArgs) -> Result<(), String> {
             &identity::BUGZILLA_EMAIL,
             &email_host,
             TOOL,
-            &answer,
-            &args.reenable(),
+            &identity::Answer::new(&own_email, &answer, args.all),
+            &args.ask_to_share(),
         )
         .map_err(|e| e.to_string())?;
     }

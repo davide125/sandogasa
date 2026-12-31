@@ -4,7 +4,7 @@ pub mod credentials;
 pub mod identity;
 pub mod jira_login;
 pub mod secret;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
 /// Define `pub fn keyring()` in the calling crate: the desktop keyring
@@ -561,7 +561,7 @@ pub fn saved_line(path: &Path) -> String {
 /// error rather than an empty answer, which a required setting would ask
 /// for again without end.
 pub fn read_line_from_terminal(prompt: &str, sensitive: bool) -> io::Result<String> {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(answer) = test_support::scripted(prompt) {
         println!("{prompt}");
         return answer;
@@ -585,7 +585,7 @@ pub fn read_line_from_terminal(prompt: &str, sensitive: bool) -> io::Result<Stri
 /// Input that has ended is an error, as there: the text was not
 /// finished.
 pub fn read_text_line_from_terminal(prompt: &str) -> io::Result<String> {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(answer) = test_support::scripted(prompt) {
         println!("{prompt}");
         return answer.map(|line| text_line(&line));
@@ -645,6 +645,16 @@ fn read_text_line_with(prompt: &str, input: &mut dyn io::BufRead) -> io::Result<
 /// line ending, with its indentation.
 fn text_line(raw: &str) -> String {
     apply_erasures(raw).trim_end().to_string()
+}
+
+/// Whether a question can be put to a person: standard input is a
+/// terminal, or a test answers in its place.
+fn can_ask() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if test_support::answering() {
+        return true;
+    }
+    io::IsTerminal::is_terminal(&io::stdin())
 }
 
 /// Whether a terminal is attached that a hidden answer can be read

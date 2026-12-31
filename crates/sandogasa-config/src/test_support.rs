@@ -170,6 +170,11 @@ impl Drop for Answers {
     }
 }
 
+/// Whether an [`Answers`] guard is live on this thread.
+pub(crate) fn answering() -> bool {
+    SCRIPT.with(|s| s.borrow().is_some())
+}
+
 /// The next answer for `prompt` when an [`Answers`] guard is live on
 /// this thread; `None` when none is, and the terminal is read.
 pub(crate) fn scripted(prompt: &str) -> Option<std::io::Result<String>> {

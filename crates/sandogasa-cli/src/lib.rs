@@ -97,6 +97,16 @@ impl ConfigArgs {
         }
     }
 
+    /// How `sandogasa_config::identity::settle` is to ask whether an
+    /// email or account is for every tool: at the terminal, or, with
+    /// `--token`, not at all.
+    pub fn ask_to_share(&self) -> fn(&str, Option<bool>) -> bool {
+        match self.tokens_only() {
+            true => sandogasa_config::identity::never,
+            false => sandogasa_config::identity::ask,
+        }
+    }
+
     /// Make a secret `--token` names, and that is turned off
     /// (`value` the off marker), blank, so its prompt asks for a new
     /// one rather than offering the marker, which Enter would keep.
@@ -780,6 +790,15 @@ mod tests {
             },
         };
         assert!(!(args.reenable())("use the keyring's entry?", true));
+        // Nor is an email or account shared, though one could be asked.
+        use sandogasa_config::test_support::Answers;
+        let answers = Answers::new(&["y"]);
+        assert!(!(args.ask_to_share())("use it in every tool?", None));
+        assert!(answers.asked().is_empty());
+        assert!((ConfigArgs::default().ask_to_share())(
+            "use it in every tool?",
+            None
+        ));
     }
 
     #[test]

@@ -30,6 +30,20 @@ pub fn run(args: &sandogasa_cli::ConfigArgs) -> ExitCode {
 /// `--token <host>`, only that instance's credentials are asked about,
 /// again; the other's are kept as they are, unchecked.
 fn run_inner(args: &sandogasa_cli::ConfigArgs) -> Result<(), Box<dyn std::error::Error>> {
+    run_with(args, &|email, token| {
+        crate::jira::whoami(email, token).map(|me| me.display_name)
+    })
+}
+
+/// Whose account a Jira email and token log in to, by its display name.
+type JiraCheck<'a> = dyn Fn(Option<String>, String) -> Result<String, String> + 'a;
+
+/// [`run_inner`], checking the Jira login with `whoami`: the real check
+/// goes through Atlassian's gateway, which a test can't stand in for.
+fn run_with(
+    args: &sandogasa_cli::ConfigArgs,
+    whoami: &JiraCheck<'_>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let gitlab_host = crate::secrets::gitlab().service().to_string();
     let jira_host = crate::secrets::jira(None).service().to_string();
     let nvd_host = crate::secrets::nvd().service().to_string();
@@ -67,7 +81,11 @@ fn run_inner(args: &sandogasa_cli::ConfigArgs) -> Result<(), Box<dyn std::error:
             email: j.email.clone(),
             access_token: j.access_token.clone(),
         }),
-        false => prompt_jira(existing.jira.as_ref(), args.review_secret(&jira_host))?,
+        false => prompt_jira(
+            existing.jira.as_ref(),
+            args.review_secret(&jira_host),
+            whoami,
+        )?,
     };
     // The email in use, to share once the rest is saved: not on a run
     // about the other instance's token, and not while Jira is off.
@@ -86,6 +104,11 @@ fn run_inner(args: &sandogasa_cli::ConfigArgs) -> Result<(), Box<dyn std::error:
             .unwrap_or_default(),
         false => prompt_nvd_key(existing.nvd.as_ref(), args.review_secret(&nvd_host))?,
     };
+    let own_email = existing
+        .jira
+        .as_ref()
+        .and_then(|j| j.email.clone())
+        .unwrap_or_default();
     let mut cfg = to_save(gitlab_token, jira, existing.jira, nvd_key);
     // A GitLab token asked for is saved already. Its slot is the first,
     // so the other slots keep their places without it.
@@ -98,7 +121,10 @@ fn run_inner(args: &sandogasa_cli::ConfigArgs) -> Result<(), Box<dyn std::error:
     };
     save(&mut cfg, rest)?;
     if let Some(e) = email {
-        share_email(&e, &args.reenable())?;
+        share_email(
+            &identity::Answer::new(&own_email, &e, args.all),
+            &args.ask_to_share(),
+        )?;
     }
     // Said once everything is settled: sharing the email can leave the
     // file just saved empty, and then removed.
@@ -264,6 +290,7 @@ fn prompt_nvd_key(
 fn prompt_jira(
     existing: Option<&JiraConfig>,
     all: bool,
+    whoami: &JiraCheck<'_>,
 ) -> Result<Option<JiraConfig>, Box<dyn std::error::Error>> {
     if let Some(cfg) = existing.filter(|c| c.access_token == secret::OFF && !all) {
         eprintln!("JIRA: off for cpu-sig-tracker (`config --all` to set it up).");
@@ -281,11 +308,10 @@ fn prompt_jira(
             "JIRA",
             "API token",
             cfg.access_token.clone(),
-            |token| match crate::jira::whoami(email.clone(), token.to_string()) {
-                Ok(me) => sandogasa_cli::credential::KeyVerdict::Accepted(format!(
-                    "valid ({}).",
-                    me.display_name
-                )),
+            |token| match whoami(email.clone(), token.to_string()) {
+                Ok(name) => {
+                    sandogasa_cli::credential::KeyVerdict::Accepted(format!("valid ({name})."))
+                }
                 Err(e) => sandogasa_cli::credential::KeyVerdict::Refused(format!(
                     "{e} — the token, or the account it belongs to, is not the one JIRA has."
                 )),
@@ -342,8 +368,8 @@ fn prompt_jira(
         return Err("no JIRA API token provided".into());
     }
     eprint!("Validating JIRA credentials... ");
-    let me = crate::jira::whoami(Some(email.clone()), token.clone())?;
-    eprintln!("valid ({}).", me.display_name);
+    let name = whoami(Some(email.clone()), token.clone())?;
+    eprintln!("valid ({name}).");
     Ok(Some(JiraConfig {
         email: Some(email),
         access_token: token,
@@ -355,8 +381,8 @@ fn prompt_jira(
 /// different shared value or removing other tools' copies. The tool's
 /// own file loses its copy unless it keeps it as its own.
 fn share_email(
-    email: &str,
-    ask: &dyn Fn(&str, bool) -> bool,
+    email: &identity::Answer<'_>,
+    ask: &dyn Fn(&str, Option<bool>) -> bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     identity::settle(
         &identity::JIRA_EMAIL,
@@ -591,7 +617,11 @@ mod tests {
         // A plain run: left off, nothing asked, and saved off again.
         let (existing, before) = saved(false, &unasked);
         assert_eq!(before[2], Before::Off);
-        let jira = prompt_jira(existing.jira.as_ref(), false).unwrap().unwrap();
+        let jira = prompt_jira(existing.jira.as_ref(), false, &|_, _| {
+            panic!("a token turned off is not checked")
+        })
+        .unwrap()
+        .unwrap();
         assert_eq!(jira.access_token, OFF);
         assert_eq!(jira.email.as_deref(), Some("me@example.com"));
         let mut cfg = to_save("glpat-1".into(), Some(jira), None, String::new());
@@ -662,7 +692,8 @@ mod tests {
             .unwrap();
         let unasked = |q: &str, _: bool| -> bool { panic!("asked {q}") };
 
-        share_email("me@example.com", &unasked).unwrap();
+        let own = identity::Answer::new("me@example.com", "me@example.com", false);
+        share_email(&own, &|q, _| panic!("asked {q}")).unwrap();
         let shared = std::fs::read_to_string(dir.path().join("sandogasa/config.toml")).unwrap();
         assert_eq!(
             shared,
@@ -697,7 +728,8 @@ mod tests {
         write_shared("[jira.\"jira.configure.test\"]\nemail = \"me@example.com\"\n");
         write_config("[jira]\nemail = \"work@example.com\"\n");
         // Kept before, given again: kept, unasked.
-        share_email("work@example.com", &|q, _| panic!("asked {q}")).unwrap();
+        let own = identity::Answer::new("work@example.com", "work@example.com", false);
+        share_email(&own, &|q, _| panic!("asked {q}")).unwrap();
         assert!(read_config().contains("work@example.com"));
         assert_eq!(
             config::jira_email(config::load().unwrap().jira.as_ref()).as_deref(),
@@ -934,5 +966,59 @@ mod tests {
         assert!(existing.jira.is_none(), "{:?}", existing.jira);
         clear_keyring();
         drop(rt);
+    }
+
+    /// Another email than the shared one is asked about, though the file
+    /// holds it by then; a plain run afterwards keeps the login unasked
+    /// (#488).
+    #[test]
+    #[serial_test::serial]
+    fn config_asks_before_replacing_the_shared_jira_email() {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            config: sandogasa_cli::ConfigArgs,
+        }
+        // GitLab can't be asked, which keeps its token as entered.
+        let hosts = [("CPU_SIG_TRACKER_GITLAB_BASE", "http://127.0.0.1:1")];
+        let whoami = |email: Option<String>, token: String| {
+            assert_eq!(email.as_deref(), Some("ci@example.com"));
+            assert_eq!(token, "jira-1");
+            Ok("CI".to_string())
+        };
+        let table = |email| format!("[jira.\"jira.configure.test\"]\nemail = \"{email}\"\n");
+        let entry = crate::secrets::jira(Some("ci@example.com"));
+        for (answer, shared) in [("y", "ci@example.com"), ("n", "me@example.com")] {
+            let dir = tempfile::tempdir().unwrap();
+            let _env = env(dir.path());
+            let _hosts = EnvGuard::new(&hosts);
+            clear_keyring();
+            write_shared(&table("me@example.com"));
+            // GitLab's token, the email, Jira's token and NVD's key.
+            let answers = sandogasa_config::test_support::Answers::new(&[
+                "glpat-1",
+                "ci@example.com",
+                "jira-1",
+                "",
+                answer,
+            ]);
+            let all = <Cli as clap::Parser>::parse_from(["cpu-sig-tracker", "--all"]).config;
+            run_with(&all, &whoami).unwrap();
+            let asked = answers.asked();
+            assert_eq!(answers.left(), 0, "{asked:?}");
+            let last = asked.last().unwrap();
+            assert!(last.contains("replacing me@example.com?"), "{asked:?}");
+            // Only the optional NVD key is asked about again.
+            let again = sandogasa_config::test_support::Answers::new(&[""]);
+            let plain = <Cli as clap::Parser>::parse_from(["cpu-sig-tracker"]).config;
+            run_with(&plain, &whoami).unwrap();
+            assert_eq!(again.asked().len(), 1, "{:?}", again.asked());
+            let file = std::fs::read_to_string(dir.path().join("sandogasa/config.toml")).unwrap();
+            assert_eq!(file, table(shared));
+            let own = std::fs::read_to_string(config::config_path()).unwrap_or_default();
+            assert_eq!(own.contains("ci@example.com"), answer == "n", "{own}");
+            crate::secrets::keyring().clear(&entry).unwrap();
+            clear_keyring();
+        }
     }
 }

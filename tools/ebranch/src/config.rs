@@ -689,6 +689,7 @@ pub async fn cmd_config(args: &sandogasa_cli::ConfigArgs) -> Result<(), String> 
     // sandogasa tools share (#259): offered from there, or from another
     // tool, when ebranch has none, and moved there once saved.
     let email_host = bugzilla_host(&config.bugzilla.url);
+    let (own_email, own_fas) = (config.bugzilla.email.clone(), config.packager.fas.clone());
     if !args.tokens_only() {
         use sandogasa_config::identity;
         // Bugzilla account: optional, and only ever used to assign a
@@ -876,18 +877,24 @@ pub async fn cmd_config(args: &sandogasa_cli::ConfigArgs) -> Result<(), String> 
     save_with_secrets(&cf, &mut config, &filled)?;
     if !args.tokens_only() {
         use sandogasa_config::identity;
-        let ask = args.reenable();
-        identity::settle(&identity::BUGZILLA_EMAIL, &email_host, TOOL, &email, &ask)
-            .and_then(|_| {
-                identity::settle(
-                    &identity::FAS_USERNAME,
-                    identity::FAS_HOST,
-                    TOOL,
-                    &fas,
-                    &ask,
-                )
-            })
-            .map_err(|e| format!("failed to share the account: {e}"))?;
+        let ask = args.ask_to_share();
+        identity::settle(
+            &identity::BUGZILLA_EMAIL,
+            &email_host,
+            TOOL,
+            &identity::Answer::new(&own_email, &email, args.all),
+            &ask,
+        )
+        .and_then(|_| {
+            identity::settle(
+                &identity::FAS_USERNAME,
+                identity::FAS_HOST,
+                TOOL,
+                &identity::Answer::new(&own_fas, &fas, args.all),
+                &ask,
+            )
+        })
+        .map_err(|e| format!("failed to share the account: {e}"))?;
     }
     println!("\n{}", sandogasa_config::saved_line(cf.path()));
 
@@ -1608,7 +1615,7 @@ mod tests {
                 ResponseTemplate::new(400)
                     .set_body_json(serde_json::json!({"code": 106, "message": "no product"})),
             )
-            .expect(1)
+            .expect(2)
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().unwrap();
@@ -1648,10 +1655,80 @@ mod tests {
             .lookup(&crate::secrets::bugzilla(&server.uri()))
             .unwrap();
         assert_eq!(kept.as_deref(), Some("key-1"));
+        // Another email is asked about, though the file holds it by then
+        // (#488).
+        // The key, the email, the four skipped before, then the question,
+        // which Enter alone does not answer.
+        let answers = sandogasa_config::test_support::Answers::new(&[
+            "",
+            "ci@example.com",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "y",
+        ]);
+        let args = <Cli as clap::Parser>::parse_from(["ebranch", "--all"]).config;
+        cmd_config(&args).await.unwrap();
+        let asked = answers.asked();
+        assert_eq!(answers.left(), 0, "{asked:?}");
+        let last = asked.last().unwrap();
+        assert!(last.contains("replacing me@example.com?"), "{asked:?}");
+        let shared = std::fs::read_to_string(dir.path().join("sandogasa/config.toml")).unwrap();
+        assert!(!shared.contains("me@example.com"), "{shared}");
+        assert_eq!(
+            bugzilla_email(&server.uri()).as_deref(),
+            Some("ci@example.com")
+        );
         // The keyring in memory is every test's: leave no entry behind.
         crate::secrets::keyring()
             .clear(&crate::secrets::bugzilla(&server.uri()))
             .unwrap();
+    }
+
+    /// A key Bugzilla neither takes nor refuses, or gives no readable
+    /// answer about, is kept as entered.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn config_keeps_a_key_it_could_not_check() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            config: sandogasa_cli::ConfigArgs,
+        }
+        let unclear = ResponseTemplate::new(400)
+            .set_body_json(serde_json::json!({"code": 1, "message": "try later"}));
+        let unreadable = ResponseTemplate::new(502).set_body_string("Bad Gateway");
+        for response in [unclear, unreadable] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(response)
+                .expect(1)
+                .mount(&server)
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().to_string_lossy().to_string();
+            let _env = sandogasa_config::test_support::EnvGuard::new(&[("XDG_CONFIG_HOME", &root)]);
+            std::fs::create_dir_all(dir.path().join("ebranch")).unwrap();
+            std::fs::write(
+                dir.path().join("ebranch/config.toml"),
+                format!("[bugzilla]\nurl = \"{}\"\n", server.uri()),
+            )
+            .unwrap();
+            // The key; everything else is optional, and skipped.
+            let answers =
+                sandogasa_config::test_support::Answers::new(&["key-1", "", "", "", "", ""]);
+            cmd_config(&<Cli as clap::Parser>::parse_from(["ebranch"]).config)
+                .await
+                .unwrap();
+            assert_eq!(answers.left(), 0, "{:?}", answers.asked());
+            let entry = crate::secrets::bugzilla(&server.uri());
+            let kept = crate::secrets::keyring().lookup(&entry).unwrap();
+            assert_eq!(kept.as_deref(), Some("key-1"));
+            crate::secrets::keyring().clear(&entry).unwrap();
+        }
     }
 
     /// Each reader takes its table from the config file, the FAS

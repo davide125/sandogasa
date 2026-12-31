@@ -204,10 +204,13 @@ pub fn configure(args: &sandogasa_cli::ConfigArgs) -> Result<(), Box<dyn std::er
     // there unless this save worked.
     cf.save(&own_email_table(&email))?;
     token.save(&cf, keyring(), checked.key, &before)?;
-    let ask = |question: &str, default_yes: bool| {
-        crate::ask::yes_no(question, default_yes).unwrap_or(false)
-    };
-    identity::settle(&identity::JIRA_EMAIL, &host, TOOL, &email, &ask)?;
+    identity::settle(
+        &identity::JIRA_EMAIL,
+        &host,
+        TOOL,
+        &identity::Answer::new(&own, &email, args.all),
+        &args.ask_to_share(),
+    )?;
     if cf.path().exists() {
         eprintln!("{}", sandogasa_config::saved_line(cf.path()));
     }
@@ -569,6 +572,44 @@ pub mod tests {
         keyring()
             .clear(&token_entry(&site(), Some("me@example.com")))
             .unwrap();
+    }
+
+    /// Another email than the shared one is asked about: for every tool,
+    /// or for this one alone, which a later plain run keeps unasked
+    /// (#488).
+    #[test]
+    #[serial_test::serial]
+    fn config_asks_before_replacing_the_shared_email() {
+        let mut all = sandogasa_cli::ConfigArgs::default();
+        all.all = true;
+        let table = |email: &str| format!("[jira.\"127.0.0.1:1\"]\nemail = \"{email}\"\n");
+        for (yes, shared) in [(true, "ci@example.com"), (false, "me@example.com")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let _env = env(tmp.path(), "http://127.0.0.1:1");
+            let file = tmp.path().join("sandogasa/config.toml");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, table("me@example.com")).unwrap();
+            // Enter alone answers nothing: the question comes again.
+            let answer = if yes { "y" } else { "n" };
+            let answers = Answers::new(&["ci@example.com", "tok-1", "", answer]);
+            configure(&all).unwrap();
+            assert_eq!(answers.left(), 0, "{:?}", answers.asked());
+            let asked = answers.asked().join("\n");
+            assert!(asked.contains("replacing me@example.com?"), "{asked}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), table(shared));
+            assert_eq!(config_file().path().exists(), !yes);
+            let login = (Some("ci@example.com".into()), Some("tok-1".into()));
+            assert_eq!(credentials(), login);
+            // A plain run keeps both, asking nothing.
+            let again = Answers::new(&[]);
+            configure(&sandogasa_cli::ConfigArgs::default()).unwrap();
+            assert!(again.asked().is_empty(), "{:?}", again.asked());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), table(shared));
+            assert_eq!(credentials(), login);
+            keyring()
+                .clear(&token_entry(&site(), Some("ci@example.com")))
+                .unwrap();
+        }
     }
 
     /// The variables are for the one run: using them writes nothing,

@@ -620,11 +620,16 @@ secrets, through `sandogasa_config::identity`:
   put it back. `settle` saves the answer to the shared file once
   the service accepted it and the tool's own config is saved, so a
   failed save moves nothing, asking (through
-  `sandogasa_cli::ask_to_reenable`, or the decline `ConfigArgs::reenable`
-  gives for a `--token` run) before replacing a different shared value
-  and before removing another tool's equal copy. Declined, the tool
-  keeps the answer as its own. The tool's own copy is then taken out of
-  its file, unless it needs one (the next rule). Replacing an identity that keys keyring entries
+  `ConfigArgs::ask_to_share`, which declines for a `--token` run) before
+  replacing a different shared value and before removing another tool's
+  equal copy. The first question has no default, as either answer may be
+  the one meant and one of them changes every tool. Declined, the tool
+  keeps the answer as its own. `identity::Answer` carries the value the
+  tool's file held before the save, as `prompt` got it: the file holds
+  the answer by then, so it can't tell an override kept earlier, asked
+  about only with `--all`, from an email just typed (#488). The tool's
+  own copy is then taken out of its file, unless it needs one (the next
+  rule). Replacing an identity that keys keyring entries
   (`Identity::keys_secrets`) says that tokens kept under the old account
   stay there.
 - **A token saved in a tool's file keeps its account's email beside

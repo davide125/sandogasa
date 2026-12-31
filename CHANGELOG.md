@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### config asks before keeping another email or account for one tool alone (breaking)
+
+When a tool's `config --all` was given another email than the one the
+sandogasa tools share, it kept it for that tool alone, with no message,
+and the other tools stayed on the old one. It was meant to ask whether to
+use the new one in every tool. The same went for the Bugzilla email and
+the Fedora account.
+
+It now asks, as in "Use ci@example.com as the Jira account email for
+redhat.atlassian.net in every sandogasa tool, replacing me@example.com?".
+The question has no default: Enter alone asks it again. Answering no
+keeps the new one for that tool, and says so. So does a run that can't
+ask, such as `config --token` or one without a terminal.
+
+Later runs keep it without asking, but for `config --all`, which asks
+again. That is also how to share an email or account kept for one tool
+by mistake before.
+
+`centos-contribute config` no longer reads answers to these questions
+from input that isn't a terminal, as the other tools already didn't.
+
+Breaking, for a caller of `sandogasa-config`: `identity::settle` takes
+an `identity::Answer`, made from the value the tool's file held before
+`config` saved it, the answer, and whether this is `config --all`. Its
+`ask` gets the default as an `Option`, `None` when there is none:
+`identity::ask` and `identity::never` fit it, and
+`sandogasa_cli::ConfigArgs::ask_to_share` picks between them
+(Fixes #488).
+
 ### sandogasa-cbs writes a Proposed Updates tracking issue's title and body
 
 Only `cpu-sig-tracker file-issue` could write the issue the Proposed

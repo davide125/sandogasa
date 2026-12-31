@@ -62,8 +62,9 @@ Shared config file management and interactive prompting for sandogasa CLI tools.
   shared one, else the one other tools' files hold, with a note saying
   where it came from), then `settle`s the answer: saved to the shared
   file, asking before replacing a different shared value (declined, the
-  tool keeps it as its own), and before removing other tools' equal
-  copies. A Jira token saved in a tool's file, as without a keyring,
+  tool keeps it as its own, asked about again only with `--all`), and
+  before removing other tools' equal copies. `Answer` carries what
+  `settle` needs of the run, and `ask` is the prompt. A Jira token saved in a tool's file, as without a keyring,
   keeps its email beside it there, and so does a value that differs from
   the one in `/etc`'s file for the tool. `FIELDS` lists where each tool keeps each identity, as
   `secret::USERS` lists who keeps each secret; each tool checks its
