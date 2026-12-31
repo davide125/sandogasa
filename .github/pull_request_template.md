@@ -14,6 +14,12 @@ Fixes #
 
 <!-- What a user of the tool sees differently, then how. -->
 
+## Tried on
+
+<!-- The command you ran on real data, read-only or with --dry-run, and
+its result, or what could not be tested. Leave this section out for
+documentation. -->
+
 ## Checklist
 
 - [ ] "Allow edits by maintainers" is checked (GitHub does not offer it

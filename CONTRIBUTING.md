@@ -205,8 +205,9 @@ with the rules in `.markdownlint-cli2.jsonc`.
   whose checks were not run before it was opened goes back to you.
 - **Check your change against "What reviews here keep finding" in
   [`REVIEWING.md`](REVIEWING.md) before opening the pull request.** It
-  lists what we look for first, so it saves you a round of review. Most
-  of it isn't specific to this project: copy what helps you.
+  lists what we look for first, so it saves you a round of review. If an
+  agent reviews the change for you, give it that list too. Most of it
+  isn't specific to this project: copy what helps you.
 - **Leave "Allow edits by maintainers" checked.** Review here often ends
   with a maintainer adding a commit or two to your branch, rather than a
   round of requests, so the pull request can land with its follow-ups
