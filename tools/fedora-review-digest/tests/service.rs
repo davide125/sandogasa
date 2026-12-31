@@ -301,6 +301,122 @@ fn inspected() -> tempfile::TempDir {
     dir
 }
 
+/// A local review is held to what one of the service's build is (#476):
+/// someone inspected it, and it is of the package on the bug.
+#[test]
+fn a_local_review_is_approved_on_the_same_terms() {
+    let dir = world();
+    digest_in(dir.path());
+    let review = dir.path().join(DIR);
+    std::fs::remove_file(review.join("service-review.toml")).unwrap();
+    let (text, said) = digest_in(dir.path());
+    assert!(
+        text.contains("the build is not marked as inspected"),
+        "{text}"
+    );
+    assert!(text.contains("not yet approved"), "{text}");
+    assert!(
+        said.contains(
+            "The spec and SRPM on the bug are the same as in the local build of rust-demo 1."
+        ),
+        "{said}"
+    );
+    let refused = |args: &[&str], why: &str| {
+        let out = tool(dir.path()).args(args).output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(!out.status.success() && said.contains(why), "{said}");
+        said
+    };
+    let said = refused(&["digest", "42", "-y", "--post"], "Not posted: with -y");
+    assert!(!said.contains("Comparing"), "{said}");
+
+    // As the tool keeps it: with the files of the build that was marked.
+    let told = |file: &str| {
+        let meta = std::fs::metadata(review.join(file)).unwrap();
+        let time = meta.modified().unwrap();
+        let time = time.duration_since(std::time::UNIX_EPOCH).unwrap();
+        let name = file.rsplit('/').next().unwrap();
+        format!("{name} {} {}", meta.len(), time.as_secs())
+    };
+    let srpm = told("srpm/rust-demo-1-1.fc46.src.rpm");
+    let mut build = vec![srpm];
+    if review.join("results/build.log").exists() {
+        build.push(told("results/build.log"));
+    }
+    let mark = format!("inspected = \"2026-12-31\"\nbuild = {build:?}\n");
+    std::fs::write(review.join("local-review.toml"), mark).unwrap();
+    let (text, said) = digest_in(dir.path());
+    assert!(
+        said.contains(
+            "Build marked as inspected on 2026-12-31: ./42-rust-demo\n\
+             To run fedora-review again (add the build options it needs) and be asked anew:\n  \
+             fedora-review-digest run --fresh 42\n"
+        ),
+        "{said}"
+    );
+    assert!(text.contains("Package APPROVED"), "{text}");
+
+    // Nothing tells whether the package is still the same.
+    let out = run(dir.path(), &["-y", "--no-net"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("reviewed from a local build; the spec and SRPM may have changed since"),
+        "{text}"
+    );
+    let other = CURL.replace("demo.src.rpm) echo srpm ;;", "demo.src.rpm) echo other ;;");
+    stub(dir.path(), "curl", &other);
+    stub(dir.path(), "diff", "exec /usr/bin/diff \"$@\"");
+    let (text, _) = digest_in(dir.path());
+    assert!(
+        text.contains("has other files than the one that was built"),
+        "{text}"
+    );
+    refused(
+        &["digest", "42", "-y", "--post"],
+        "has other files than the one",
+    );
+
+    // A review of no bug has nothing to be compared with.
+    std::fs::rename(&review, dir.path().join("rust-demo")).unwrap();
+    let out = tool(dir.path())
+        .args(["digest", "rust-demo", "-y"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("Package APPROVED"), "{text}");
+}
+
+/// Nobody has inspected what `run` is about to build.
+#[test]
+fn run_does_not_build_what_it_would_not_post() {
+    let dir = world();
+    stub(dir.path(), "fedora-review", ": > started");
+    let refused = |fresh: &[&str], why: &str| {
+        let out = tool(dir.path())
+            .args(["run", "42", "-y", "--post"])
+            .args(fresh)
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(!out.status.success(), "{said}");
+        assert!(said.contains(why), "{said}");
+        assert!(!dir.path().join("started").exists(), "{said}");
+    };
+    refused(&["--fresh"], "Not posted: with -y");
+    refused(&[], "Not posted: with -y");
+    // One that is there can be digested, which it says how to do.
+    std::fs::create_dir(dir.path().join(DIR)).unwrap();
+    refused(&[], "digest --post -y 42");
+    refused(&["--fresh"], "Not posted: with -y");
+    // Nor what it could not digest afterwards.
+    std::fs::remove_dir(dir.path().join(DIR)).unwrap();
+    std::fs::remove_file(dir.path().join("bsdtar")).unwrap();
+    let out = tool(dir.path()).args(["run", "42", "-y"]).output().unwrap();
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success() && said.contains("bsdtar"), "{said}");
+    assert!(!dir.path().join("started").exists(), "{said}");
+}
+
 #[test]
 fn links_to_a_forges_pages_are_followed_to_the_files() {
     let dir = inspected();

@@ -98,16 +98,18 @@ pub(super) fn links(response: &CommentResponse, bug: u64) -> Result<Links, Strin
 }
 
 /// Compare what `links` lead to with the build in the review directory
-/// `dir`, which is at `build` on Copr. `get` downloads one file.
+/// `dir`, which is at `build` on Copr if the review service made it. `get`
+/// downloads one file.
 pub(super) fn check(
     dir: &Path,
-    build: &str,
+    build: Option<&str>,
     links: &Links,
     get: impl Fn(&str, &Path) -> Result<(), String>,
 ) -> Checked {
     let mut suggestions = Vec::new();
-    let from_link = in_one_copr_build(links)
-        .is_some_and(|source| built_from(build, &get).is_ok_and(|from| from == source));
+    let from_link = build
+        .zip(in_one_copr_build(links))
+        .is_some_and(|(build, source)| built_from(build, &get).is_ok_and(|from| from == source));
     let current = match from_link {
         true => Current::Same,
         false => compared(dir, links, get, &mut suggestions)
@@ -400,7 +402,7 @@ fn compared(
         compare(&built, &linked, &Compare::default().with_inside(1)).map_err(|e| e.to_string())?;
     if !changes.is_same() && !only_generated(&built, &linked, &changes) {
         return Ok(Current::Different {
-            what: "the SRPM on the bug has other files than the one the service built".into(),
+            what: "the SRPM on the bug has other files than the one that was built".into(),
             details: details(&built, &linked, &changes),
         });
     }
@@ -420,7 +422,7 @@ fn compared(
     }
     let (built, on_bug) = (as_submitted(&built), as_submitted(&on_bug));
     Ok(Current::Different {
-        what: "the spec on the bug is not the one in its SRPM, which the service built".into(),
+        what: "the spec on the bug is not the one in its SRPM, which was built".into(),
         details: difference(&built, "the spec (built)", &on_bug, "the spec (on the bug)"),
     })
 }
@@ -584,12 +586,15 @@ mod tests {
         let check = |links: &Links, built_from: &str| {
             let answer = json!({"source_dict": {"url": built_from}}).to_string();
             let none = Path::new("/nonexistent");
-            check(none, "https://x.org/34-a", links, |url, path| {
-                match url.ends_with("/build/source-build-config/34") {
+            check(
+                none,
+                Some("https://x.org/34-a"),
+                links,
+                |url, path| match url.ends_with("/build/source-build-config/34") {
                     true => std::fs::write(path, &answer).map_err(|e| e.to_string()),
                     false => Err(format!("{url} is gone")),
-                }
-            })
+                },
+            )
             .current
         };
         assert_eq!(check(&links, &links.srpm), Current::Same);

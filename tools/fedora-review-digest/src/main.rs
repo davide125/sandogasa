@@ -12,8 +12,8 @@ use fedora_review_digest::checklist::{self, Item, Mark, Resolution, ReviewedIssu
 use fedora_review_digest::registry::Latest;
 use fedora_review_digest::review::{Generator, Issue, Review};
 use fedora_review_digest::service::Found;
-use fedora_review_digest::service::linked::Current;
-use fedora_review_digest::service::record::Record;
+use fedora_review_digest::service::linked::{Checked, Current, Links};
+use fedora_review_digest::service::record::{Local, Marked, Record};
 use fedora_review_digest::{color, config, cratesio, hackage, pyp2spec, pypi, runner, service};
 use sandogasa_bugzilla::BzClient;
 
@@ -23,6 +23,11 @@ use fedora_review_digest::secrets::BUGZILLA_URL;
 
 /// The name the tool's config is kept under.
 const TOOL: &str = "fedora-review-digest";
+
+/// The issues that the reviewer settles, not the package: whether the
+/// review is of the package on the bug, and whether they inspected it.
+const CURRENT: &str = "ReviewIsCurrent";
+const INSPECTED: &str = "ReviewIsInspected";
 
 // The keyring lives here, not in the library: the library is built
 // without cfg(test) for this binary's tests, so a keyring it chose
@@ -385,6 +390,14 @@ fn cmd_run(args: &RunArgs) -> Result<(), String> {
     }
     let existing = existing?;
     note_earlier(&args.opts.reviews_dir, &args.bug);
+    // Nobody has inspected a new build: known before it is made.
+    let builds = existing.is_none() || args.fresh;
+    if builds && args.opts.yes && args.opts.post && !args.no_digest {
+        unattended(&[unread_issue()])?;
+    }
+    if builds && !args.no_digest {
+        can_unpack(&args.opts, true)?;
+    }
     let built_differently = !args.copr.is_empty()
         || !args.repo.is_empty()
         || args.mock_config.is_some()
@@ -583,12 +596,11 @@ fn not_current(
     found: Current,
     confirm: &mut dyn FnMut(&str) -> bool,
 ) -> Option<String> {
-    let build = format!(
-        "the review service's build of {} {}, reported {}",
-        review.spec.name,
-        review.spec.version,
-        review.service_date.as_deref().unwrap_or("earlier")
-    );
+    let package = format!("{} {}", review.spec.name, review.spec.version);
+    let build = match &review.service_date {
+        Some(day) => format!("the review service's build of {package}, reported {day}"),
+        None => format!("the local build of {package}"),
+    };
     let (question, why) = match found {
         Current::Same => {
             eprintln!("The spec and SRPM on the bug are the same as in {build}.");
@@ -609,7 +621,7 @@ fn not_current(
                  {why}. A manual comparison is needed."
             );
             (
-                "Are the spec and SRPM on the bug still the ones it built?",
+                "Are the spec and SRPM on the bug still the ones that were built?",
                 "the spec and SRPM may have changed since".to_string(),
             )
         }
@@ -617,27 +629,28 @@ fn not_current(
     (!confirm(question)).then_some(why)
 }
 
-/// The issue that keeps a review from the service from being approved
-/// until the reviewer has settled that it is current; `since` says what
-/// may have happened, or did.
+/// The issue that keeps a review from being approved until the reviewer
+/// has settled that it is current; `since` says what may have happened, or
+/// did.
 fn stale_issue(review: &Review, since: &str) -> Issue {
+    let from = match &review.service_date {
+        Some(day) => format!("from the Fedora review service's build reported {day}"),
+        None => "from a local build".to_string(),
+    };
     Issue {
-        name: "ServiceReviewCurrent".to_string(),
+        name: CURRENT.to_string(),
         text: "The review covers the package's current files".to_string(),
-        note: Some(format!(
-            "reviewed from the Fedora review service's build reported {}; {since}",
-            review.service_date.as_deref().unwrap_or("earlier")
-        )),
+        note: Some(format!("reviewed {from}; {since}")),
     }
 }
 
-/// The issue that keeps a review from the service from being approved
-/// until the reviewer has inspected the package themselves.
+/// The issue that keeps a review from being approved until the reviewer
+/// has inspected the package themselves.
 fn unread_issue() -> Issue {
     Issue {
-        name: "ServiceReviewInspected".to_string(),
+        name: INSPECTED.to_string(),
         text: "The reviewer has inspected the package".to_string(),
-        note: Some("the Fedora review service's build is not marked as inspected".to_string()),
+        note: Some("the build is not marked as inspected".to_string()),
     }
 }
 
@@ -710,24 +723,25 @@ fn page(files: &[PathBuf], colors: bool, wait: &mut dyn FnMut()) -> Result<(), S
 /// `again` is the command to be asked anew with.
 fn mark_inspected(
     dir: &Path,
-    record: &mut Record,
+    review: &mut dyn Marked,
     again: Option<&str>,
     confirm: &mut dyn FnMut(&str, bool) -> bool,
     page: &mut dyn FnMut(&[PathBuf]) -> Result<(), String>,
 ) -> Result<bool, String> {
-    if let Some(day) = &record.inspected {
+    if let Some(day) = review.inspected() {
         eprintln!("Build marked as inspected on {day}: {}", dir.display());
         if let Some(again) = again {
-            eprintln!("To download it again and be asked anew:\n  {again}");
+            eprintln!("{}:\n  {again}", review.again());
         }
         return Ok(true);
     }
     eprintln!(
-        "Files to inspect, from the Fedora review service's build in {}:",
+        "Files to inspect, from {} in {}:",
+        review.origin(),
         dir.display()
     );
     let files = to_read(dir);
-    for path in files.iter().chain([&dir.join("upstream-unpacked")]) {
+    for path in files.iter().chain([&dir.join(service::SOURCES)]) {
         eprintln!("  {}", path.strip_prefix(dir).unwrap_or(path).display());
     }
     if !files.is_empty()
@@ -743,8 +757,7 @@ fn mark_inspected(
         eprintln!("Not approved: the build is not marked as inspected. Run this again to mark it.");
         return Ok(false);
     }
-    record.inspected = Some(chrono::Local::now().format("%Y-%m-%d").to_string());
-    record.write(dir)?;
+    review.mark(chrono::Local::now().format("%Y-%m-%d").to_string(), dir)?;
     Ok(true)
 }
 
@@ -761,14 +774,14 @@ fn nothing_to_digest(what: &str) -> String {
 fn unattended(issues: &[Issue]) -> Result<(), String> {
     let open: Vec<&str> = issues
         .iter()
-        .filter(|issue| issue.name.starts_with("ServiceReview"))
+        .filter(|issue| [CURRENT, INSPECTED].contains(&issue.name.as_str()))
         .filter_map(|issue| issue.note.as_deref())
         .collect();
     match open.is_empty() {
         true => Ok(()),
         false => Err(format!(
-            "Not posted: with -y, a review from the Fedora review service is posted only when \
-             the build is marked as inspected and the package on the bug is unchanged:\n  {}\nTo post it, \
+            "Not posted: with -y, a review is posted only when the build is marked as inspected \
+             and the package on the bug is unchanged:\n  {}\nTo post it, \
              run without -y",
             open.join("\n  ")
         )),
@@ -796,6 +809,70 @@ fn hint_for(subcommand: &str, input: &str, dir: &Path, opts: &DigestOpts) -> Opt
         opts.reviews_dir = full.parent()?.to_path_buf();
     }
     Some(command_hint(subcommand, &bug.to_string(), &opts))
+}
+
+/// How the build in `dir`, the review service's if `record` names it,
+/// compares with the package that `links` on the bug lead to.
+fn compare(dir: &Path, record: Option<&Record>, links: Result<Links, String>) -> Checked {
+    match links {
+        Ok(links) => {
+            eprintln!("Comparing the package on the bug with the one that was built…");
+            service::check(dir, record, &links)
+        }
+        Err(why) => Checked {
+            current: Current::Unknown(why),
+            suggestions: Vec::new(),
+        },
+    }
+}
+
+/// Settle with the reviewer what keeps the `review` in `dir` from being
+/// approved, and add an issue to it for what stays open: whether they have
+/// inspected it, which `marked` keeps, and whether it is of the package on
+/// the bug. `outdated` says why it is known not to be. Otherwise `compare`
+/// tells, or that there is no bug to compare with. `again` is the command
+/// for a new build.
+fn settle_review(
+    dir: &Path,
+    review: &mut Review,
+    marked: &mut dyn Marked,
+    again: Option<&str>,
+    outdated: Option<&str>,
+    compare: &mut dyn FnMut() -> Option<Checked>,
+    opts: &DigestOpts,
+) -> Result<(), String> {
+    let mut confirm =
+        |question: &str, default: bool| sandogasa_cli::confirm(question, default).unwrap_or(false);
+    // An answer from an earlier run counts under `-y` too, and is said.
+    // Not with -y --post, which a build nobody has inspected is refused.
+    let inspected = (!opts.yes || marked.inspected().is_some())
+        && mark_inspected(dir, marked, again, &mut confirm, &mut |files| {
+            let colors = color::wanted() && std::io::stdout().is_terminal();
+            page(files, colors, &mut || {
+                read_answer();
+            })
+        })?;
+    if !inspected {
+        review.issues.insert(0, unread_issue());
+    }
+    let stale = match outdated {
+        Some(why) => Some(why.to_string()),
+        // Not worth finding out once it cannot be approved anyway.
+        None if !opts.yes && !inspected => Some("the spec and SRPM may have changed since".into()),
+        None => compare().and_then(|checked| {
+            review.suggestions.extend(checked.suggestions);
+            not_current(review, checked.current, &mut |question| {
+                !opts.yes && confirm(question, false)
+            })
+        }),
+    };
+    if let Some(since) = stale {
+        review.issues.insert(0, stale_issue(review, &since));
+    }
+    if opts.yes && opts.post {
+        unattended(&review.issues)?;
+    }
+    Ok(())
 }
 
 /// The review in `dir`, for `digest --fresh`: of the review service's
@@ -863,7 +940,7 @@ fn service_review(
     if opts.yes && opts.post && record.inspected.is_none() {
         unattended(&[unread_issue()])?;
     }
-    let mut confirm =
+    let confirm =
         |question: &str, default: bool| sandogasa_cli::confirm(question, default).unwrap_or(false);
     let mut dir = dir;
     // Why the build is known not to be of the package's current files.
@@ -907,8 +984,6 @@ fn service_review(
     if review.spec.generator == Generator::Unknown {
         return Err(nothing_to_digest(&dir.display().to_string()));
     }
-    // An answer from an earlier run counts under `-y` too, and is said.
-    // Not with -y --post, which a build nobody has inspected is refused.
     let asked = DigestOpts {
         no_net: false,
         post: false,
@@ -916,49 +991,72 @@ fn service_review(
         ..opts.clone()
     };
     let again = hint_for("digest --fresh", input, &dir, &asked);
-    let inspected = (interactive || record.inspected.is_some())
-        && mark_inspected(
-            &dir,
-            &mut record,
-            again.as_deref(),
-            &mut confirm,
-            &mut |files| {
-                let colors = color::wanted() && std::io::stdout().is_terminal();
-                page(files, colors, &mut || {
-                    read_answer();
-                })
-            },
-        )?;
-    if !inspected {
-        review.issues.insert(0, unread_issue());
+    let build = record.clone();
+    settle_review(
+        &dir,
+        &mut review,
+        &mut record,
+        again.as_deref(),
+        outdated,
+        &mut || Some(compare(&dir, Some(&build), links.clone())),
+        opts,
+    )?;
+    Ok((dir, review))
+}
+
+/// Check that what unpacks the sources of a local review, and compares the
+/// package on its bug, is there when `opts` have either done.
+fn can_unpack(opts: &DigestOpts, has_bug: bool) -> Result<(), String> {
+    if opts.yes && (opts.no_net || !has_bug) {
+        return Ok(());
     }
-    let stale = match outdated {
-        Some(why) => Some(why.to_string()),
-        // Not worth finding out once it cannot be approved anyway.
-        None if interactive && !inspected => {
-            Some("the spec and SRPM may have changed since".into())
-        }
-        None => {
-            let current = match links {
-                Ok(links) => {
-                    eprintln!("Comparing the package on the bug with the service's build…");
-                    let checked = service::check(&dir, &record, &links);
-                    review.suggestions.extend(checked.suggestions);
-                    checked.current
-                }
-                Err(why) => Current::Unknown(why),
-            };
-            not_current(&review, current, &mut |question| {
-                !opts.yes && confirm(question, false)
-            })
-        }
+    let (name, hint, probe) = sandogasa_archive::TOOL;
+    sandogasa_cli::require_tools(&[(name, hint, probe)])
+}
+
+/// The review in `dir`, which `fedora-review` made here, with an issue for
+/// each thing that keeps it from being approved, like [`service_review`]'s.
+fn local_review(input: &str, dir: PathBuf, opts: &DigestOpts) -> Result<(PathBuf, Review), String> {
+    interactive(opts, "accept the inferred marks")?;
+    let mut local = Local::read(&dir)?;
+    if opts.yes && opts.post && local.inspected.is_none() {
+        unattended(&[unread_issue()])?;
+    }
+    let mut review = Review::from_dir(&dir)?;
+    if review.spec.generator == Generator::Unknown {
+        return Err(nothing_to_digest(&dir.display().to_string()));
+    }
+    // Its name is only in the full path when it is given as `.`.
+    let full = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+    let bug = bug_id(input, &full);
+    can_unpack(opts, bug.is_some())?;
+    if !opts.yes
+        && local.inspected.is_none()
+        && let Err(e) = service::unpack_sources(&dir)
+    {
+        eprintln!("warning: the upstream sources were not unpacked: {e}");
+    }
+    let asked = DigestOpts {
+        post: false,
+        yes: false,
+        ..opts.clone()
     };
-    if let Some(since) = stale {
-        review.issues.insert(0, stale_issue(&review, &since));
-    }
-    if opts.yes && opts.post {
-        unattended(&review.issues)?;
-    }
+    let again = hint_for("run --fresh", input, &dir, &asked);
+    settle_review(
+        &dir,
+        &mut review,
+        &mut local,
+        again.as_deref(),
+        None,
+        &mut || {
+            let links = match opts.no_net {
+                true => Err("the bug's comments were not read".to_string()),
+                false => service::links(bug?),
+            };
+            bug.map(|_| compare(&dir, None, links))
+        },
+        opts,
+    )?;
     Ok((dir, review))
 }
 
@@ -974,10 +1072,7 @@ fn run(cli: &DigestArgs, allow_service: bool) -> Result<String, String> {
     let (dir, mut review) = match resolve_input(input, &cli.opts.reviews_dir) {
         Ok(dir) if cli.fresh => fresh_review(input, &dir, &cli.opts)?,
         Ok(dir) => match Record::read(&dir)? {
-            None => {
-                let review = Review::from_dir(&dir)?;
-                (dir, review)
-            }
+            None => local_review(input, dir, &cli.opts)?,
             Some(record) => {
                 let bug = bug_id(input, &dir).filter(|_| !cli.opts.no_net);
                 service_review(input, dir, record, bug.map(service::find), &cli.opts)?
@@ -1678,29 +1773,40 @@ fn finalize(items: &mut [Item]) -> Result<(), String> {
     Ok(())
 }
 
+/// `issues` in two: those about the package, and before them those that only
+/// a later run settles, which the reviewer cannot wave through.
+fn for_later(issues: Vec<ReviewedIssue>) -> (Vec<ReviewedIssue>, Vec<ReviewedIssue>) {
+    issues
+        .into_iter()
+        .partition(|ri| [CURRENT, INSPECTED].contains(&ri.issue.name.as_str()))
+}
+
 /// Walk the fedora-review issues, letting the reviewer keep each one
 /// (still blocks approval), explain it away (kept on record but
 /// non-blocking), or remove it (a false positive — dropped). With all
 /// issues addressed and no failing checklist item, the verdict flips to
 /// APPROVED.
 fn finalize_issues(issues: &mut Vec<ReviewedIssue>) -> Result<(), String> {
-    if issues.is_empty() {
+    let (later, own) = for_later(std::mem::take(issues));
+    *issues = later;
+    if own.is_empty() {
         return Ok(());
     }
     eprintln!("── address issues ──");
     eprintln!("(k)eep blocks approval / (e)xplain accepts it / (r)emove drops it\n");
-    let decisions = resolve_interactive(std::mem::take(issues), |ri| ri.finding().to_string())?;
+    let decisions = resolve_interactive(own, |ri| ri.finding().to_string())?;
     // Removed issues are dropped; keep/explain carry the new resolution.
-    *issues = decisions
-        .into_iter()
-        .filter_map(|(ri, resolution)| match resolution {
-            Resolution::Removed => None,
-            res => Some(ReviewedIssue {
-                resolution: res,
-                ..ri
+    issues.extend(
+        decisions
+            .into_iter()
+            .filter_map(|(ri, resolution)| match resolution {
+                Resolution::Removed => None,
+                res => Some(ReviewedIssue {
+                    resolution: res,
+                    ..ri
+                }),
             }),
-        })
-        .collect();
+    );
     eprintln!();
     Ok(())
 }
@@ -1864,7 +1970,11 @@ mod tests {
                 "still hold",
                 "it has other files",
             ),
-            (unknown, "still the ones it built", "may have changed"),
+            (
+                unknown,
+                "still the ones that were built",
+                "may have changed",
+            ),
         ] {
             let mut asked = String::new();
             let mut no = |question: &str| {
@@ -1876,6 +1986,24 @@ mod tests {
             assert!(asked.contains(question), "{asked}");
             assert_eq!(not_current(&review, found(), &mut |_| true), None);
         }
+    }
+
+    /// Whoever says no to inspecting the package is not then offered to
+    /// drop that and approve it.
+    #[test]
+    fn what_a_later_run_settles_cannot_be_waved_through() {
+        let of_the_package = Issue {
+            name: "CheckOwnDirs".into(),
+            ..unread_issue()
+        };
+        let all = checklist::reviewed(&[unread_issue(), of_the_package]);
+        let (mut later, own) = for_later(all);
+        assert_eq!(later[0].issue.name, INSPECTED);
+        assert_eq!(own[0].issue.name, "CheckOwnDirs");
+        assert_eq!((later.len(), own.len()), (1, 1));
+        // Asked nothing, and still not approved.
+        finalize_issues(&mut later).unwrap();
+        assert!(!checklist::approved(&[], &later));
     }
 
     #[test]

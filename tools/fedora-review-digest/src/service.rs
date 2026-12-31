@@ -41,6 +41,9 @@ const LOG_MAX: u64 = 64 << 20;
 /// The most binary packages downloaded: a bug's build has a few.
 const PACKAGES_MAX: usize = 200;
 
+/// Where in a review directory the upstream sources are unpacked.
+pub const SOURCES: &str = "upstream-unpacked";
+
 /// A build the review service reported on a bug.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Build {
@@ -63,11 +66,7 @@ pub struct Found {
 
 /// Read the comments on `bug`.
 pub fn find(bug: u64) -> Result<Found, String> {
-    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let path = tmp.path().join("comments.json");
-    download(&format!("{BUGZILLA_URL}/rest/bug/{bug}/comment"), &path)?;
-    let comments = serde_json::from_reader(fs::File::open(path).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("reading Bugzilla comments: {e}"))?;
+    let comments = comments(bug)?;
     let build = latest(&comments, bug)?.map(|(base, package, reported)| Build {
         url: base.to_string(),
         package: package.to_string(),
@@ -77,6 +76,11 @@ pub fn find(bug: u64) -> Result<Found, String> {
         build,
         links: linked::links(&comments, bug),
     })
+}
+
+/// The package under review on `bug`, or why it cannot be told.
+pub fn links(bug: u64) -> Result<Links, String> {
+    linked::links(&comments(bug)?, bug)
 }
 
 /// What generated the spec of `build`, which decides whether there is
@@ -177,11 +181,27 @@ pub fn fetch(
 }
 
 /// Whether the files `links` lead to are the ones that the build in the
-/// review directory `dir`, which `record` names, was made from.
-pub fn check(dir: &Path, record: &Record, links: &Links) -> Checked {
-    linked::check(dir, &record.build, links, |url, path| {
-        Ok(download(url, path)?)
-    })
+/// review directory `dir` was made from; `record` names it when it is the
+/// review service's.
+pub fn check(dir: &Path, record: Option<&Record>, links: &Links) -> Checked {
+    let build = record.map(|record| record.build.as_str());
+    linked::check(dir, build, links, |url, path| Ok(download(url, path)?))
+}
+
+/// Unpack the archives of the source package in the review directory `dir`
+/// under [`SOURCES`], which `fedora-review` makes and leaves empty. What
+/// is there already stays, and an archive that is missing from it, as
+/// after Ctrl-C, is unpacked.
+pub fn unpack_sources(dir: &Path) -> Result<(), String> {
+    let to = dir.join(SOURCES);
+    let mut archives = files(dir, "srpm-unpacked")?;
+    archives.retain(|file| !to.join(file.file_name().unwrap_or_default()).exists());
+    fs::create_dir_all(&to).map_err(|e| format!("making {}: {e}", to.display()))?;
+    if fs::read_dir(&to).is_ok_and(|mut there| there.next().is_none()) {
+        eprintln!("Unpacking the upstream sources into {}…", to.display());
+    }
+    unpack_each(&archives, &to);
+    Ok(())
 }
 
 /// Read the review in `dir`, which [`fetch`] made with `record`.
@@ -232,6 +252,15 @@ pub fn read(dir: &Path, record: &Record) -> Result<Review, String> {
         review.upstream_license = None;
     }
     Ok(review)
+}
+
+/// The comments on `bug`.
+fn comments(bug: u64) -> Result<CommentResponse, String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let path = tmp.path().join("comments.json");
+    download(&format!("{BUGZILLA_URL}/rest/bug/{bug}/comment"), &path)?;
+    serde_json::from_reader(fs::File::open(path).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("reading Bugzilla comments: {e}"))
 }
 
 /// The review in `dir`, unless its spec has control characters.
@@ -586,45 +615,54 @@ fn rpms(packages: &[serde_json::Value]) -> (Vec<String>, Vec<String>) {
     (sources, binaries)
 }
 
+/// The regular files in the directory `sub` of `dir`, sorted.
+fn files(dir: &Path, sub: &str) -> Result<Vec<PathBuf>, String> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir.join(sub))
+        .map_err(|e| format!("reading {sub}: {e}"))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && !p.is_symlink())
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+fn is_rpm(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "rpm")
+}
+
+/// Unpack each of `files` that is an archive into a directory named after
+/// it, in the directory `to`. One that cannot be is warned about, and
+/// nothing is left of it.
+fn unpack_each(files: &[PathBuf], to: &Path) {
+    for file in files {
+        let name = file.file_name().unwrap_or_default();
+        match reader().open_in(file, &to.join(name)) {
+            Ok(_) | Err(ArchiveError::NotAnArchive { .. }) => {}
+            Err(e) => eprintln!("warning: {e}"),
+        }
+    }
+}
+
 /// Unpack the packages in `dir`, each where `fedora-review` does: the
 /// source package in `srpm-unpacked/`, the archives in it under
 /// `upstream-unpacked/`, and the binary packages under `rpms-unpacked/`.
 /// The source package has to unpack; the rest is warned about.
 fn unpack(dir: &Path) -> Result<(), String> {
-    let reader = reader();
-    let files = |sub: &str| -> Result<Vec<PathBuf>, String> {
-        let mut files: Vec<PathBuf> = fs::read_dir(dir.join(sub))
-            .map_err(|e| format!("reading {sub}: {e}"))?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_file() && !p.is_symlink())
-            .collect();
-        files.sort();
-        Ok(files)
-    };
-    let is_rpm = |p: &PathBuf| p.extension().is_some_and(|e| e == "rpm");
-    let source = files("srpm")?.into_iter().find(is_rpm);
+    let source = files(dir, "srpm")?.into_iter().find(|p| is_rpm(p));
     let source = source.ok_or("no source package was downloaded")?;
-    let unpacked = dir.join("srpm-unpacked");
-    reader
-        .open_in(source, &unpacked)
+    reader()
+        .open_in(source, &dir.join("srpm-unpacked"))
         .map_err(|e| format!("unpacking the source package: {e}"))?;
-    for (from, to) in [
-        ("srpm-unpacked", "upstream-unpacked"),
-        ("results", "rpms-unpacked"),
+    let mut built = files(dir, "results")?;
+    built.retain(|p| is_rpm(p));
+    for (files, to) in [
+        (files(dir, "srpm-unpacked")?, SOURCES),
+        (built, "rpms-unpacked"),
     ] {
         let to = dir.join(to);
         fs::create_dir(&to).map_err(|e| format!("making {}: {e}", to.display()))?;
-        for file in files(from)? {
-            if from == "results" && !is_rpm(&file) {
-                continue;
-            }
-            let name = file.file_name().unwrap_or_default();
-            match reader.open_in(&file, &to.join(name)) {
-                Ok(_) | Err(ArchiveError::NotAnArchive { .. }) => {}
-                Err(e) => eprintln!("warning: {e}"),
-            }
-        }
+        unpack_each(&files, &to);
     }
     Ok(())
 }
@@ -688,6 +726,36 @@ mod tests {
             reported: "2026-12-26 09:29 UTC".into(),
         });
         (tmp, record)
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn the_sources_are_unpacked_where_fedora_review_leaves_them_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        sandogasa_config::test_support::install_stand_in(
+            &bin.path().join("bsdtar"),
+            "#!/bin/sh\nPATH=/usr/bin:/bin\ncase $1 in\n\
+             -tvvf) echo '-rw-r--r--  0 0 0 9 Dec 26 01:00 demo-1/lib.rs'\n\
+             echo 'Archive Format: POSIX ustar format,  Compression: gzip' ;;\n\
+             -xf) mkdir \"$4/demo-1\"; echo code > \"$4/demo-1/lib.rs\" ;;\nesac\n",
+        );
+        let path = std::env::var("PATH").unwrap();
+        let path = format!("{}:{path}", bin.path().display());
+        let _env = sandogasa_config::test_support::EnvGuard::new(&[("PATH", &path)]);
+        let (from, to) = (dir.path().join("srpm-unpacked"), dir.path().join(SOURCES));
+        assert!(unpack_sources(dir.path()).is_err(), "nothing to unpack");
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("demo-1.crate"), b"\x1f\x8b\x08crate").unwrap();
+        unpack_sources(dir.path()).unwrap();
+        let unpacked = to.join("demo-1.crate/demo-1/lib.rs");
+        assert_eq!(fs::read_to_string(&unpacked).unwrap(), "code\n");
+        // What is there may be the reviewer's; what is missing is added.
+        fs::write(&unpacked, "read").unwrap();
+        fs::write(from.join("vendor.tar.gz"), b"\x1f\x8b\x08more").unwrap();
+        unpack_sources(dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(&unpacked).unwrap(), "read");
+        assert!(to.join("vendor.tar.gz/demo-1/lib.rs").exists());
     }
 
     #[test]

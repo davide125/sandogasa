@@ -30,11 +30,13 @@ External tools:
   result directory this tool reads. Run it yourself
   (`fedora-review -b <bug>`) or let the `run` subcommand drive it
   (see below); only `run` needs it installed.
-- `curl` — for Fedora review service results and registry checks.
-  Skip both with `--no-net`.
+- `curl` — for Fedora review service results, registry checks, and the
+  package on the bug that a review is compared with. Skip all of them with
+  `--no-net`.
 - `gzip` — to read the Copr build log for static dependency licenses.
 - `bsdtar` (`sudo dnf install bsdtar`) — to unpack a build of the Fedora
-  review service.
+  review service and the upstream sources of a local review, and to compare
+  the package on the bug with the one that was built.
 - `tar` — to read `Cargo.toml` from a Rust crate or the `.cabal` file
   from a Haskell source tarball.
 - `pygmentize` (`sudo dnf install python3-pygments`) — optional, to show
@@ -97,40 +99,10 @@ does it, and digested the same way:
 $ fedora-review-digest digest 2593199
 ```
 
-Two things have to be settled before such a review can be approved:
-
-- **Have you inspected the package?** The tool lists what to read, and
-  offers to show the spec, the license scan and the list of files in
-  `$PAGER` (`less` by default). In `less`, the spec is in color when
-  `pygmentize` is installed and `NO_COLOR` is not set. It then asks once whether to mark the
-  build as inspected, and Enter means no; later runs show the date it was
-  marked. Say no to look around in the directory first, and run it again.
-- **Is the package on the bug still the one the service built?** The tool
-  finds the submitter's newest links to a spec and an SRPM, and compares
-  the files in the SRPM with those in the build's, and the spec with the
-  one in the SRPM. What `rpmautospec` adds to a spec does not count.
-  - If they are the same, there is nothing to answer. That includes dead
-    links into a Copr build, when Copr says that the service built from
-    them.
-  - If they differ, it lists the files, those in a changed source archive
-    too, shows how the spec and patches differ, and asks whether your
-    review still holds.
-  - If they cannot be compared, as when a link is dead, or someone else
-    linked other files since, it says why and asks whether they are the
-    same.
-
-  A link to a forge's page about a file is followed to the file itself,
-  and the review suggests linking to that, which does not hold up the
-  approval.
-
-  Enter means no to both questions.
-
 When the service has built the package again since, the tool says so and
 offers to download that build in place of the one you have, which deletes
 the directory. If its newest build failed, the one you have cannot be
-approved. With `-y`, nothing is asked: a review from the service is
-approved, and posted with `--post`, only when you marked that build as
-inspected on an earlier run, and the package is the same.
+approved.
 
 `--fresh` downloads the service's latest build again, in place of the one
 you have, and asks whether you inspected it anew. The directory, with
@@ -150,6 +122,49 @@ If the latest build failed, its files are unavailable, or you use
 `fedora-review-digest <DIR-OR-BUGID>` without `digest` still works until
 the next breaking release, after a warning naming the `digest` command to
 use, which waits for Enter at a terminal.
+
+### Before a review can be approved
+
+Two things have to be settled first, for the service's build and for a
+local review alike:
+
+- **Have you inspected the package?** The tool lists what to read, and
+  offers to show the spec, the license scan and the list of files in
+  `$PAGER` (`less` by default). In `less`, the spec is in color when
+  `pygmentize` is installed and `NO_COLOR` is not set. The upstream
+  sources are in `upstream-unpacked/`, to look through for bundled
+  code, for one; the tool unpacks them there for a local review, as
+  `fedora-review` leaves that directory empty. It then asks once whether
+  to mark the build as inspected; later runs show the date it was
+  marked. Say no to look around in the directory first, and run it again.
+- **Is the package on the bug still the one that was built?** The tool
+  finds the submitter's newest links to a spec and an SRPM, and compares
+  the files in the SRPM with those in the build's, and the spec with the
+  one in the SRPM. What `rpmautospec` adds to a spec does not count.
+  - If they are the same, there is nothing to answer. That includes dead
+    links into a Copr build, when Copr says that the service built from
+    them.
+  - If they differ, it lists the files, those in a changed source archive
+    too, shows how the spec and patches differ, and asks whether your
+    review still holds.
+  - If they cannot be compared, as when a link is dead, someone else
+    linked other files since, or you use `--no-net`, it says why and asks
+    whether they are the same.
+  - A local review of no bug, in a directory whose name does not start
+    with one, is not compared.
+
+  A link to a forge's page about a file is followed to the file itself,
+  and the review suggests linking to that, which does not hold up the
+  approval.
+
+Enter means no to both questions. With `-y`, neither is asked: a review
+is approved, and posted with `--post`, only when you marked the build as
+inspected on an earlier run, and the package is the same. The mark is
+kept in the review directory, in `service-review.toml` or
+`local-review.toml`, and a new build is asked about again. Neither can be
+explained or removed as an issue in the checklist below.
+
+### The checklist
 
 By default it walks the checklist interactively: it prints the full
 inferred review first, then asks you to confirm each item — `+1` pass /
@@ -177,9 +192,8 @@ an optional free-form comment for the top.
 - `--comment <TEXT>` supplies that top comment non-interactively.
 - `-y`/`--yes` accepts every inferred mark without prompting (and skips
   the comment prompt — pair with `--comment`). Required when stdin isn't
-  a terminal. A review that comes from the Fedora review service is
-  approved only when you marked that build as inspected before, and
-  the package on the bug is the same.
+  a terminal. The review is approved only when you marked the build as
+  inspected before, and the package on the bug is the same.
 - `--no-net` skips the service lookup, the crates.io / Hackage / PyPI
   check, and pyp2spec.
 - `--reviews-dir <DIR>` is where a bare bug id is resolved.
@@ -294,6 +308,9 @@ it (digest it as it is, the default), delete it and run fedora-review
 again (confirmed once more), or stop; without a terminal, or under
 `-y`, it stops and says how to do either.
 
+The digest then asks about a local review what it asks about the
+service's: see "Before a review can be approved" above.
+
 `--fresh` runs `fedora-review` again without asking, unless the
 directory does not look like a review. It is moved aside first, to a
 hidden one next to it, and deleted once there is a new review. It is
@@ -307,9 +324,9 @@ After Ctrl-C the earlier result is still in the hidden directory,
 `--post` writes the review back to the review bug (its id is taken from
 the directory name or the bug-id argument) instead of leaving you to
 paste it. It fetches the bug, shows what it will change, and asks to
-confirm. `-y` skips the prompt, but does not post a review from the
-Fedora review service that you have not inspected, or whose package on
-the bug is not the same:
+confirm. `-y` skips the prompt, but does not post a review of a build
+that you have not marked as inspected, or whose package on the bug is not
+the same. `run -y --post` therefore stops before it builds anything:
 
 - **approved** → adds the digest as a comment, sets `fedora-review` to
   `+`, and moves the bug to **POST**.

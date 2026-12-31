@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### fedora-review-digest asks whether a local review was inspected too (breaking CLI)
+
+A review made with `run`, or by `fedora-review` itself, went straight to
+the checklist. It could be approved without anyone having opened the spec,
+or after the packager had replaced the package on the bug. Both were only
+checked for a review made from the Fedora review service's build.
+
+`digest` and `run` now treat both the same. They list the files to
+inspect, offer to show the spec, the license scan and the list of files,
+and ask whether to mark the build as inspected. They also compare the
+package on the bug with the one that was built. For a local review, they
+unpack the upstream sources into `upstream-unpacked/` first, which
+`fedora-review` leaves empty.
+
+- Answering no can no longer be undone in the checklist, where the issue
+  that the build is not marked as inspected could be removed, for a review
+  of the service's build too.
+- A local review needs `bsdtar`, to unpack and compare its sources.
+- `digest -y` no longer approves a local review that is not marked as
+  inspected, or whose package on the bug differs or cannot be compared,
+  as with `--no-net`; `-y --post` does not post it. Run it without `-y`
+  once to mark it.
+- `run -y --post` always stops, before it builds anything, as nobody has
+  inspected the new build. Use `run --post` without `-y`, or
+  `digest --post` later (Resolves #476).
+
 ### fedora-review-digest --fresh starts over instead of using the review that is there
 
 To download the Fedora review service's build again, or to be asked again
