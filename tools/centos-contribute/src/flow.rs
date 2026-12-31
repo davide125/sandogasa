@@ -645,7 +645,7 @@ fn public(
     // The login is read next: it is local, and a run that could not
     // file is better told before the lookups than after them.
     let found = jira::login();
-    for warning in found.warnings(&jira::site(), SET_UP) {
+    for warning in found.warnings(&jira::site(), Some(SET_UP)) {
         eprintln!("warning: {warning}");
     }
     let mut login = (found.email, found.token);

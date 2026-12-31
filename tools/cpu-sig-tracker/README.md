@@ -79,21 +79,24 @@ the accepted email there, offering to remove the copies other tools
 hold. An email in `[jira]` of the tool's own file is read first: one
 found there is moved to the shared file the next time `config` runs,
 unless it differs from the shared one and is kept for this tool alone.
-A token kept in the keyring without an email (a self-hosted Jira's
-personal access token) is used alone, whatever the shared file holds. The `GITLAB_TOKEN`, and `JIRA_EMAIL` with `JIRA_TOKEN`,
-environment variables override both. Anonymous JIRA
-access works for public issues. Links to issues use the
-`redhat.atlassian.net` host throughout.
+Without a keyring, the email also stays in the tool's own file, next to
+the token that belongs to it. A token kept in the keyring without an
+email (a self-hosted Jira's personal access token) is used alone,
+whatever the shared file holds. The environment variables
+`GITLAB_TOKEN`, and `JIRA_EMAIL` with `JIRA_TOKEN`, override what is
+saved for that run only, and are never saved: `config` doesn't read
+them. Anonymous JIRA access works for public issues. Links to issues use
+the `redhat.atlassian.net` host throughout.
 
 Red Hat's Jira takes a token only with the email of its account, so a
 token found without that email is left unused, with a warning that says
 why:
 
 - `JIRA_TOKEN` without `JIRA_EMAIL`: the saved login is used;
-- the config file's token, when `JIRA_EMAIL` names another account than
-  the one it was saved for, or when no email is saved with it: the
-  keyring's token for the email in use is taken, and without one the
-  run is not logged in.
+- the config file's token, when the login is for another account than
+  the one it was saved for, as with `JIRA_EMAIL` naming one, or when no
+  email is saved with it: the keyring's token for the email in use is
+  taken, and without one the run is not logged in.
 
 ## Subcommands
 

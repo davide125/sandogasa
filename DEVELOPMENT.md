@@ -624,9 +624,18 @@ secrets, through `sandogasa_config::identity`:
   gives for a `--token` run) before replacing a different shared value
   and before removing another tool's equal copy. Declined, the tool
   keeps the answer as its own. The tool's own copy is then taken out of
-  its file. Replacing an identity that keys keyring entries
+  its file, unless it needs one (the next rule). Replacing an identity that keys keyring entries
   (`Identity::keys_secrets`) says that tokens kept under the old account
   stay there.
+- **A token saved in a tool's file keeps its account's email beside
+  it.** Without a keyring the token is in the file, and the shared email
+  can change later. So for an identity that keys secrets, `settle`
+  leaves the email in a file that holds an `access_token`, or writes it
+  there, and does not offer to remove it from another tool's. The same
+  goes for a value that differs from the one in `/etc`'s file for the
+  tool, which is read before the shared one. `jira_login::FileToken::read`
+  takes email and token from the same layer, never `/etc`'s token with
+  the user's email (#487).
 - **A credential that needs no account takes no shared one.**
   `cpu-sig-tracker`'s Jira token kept without an account is a self-hosted
   personal access token, sent alone as a bearer, so a shared email for

@@ -67,20 +67,22 @@ refused there: a run files or forks only when its command line says so.
 
 Asks for your Atlassian account's email and an API token, checks them
 with Red Hat's Jira, and keeps the email where the sandogasa tools share
-it and the token in the desktop keyring (in
-`~/.config/centos-contribute/config.toml` when there is no keyring).
-Where `cpu-sig-tracker` has a login, it offers its email and takes its
-token from the keyring. `--all` asks for both again, and
+it and the token in the desktop keyring. When there is no keyring, the
+token is in `~/.config/centos-contribute/config.toml`, with the email it
+belongs to. Where `cpu-sig-tracker` has a login, it offers its email and
+takes its token from the keyring. `--all` asks for both again, and
 `--token <host>` for the token alone.
 
-`JIRA_EMAIL` and `JIRA_TOKEN`, set together, override both. A token is
-used only with its account's email, and one found without it is left
-unused, with a warning that says why:
+`JIRA_EMAIL` and `JIRA_TOKEN`, set together, override both for that run
+only, and are never saved: `config` doesn't read them. A token is used
+only with its account's email, and one found without it is left unused,
+with a warning that says why:
 
 - `JIRA_TOKEN` without `JIRA_EMAIL`: the saved login is used;
-- the config file's token, when `JIRA_EMAIL` names another account than
-  the one it was saved for: that account's token is taken from the
-  keyring, and without one the run is not logged in.
+- the config file's token, when the login is for another account than
+  the one it was saved for, as with `JIRA_EMAIL` naming one: that
+  account's token is taken from the keyring, and without one the run is
+  not logged in.
 
 ### `contribute`
 

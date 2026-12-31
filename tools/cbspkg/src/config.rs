@@ -4,7 +4,7 @@
 //! the SIGs' repos are on, and the Jira login the RHEL comments of
 //! `promote` post with.
 
-use sandogasa_config::secret::{ConfigSecret, SecretRef};
+use sandogasa_config::secret::{ConfigSecret, SecretError, SecretRef, SecretStore};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -173,10 +173,22 @@ pub const JIRA_SET_UP: &str = "cpu-sig-tracker config";
 /// it found and left unused is warned about.
 pub fn jira_credentials() -> (Option<String>, Option<String>) {
     let login = jira_login();
-    for warning in login.warnings(&jira_site(), JIRA_SET_UP) {
-        eprintln!("warning: {warning}");
+    let site = jira_site();
+    if !login.unused.is_empty() {
+        for warning in login.warnings(&site, jira_set_up(keyring(), &site)) {
+            eprintln!("warning: {warning}");
+        }
     }
     (login.email, login.token)
+}
+
+/// [`JIRA_SET_UP`], where it gives cbspkg a login: without a keyring it
+/// saves the token in `cpu-sig-tracker`'s own file, which cbspkg does
+/// not read.
+pub fn jira_set_up(store: &dyn SecretStore, site: &str) -> Option<&'static str> {
+    let entry = sandogasa_config::jira_login::token_entry(site, None);
+    let none = matches!(store.lookup(&entry), Err(SecretError::Unavailable(_)));
+    (!none).then_some(JIRA_SET_UP)
 }
 
 /// The Jira login. The email is `JIRA_EMAIL`, else the one the
@@ -338,6 +350,19 @@ mod tests {
         keyring().store(&bare, "pat").unwrap();
         assert_eq!(jira_credentials(), (None, Some("pat".into())));
         keyring().clear(&bare).unwrap();
+    }
+
+    /// `cpu-sig-tracker config` is suggested where cbspkg can read what
+    /// it saves: a keyring (#487).
+    #[test]
+    fn the_command_that_saves_a_login_is_named_where_there_is_a_keyring() {
+        use sandogasa_config::secret::{MemoryStore, NoKeyring};
+        let site = sandogasa_cbs::rhel_jira::SITE;
+        assert_eq!(
+            jira_set_up(&MemoryStore::default(), site),
+            Some(JIRA_SET_UP)
+        );
+        assert_eq!(jira_set_up(&NoKeyring, site), None);
     }
 
     /// Red Hat's Jira takes a token only with the email of its account,

@@ -10,7 +10,7 @@
 //! in this tool's own config file.
 
 use sandogasa_config::identity;
-use sandogasa_config::jira_login::{self, FromEnv, Login};
+use sandogasa_config::jira_login::{self, FileToken, FromEnv, Login};
 use sandogasa_config::secret::{self, ConfigSecret, SecretRef};
 use sandogasa_jira::JiraClient;
 use serde::Deserialize;
@@ -74,9 +74,9 @@ pub fn login() -> Login {
     let own = config_file().load::<Config>().ok().and_then(|c| c.jira);
     let env = FromEnv::read();
     let saved = saved_email(&site, own.as_ref());
-    let in_file = own.as_ref().map(|j| j.access_token.as_str());
     if jira_login::on_cloud(&site) {
-        return jira_login::cloud(keyring(), &site, &env, saved.as_deref(), in_file);
+        let in_file = FileToken::read(&config_file(), &site);
+        return jira_login::cloud(keyring(), &site, &env, saved.as_deref(), in_file.as_ref());
     }
     // A self-hosted Jira takes a personal access token alone.
     let email = env.email().map(str::to_string).or(saved);
@@ -88,7 +88,7 @@ pub fn login() -> Login {
         store,
         Some("JIRA_TOKEN"),
         &token_entry(&site, email.as_deref()),
-        in_file,
+        own.as_ref().map(|j| j.access_token.as_str()),
     );
     Login::new(email, token)
 }
@@ -475,10 +475,11 @@ pub mod tests {
                 found.unused,
                 [Unused::FileToken {
                     saved: "me@example.com".into(),
-                    named: "ci@example.com".into(),
+                    used: "ci@example.com".into(),
+                    from_env: true,
                 }]
             );
-            let warnings = found.warnings(cloud, SET_UP);
+            let warnings = found.warnings(cloud, Some(SET_UP));
             assert!(
                 warnings[0].contains("was saved for me@example.com")
                     && warnings[0].contains("redhat.atlassian.net"),
@@ -565,6 +566,106 @@ pub mod tests {
         let again = Answers::new(&[]);
         configure(&sandogasa_cli::ConfigArgs::default()).unwrap();
         assert!(again.asked().is_empty(), "{:?}", again.asked());
+        keyring()
+            .clear(&token_entry(&site(), Some("me@example.com")))
+            .unwrap();
+    }
+
+    /// The variables are for the one run: using them writes nothing,
+    /// and `config` saves what is typed, not what they hold.
+    #[test]
+    #[serial_test::serial]
+    fn a_login_from_the_environment_is_never_saved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = env(tmp.path(), "http://127.0.0.1:1");
+        let _given = EnvGuard::new(&[("JIRA_EMAIL", "ci@example.com"), ("JIRA_TOKEN", "given")]);
+        let given = (Some("ci@example.com".into()), Some("given".into()));
+        let kept = |who| keyring().lookup(&token_entry(&site(), Some(who))).unwrap();
+        assert_eq!(credentials(), given);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+        assert_eq!(kept("ci@example.com"), None);
+        let answers = Answers::new(&["me@example.com", "typed"]);
+        configure(&sandogasa_cli::ConfigArgs::default()).unwrap();
+        assert_eq!(answers.left(), 0);
+        assert_eq!(kept("me@example.com").as_deref(), Some("typed"));
+        assert_eq!(kept("ci@example.com"), None);
+        let shared = std::fs::read_to_string(tmp.path().join("sandogasa/config.toml")).unwrap();
+        assert!(!shared.contains("ci@example.com"), "{shared}");
+        assert_eq!(credentials(), given);
+        keyring()
+            .clear(&token_entry(&site(), Some("me@example.com")))
+            .unwrap();
+    }
+
+    /// `/etc`'s token is not sent with the email in the user's file.
+    #[test]
+    #[serial_test::serial]
+    fn a_token_from_etc_goes_only_with_the_email_beside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = env(tmp.path(), sandogasa_cbs::rhel_jira::SITE);
+        let etc = tmp.path().join("etc");
+        let _etc = EnvGuard::new(&[("SANDOGASA_ETC", &etc.display().to_string())]);
+        let write = |root: &std::path::Path, text: &str| {
+            std::fs::create_dir_all(root.join(TOOL)).unwrap();
+            std::fs::write(root.join(TOOL).join("config.toml"), text).unwrap();
+        };
+        write(
+            &etc,
+            "[jira]\nemail = \"svc@example.com\"\naccess_token = \"theirs\"\n",
+        );
+        assert_eq!(
+            credentials(),
+            (Some("svc@example.com".into()), Some("theirs".into()))
+        );
+        write(tmp.path(), "[jira]\nemail = \"other@example.com\"\n");
+        assert_eq!(credentials(), (Some("other@example.com".into()), None));
+        assert_eq!(
+            login().unused,
+            [Unused::FileToken {
+                saved: "svc@example.com".into(),
+                used: "other@example.com".into(),
+                from_env: false,
+            }]
+        );
+        // The user's own token, saved before the email was kept beside
+        // it, is of the shared account, and `/etc`'s email is not its.
+        std::fs::create_dir_all(tmp.path().join("sandogasa")).unwrap();
+        std::fs::write(
+            tmp.path().join("sandogasa/config.toml"),
+            "[jira.\"redhat.atlassian.net\"]\nemail = \"me@example.com\"\n",
+        )
+        .unwrap();
+        write(tmp.path(), "[jira]\naccess_token = \"mine\"\n");
+        assert_eq!(credentials(), (Some("svc@example.com".into()), None));
+        let _me = EnvGuard::new(&[("JIRA_EMAIL", "me@example.com")]);
+        assert_eq!(
+            credentials(),
+            (Some("me@example.com".into()), Some("mine".into()))
+        );
+    }
+
+    /// What the warning about `/etc`'s token says to run gives the
+    /// person's own login, not `/etc`'s.
+    #[test]
+    #[serial_test::serial]
+    fn config_over_a_login_in_etc_is_the_one_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = env(tmp.path(), "http://127.0.0.1:1");
+        let etc = tmp.path().join("etc");
+        let _etc = EnvGuard::new(&[("SANDOGASA_ETC", &etc.display().to_string())]);
+        std::fs::create_dir_all(etc.join(TOOL)).unwrap();
+        std::fs::write(
+            etc.join(TOOL).join("config.toml"),
+            "[jira]\nemail = \"svc@example.com\"\naccess_token = \"theirs\"\n",
+        )
+        .unwrap();
+        let answers = Answers::new(&["me@example.com", "typed"]);
+        configure(&sandogasa_cli::ConfigArgs::default()).unwrap();
+        assert_eq!(answers.left(), 0);
+        assert_eq!(
+            credentials(),
+            (Some("me@example.com".into()), Some("typed".into()))
+        );
         keyring()
             .clear(&token_entry(&site(), Some("me@example.com")))
             .unwrap();

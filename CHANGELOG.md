@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### A Jira token in a config file stays with the email it was saved for
+
+Without a keyring, `cpu-sig-tracker config` and `centos-contribute
+config` saved the Jira token in the tool's own file and moved the email
+to the file the sandogasa tools share. Once the shared email changed,
+the tool's token went out with the new one, and Jira refused the login
+as if the token had expired. An email and token in
+`/etc/<tool>/config.toml` came apart the same way when the user's own
+file set another email.
+
+`config` now keeps the email next to a token it saves in a file, and
+such a token is used only with the email in the same file. A file that
+holds only a token goes on using the shared email, and gets it written
+next to the token the next time `config` runs. With a keyring nothing
+changes: tokens are kept per account there.
+
+So without a keyring, a change of the shared email no longer moves a
+tool with a token in its own file to the new account. It stays logged in
+with the old one until its own `config --all` changes that.
+
+`config` also keeps the tool's own email in its file when
+`/etc/<tool>/config.toml` has another one, which was used in its place
+once the email had moved to the shared file.
+
+The warning for `JIRA_TOKEN` without `JIRA_EMAIL` says when the saved
+login is used instead, and suggests a `config` command only where that
+helps: not when there is a login already, and not for `cbspkg` without a
+keyring, as it doesn't read `cpu-sig-tracker`'s file. The plan `cbspkg`
+prints before a release follows the same rule (Fixes #487).
+
 ### A Jira token goes to Red Hat's Jira only with its account's email (breaking)
 
 Red Hat's Jira takes an API token only with the email of the account it

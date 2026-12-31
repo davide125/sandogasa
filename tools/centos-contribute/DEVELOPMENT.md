@@ -233,9 +233,10 @@ from `sandogasa_config::jira_login::cloud`, which `cpu-sig-tracker` and
   Red Hat's is not to be handed, and a saved email does not make it
   this account's.
 - The config file's token counts only for the email it was saved with:
-  the tool's own `[jira] email`, or the shared one once `config` has
-  moved it there. Beside a `JIRA_EMAIL` that names another account it
-  is left unused.
+  the `[jira] email` in the same file (`jira_login::FileToken`), where
+  `config` keeps it, or the shared one when that file has none. For a
+  login of another account, such as the one `JIRA_EMAIL` names, it is
+  left unused.
 - A token left unused is in the login's `unused`, and the run warns
   about each one before the lookups, with what to set.
 - A run with no login offers `config` only where it could give the run

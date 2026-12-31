@@ -8,7 +8,7 @@
 //! Also owns the blocking wrappers every subcommand uses to look
 //! up an issue from synchronous code.
 
-use sandogasa_config::jira_login::{self, FromEnv, Login};
+use sandogasa_config::jira_login::{self, FileToken, FromEnv, Login};
 
 use crate::utils::Check;
 
@@ -43,7 +43,6 @@ pub fn logged_in() -> bool {
 fn login() -> Login {
     let env = FromEnv::read();
     let jira = crate::config::load().ok().and_then(|c| c.jira);
-    let in_file = jira.as_ref().map(|j| j.access_token.as_str());
     let site = crate::utils::jira_base();
     if jira_login::on_cloud(&site) {
         // The email the file's token was saved with: the tool's own,
@@ -58,7 +57,7 @@ fn login() -> Login {
             &site,
             &env,
             saved.as_deref(),
-            in_file,
+            FileToken::read(&crate::config::config_file(), &site).as_ref(),
         );
     }
     // A self-hosted Jira takes a personal access token alone.
@@ -76,9 +75,19 @@ fn login() -> Login {
         crate::secrets::keyring(),
         None,
         &crate::secrets::jira(email.as_deref()),
-        in_file,
+        jira.as_ref().map(|j| j.access_token.as_str()),
     );
     Login::new(email, token)
+}
+
+/// The command that gives the tool a login: a plain `config` leaves a
+/// Jira that was turned off for it as it is.
+fn set_up() -> &'static str {
+    let jira = crate::config::load().ok().and_then(|c| c.jira);
+    match jira.is_some_and(|j| j.access_token == sandogasa_config::secret::OFF) {
+        true => "cpu-sig-tracker config --all",
+        false => SET_UP,
+    }
 }
 
 /// The email and token [`client`] logs in with. A token [`login`]
@@ -89,7 +98,7 @@ fn credentials() -> (Option<String>, Option<String>) {
     let login = login();
     if !login.unused.is_empty() {
         WARNED.call_once(|| {
-            for warning in login.warnings(&crate::utils::jira_base(), SET_UP) {
+            for warning in login.warnings(&crate::utils::jira_base(), Some(set_up())) {
                 eprintln!("warning: {warning}");
             }
         });
@@ -776,7 +785,8 @@ mod tests {
                 found.unused,
                 [Unused::FileToken {
                     saved: "me@example.com".into(),
-                    named: "ci@example.com".into(),
+                    used: "ci@example.com".into(),
+                    from_env: true,
                 }]
             );
             assert!(!logged_in());
@@ -793,6 +803,10 @@ mod tests {
             );
             assert!(login().unused.is_empty());
         }
+        // `config` alone would leave a Jira turned off as it is.
+        assert_eq!(set_up(), "cpu-sig-tracker config");
+        std::fs::write(&own, "[jira]\naccess_token = \"-\"\n").unwrap();
+        assert_eq!(set_up(), "cpu-sig-tracker config --all");
         // A token with no email saved is nobody's: sent alone, such a
         // site would answer 403.
         std::fs::write(&own, "[jira]\naccess_token = \"in-file\"\n").unwrap();

@@ -379,26 +379,27 @@ A Proposed Update released from a branch named for a RHEL issue
 (`c10s-proposed-RHEL-306261`) is also announced on that issue in Red
 Hat's Jira, where RHEL users follow it: a comment naming the build,
 saying how to install it from the SIG's repository, and linking the
-tracking issue. The issue is read before the confirmation, and once
-the promotion is confirmed, the comment is asked about on its own:
-Enter posts it to an open issue, and declines it for a resolved one
-(rejected, or fixed by a newer CentOS Stream compose), whose state the
-plan shows. `--notes` or `--notes-file` adds context to the comment,
-after the line announcing the build, in Jira's wiki markup, such as why
-the build is released for an issue Jira has closed. `cbspkg promote`
-stops with an error, before changing anything, when the notes are given
-on a branch named for no RHEL issue, or for a promotion to `-testing`.
-The issue gets no comment, and no question, when it is restricted (it
-has a security level, as an embargoed security issue does), when a comment there already names the build,
-whoever wrote it, or without a Jira token. The token is the one the
-sandogasa tools share in the desktop keyring, which `cpu-sig-tracker
-config` sets, with the Atlassian email they share; `JIRA_EMAIL` and
-`JIRA_TOKEN`, set together, override them, and give the login where
-there is no keyring. Red Hat's Jira takes a token only with the email
-of its account, so `JIRA_TOKEN` without `JIRA_EMAIL` is left unused,
-with a warning, and the shared login is used. A failure posting is a
-warning, as for the tracking issue. A
-branch named for a CVE or an advisory gets no Jira comment.
+tracking issue. The issue is read before the confirmation, and once the
+promotion is confirmed, the comment is asked about on its own: Enter
+posts it to an open issue, and declines it for a resolved one (rejected,
+or fixed by a newer CentOS Stream compose), whose state the plan shows.
+`--notes` or `--notes-file` adds context to the comment, after the line
+announcing the build, in Jira's wiki markup, such as why the build is
+released for an issue Jira has closed. `cbspkg promote` stops with an
+error, before changing anything, when the notes are given on a branch
+named for no RHEL issue, or for a promotion to `-testing`. The issue
+gets no comment, and no question, when it is restricted (it has a
+security level, as an embargoed security issue does), when a comment
+there already names the build, whoever wrote it, or without a Jira
+token. The token is the one the sandogasa tools share in the desktop
+keyring, which `cpu-sig-tracker config` sets, with the Atlassian email
+they share; `JIRA_EMAIL` and `JIRA_TOKEN`, set together, override them
+for that run, and give the login where there is no keyring; they are
+never saved. Red Hat's Jira takes a token only with the email of its
+account, so `JIRA_TOKEN` without `JIRA_EMAIL` is left unused, with a
+warning, and the shared login is used. A failure posting is a warning,
+as for the tracking issue. A branch named for a CVE or an advisory gets
+no Jira comment.
 
 Each `cbs tag-build` and `cbs untag-build` is shown in the confirmation,
 with the comments the tracking issue and the RHEL issue will get, which

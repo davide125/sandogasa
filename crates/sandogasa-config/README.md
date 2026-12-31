@@ -63,7 +63,9 @@ Shared config file management and interactive prompting for sandogasa CLI tools.
   where it came from), then `settle`s the answer: saved to the shared
   file, asking before replacing a different shared value (declined, the
   tool keeps it as its own), and before removing other tools' equal
-  copies. `FIELDS` lists where each tool keeps each identity, as
+  copies. A Jira token saved in a tool's file, as without a keyring,
+  keeps its email beside it there, and so does a value that differs from
+  the one in `/etc`'s file for the tool. `FIELDS` lists where each tool keeps each identity, as
   `secret::USERS` lists who keeps each secret; each tool checks its
   entries against its config struct through `fields_of`.
 - **jira_login** — the login for a Jira on Atlassian Cloud, as Red
@@ -72,11 +74,12 @@ Shared config file management and interactive prompting for sandogasa CLI tools.
   `JIRA_EMAIL` and `JIRA_TOKEN` (`FromEnv`), the email a tool has saved,
   the keyring and the tool's config file: `JIRA_TOKEN` counts only
   beside `JIRA_EMAIL`, the keyring's token only from the entry of the
-  email in use (`token_entry`), and the file's only for the email saved
-  with it. `JIRA_EMAIL` naming the saved email in another case, or with
+  email in use (`token_entry`), and the file's only for the email in the
+  same file (`FileToken`, the user's or `/etc`'s), or for the shared one
+  when that file has none. `JIRA_EMAIL` naming the saved email in another case, or with
   spaces around it, is the saved account. A token found and left out is
   in `Login::unused`, and `Login::warnings` says of each why, and what
-  to set.
+  to set. The variables are for the one run, and nothing saves them.
 - **prompt_field** — prompt the user for a config value with support for
   sensitive (hidden) input and optional sync validation.
   `prompt_optional_field` and `prompt_optional_field_validated` take

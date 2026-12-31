@@ -15,6 +15,7 @@ use sandogasa_cbs::rhel_jira;
 use sandogasa_cbs::tags::TagChange;
 use sandogasa_cli::explain::command_line;
 use sandogasa_cli::style::{BOLD, GREEN, YELLOW, paint};
+use sandogasa_config::secret::SecretStore;
 
 /// The style of a command to run: bold green.
 pub fn command_style() -> String {
@@ -43,6 +44,24 @@ fn comments(notices: &[Notice], postable: bool, color: bool) -> String {
         .collect()
 }
 
+/// What `plan` does, in words. For one without a token to post with,
+/// where there is no keyring in `store`, what gives cbspkg one is the
+/// two variables, not `cpu-sig-tracker config`.
+fn jira_text(plan: &rhel_jira::Plan, store: &dyn SecretStore) -> String {
+    let set_up = || crate::config::jira_set_up(store, &crate::config::jira_site());
+    match plan {
+        rhel_jira::Plan::Skip {
+            key,
+            reason: rhel_jira::Skip::NoToken,
+            ..
+        } if set_up().is_none() => format!(
+            "No comment on {key}: there is no Jira token to post with, and no keyring to keep \
+             one in (set JIRA_EMAIL and JIRA_TOKEN).\n"
+        ),
+        _ => plan.describe(crate::config::JIRA_SET_UP),
+    }
+}
+
 /// The RHEL Jira comments a release will post, each under a bold line
 /// naming the issue, asked about once the promotion is confirmed, or in
 /// yellow why an issue gets none.
@@ -50,7 +69,7 @@ pub fn jira(plans: &[rhel_jira::Plan], color: bool) -> String {
     plans
         .iter()
         .map(|p| {
-            let text = p.describe(crate::config::JIRA_SET_UP);
+            let text = jira_text(p, crate::config::keyring());
             match p {
                 rhel_jira::Plan::Post { .. } => {
                     let text = match text.strip_prefix("Comment on ") {
@@ -204,6 +223,21 @@ mod tests {
         assert!(
             colored.contains(&format!("{YELLOW}No comment on RHEL-2")),
             "{colored}"
+        );
+    }
+
+    /// cbspkg cannot read the token `cpu-sig-tracker config` saves in
+    /// that tool's own file, as it does without a keyring (#487).
+    #[test]
+    fn a_missing_token_names_what_gives_cbspkg_one() {
+        use sandogasa_config::secret::{MemoryStore, NoKeyring};
+        let plan = rhel_jira::plan("RHEL-3", "a-1-1", String::new(), Ok(None), false);
+        let kept = jira_text(&plan, &MemoryStore::default());
+        assert!(kept.contains("`cpu-sig-tracker config` sets"), "{kept}");
+        assert_eq!(
+            jira_text(&plan, &NoKeyring),
+            "No comment on RHEL-3: there is no Jira token to post with, and no keyring to \
+             keep one in (set JIRA_EMAIL and JIRA_TOKEN).\n"
         );
     }
 

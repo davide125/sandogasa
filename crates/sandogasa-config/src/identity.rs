@@ -313,11 +313,15 @@ pub fn prompt(
 ///   (default yes); one that differs is left, and said to override it.
 /// - `tool`'s own copy is removed from its file, unless it keeps one: an
 ///   override it already held and was given again stays, unasked.
+/// - A copy the tool needs stays in its file, or is written there, and
+///   is not offered for removal: one beside a token saved in that file,
+///   which is that account's, and one without which `/etc`'s file for
+///   the tool would give another value.
 ///
 /// Call it once the tool's own config is saved, with the field set, so
 /// nothing moves unless that save worked. Its file keeps the field when
-/// told [`Kept::Own`] and has lost it when told [`Kept::Shared`]; the
-/// removal prints nothing, so the caller says what its file holds
+/// told [`Kept::Own`] and has lost it when told [`Kept::Shared`], but
+/// for a copy it needs; the removal prints nothing, so the caller says what its file holds
 /// afterward (it may be gone, if nothing else was in it). `ask` is the prompt
 /// (question, default yes?); [`crate::secret::never`] declines every
 /// question for a run that must not ask. An empty `answer` changes
@@ -548,6 +552,9 @@ fn settle_in(
             );
             continue;
         }
+        if needs_copy(dirs, other, identity, answer) {
+            continue;
+        }
         let question =
             format!("Remove the copy in {other}'s config, now that the shared file holds it?");
         if ask(&question, true) {
@@ -556,7 +563,14 @@ fn settle_in(
     }
     // Not reported: the caller has just saved the tool's file, and says
     // what it holds once this returns.
-    if own_copy(dirs, tool, identity).is_some() {
+    let own = own_copy(dirs, tool, identity);
+    if needs_copy(dirs, tool, identity, answer) {
+        if own.is_none()
+            && let Some(field) = fields_of(tool).find(|f| f.identity == identity)
+        {
+            set(&dirs.file(tool), field.path, answer)?;
+        }
+    } else if own.is_some() {
         remove_field(dirs, tool, identity)?;
     }
     Ok(Kept::Shared)
@@ -567,6 +581,34 @@ fn own_copy(dirs: &Dirs, tool: &str, identity: &Identity) -> Option<String> {
     let field = fields_of(tool).find(|f| f.identity == identity)?;
     let table = crate::read_optional_table(dirs.file(tool).path()).ok()??;
     value_at(&table, field.path)
+}
+
+/// Whether `tool`'s own user file has to hold `value` for `identity`,
+/// though the shared file does too: a token saved in that file, as
+/// without a keyring, is that account's, and the shared value can change
+/// later; and `/etc`'s file for the tool, read before the shared one,
+/// may give another.
+fn needs_copy(dirs: &Dirs, tool: &str, identity: &Identity, value: &str) -> bool {
+    let in_etc = || {
+        let field = fields_of(tool).find(|f| f.identity == identity)?;
+        let file = dirs.file(tool);
+        let table = crate::read_optional_table(file.system_path.as_deref()?).ok()??;
+        value_at(&table, field.path)
+    };
+    token_in_file(dirs, tool, identity) || in_etc().is_some_and(|v| v != value)
+}
+
+/// Whether `tool`'s own user file holds the token that belongs to its
+/// account of `identity`: the `access_token` beside the field. False
+/// for an identity that no secret is kept per account of.
+fn token_in_file(dirs: &Dirs, tool: &str, identity: &Identity) -> bool {
+    let token = || {
+        let field = fields_of(tool).find(|f| f.identity == identity)?;
+        let table = crate::read_optional_table(dirs.file(tool).path()).ok()??;
+        let (_, tables) = field.path.split_last()?;
+        value_at(&table, &[tables, &["access_token"]].concat())
+    };
+    identity.keys_secrets && token().is_some_and(|t| t != crate::secret::OFF)
 }
 
 /// Remove `tool`'s copy of `identity` from its user file, if it keeps one.
@@ -743,6 +785,88 @@ mod tests {
         let tool = read(&d.home, "cpu-sig-tracker");
         assert!(!tool.contains("email"), "{tool}");
         assert!(tool.contains("root = \"/src\""), "{tool}");
+    }
+
+    /// Without a keyring the token is in the tool's own file, where the
+    /// email has to stay with it: another tool's `config` can replace
+    /// the shared one (#487).
+    #[test]
+    fn an_email_stays_beside_a_token_in_the_tools_file() {
+        let (_tmp, d) = dirs();
+        let pair = "[jira]\nemail = \"me@example.com\"\naccess_token = \"tok\"\n";
+        let settle = |tool: &str, answer: &str, yes: bool| {
+            settle_in(&d, &JIRA_EMAIL, HOST, tool, answer, &|q, _| {
+                assert!(yes, "asked {q}");
+                assert!(q.contains("replacing"), "{q}");
+                true
+            })
+            .unwrap()
+        };
+        write(&d.home, "cpu-sig-tracker", pair);
+        assert_eq!(
+            settle("cpu-sig-tracker", "me@example.com", false),
+            Kept::Shared
+        );
+        assert_eq!(read(&d.home, "sandogasa"), shared("me@example.com"));
+        assert_eq!(read(&d.home, "cpu-sig-tracker"), pair);
+        // Another tool neither offers to remove that copy, nor changes
+        // it when it replaces the shared email.
+        settle("centos-contribute", "me@example.com", false);
+        settle("centos-contribute", "ci@example.com", true);
+        assert_eq!(read(&d.home, "sandogasa"), shared("ci@example.com"));
+        assert_eq!(read(&d.home, "cpu-sig-tracker"), pair);
+        // A token saved before the email was kept beside it gets it.
+        write(
+            &d.home,
+            "cpu-sig-tracker",
+            "[jira]\naccess_token = \"tok\"\n",
+        );
+        settle("cpu-sig-tracker", "ci@example.com", false);
+        let file = read(&d.home, "cpu-sig-tracker");
+        assert!(file.contains("email = \"ci@example.com\""), "{file}");
+        assert!(file.contains("access_token = \"tok\""), "{file}");
+        // Turned off, or in the keyring, there is no token to go with.
+        write(
+            &d.home,
+            "cpu-sig-tracker",
+            "[jira]\nemail = \"ci@example.com\"\naccess_token = \"-\"\n",
+        );
+        settle("cpu-sig-tracker", "ci@example.com", false);
+        assert!(!read(&d.home, "cpu-sig-tracker").contains("email"));
+    }
+
+    /// `/etc`'s value for the tool is read before the shared one, so the
+    /// tool's own copy is what keeps the person's in use (#487).
+    #[test]
+    fn a_value_stays_in_the_tools_file_over_another_in_etc() {
+        let (_tmp, d) = dirs();
+        let own = "[jira]\nemail = \"me@example.com\"\n";
+        write(
+            &d.etc,
+            "cpu-sig-tracker",
+            "[jira]\nemail = \"svc@example.com\"\n",
+        );
+        write(&d.home, "cpu-sig-tracker", own);
+        for tool in ["cpu-sig-tracker", "centos-contribute"] {
+            settle_in(&d, &JIRA_EMAIL, HOST, tool, "me@example.com", &|q, _| {
+                panic!("asked {q}")
+            })
+            .unwrap();
+            assert_eq!(read(&d.home, "sandogasa"), shared("me@example.com"));
+            assert_eq!(read(&d.home, "cpu-sig-tracker"), own, "{tool}");
+        }
+        // The same value there needs no copy.
+        write(&d.etc, "cpu-sig-tracker", own);
+        settle_in(
+            &d,
+            &JIRA_EMAIL,
+            HOST,
+            "cpu-sig-tracker",
+            "me@example.com",
+            &|q, _| panic!("asked {q}"),
+        )
+        .unwrap();
+        assert!(!d.home.join("cpu-sig-tracker/config.toml").exists());
     }
 
     #[test]

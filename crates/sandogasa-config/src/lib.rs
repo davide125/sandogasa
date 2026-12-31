@@ -240,6 +240,18 @@ impl ConfigFile {
         })
     }
 
+    /// The layers that exist, the user's file first, each as written:
+    /// for settings that count only beside another in the same file.
+    pub(crate) fn layers(&self) -> Result<Vec<toml::Table>, String> {
+        let paths = [Some(&self.path), self.system_path.as_ref()];
+        let read = paths.into_iter().flatten().map(|p| read_optional_table(p));
+        Ok(read
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
     /// Serialize `config` into the **user** config file, creating
     /// parent directories as needed — the system layer is never
     /// written. For user config files (`for_tool`), sets directory

@@ -12,17 +12,21 @@
 //! - `JIRA_TOKEN` only beside `JIRA_EMAIL`;
 //! - the keyring's only from the entry of the email in use
 //!   ([`token_entry`]);
-//! - the config file's only for the email saved with it.
+//! - the config file's only for the email saved with it
+//!   ([`FileToken`]).
 //!
 //! A token found and not used is in [`Login::unused`], for the tool to
-//! warn about ([`Unused::warning`]): the run goes on with the login
-//! that is left, or anonymously.
+//! warn about ([`Login::warnings`]): the run goes on with the login
+//! that is left, or anonymously. Nothing here writes: `JIRA_EMAIL` and
+//! `JIRA_TOKEN` are for the one run, and only a tool's `config` saves a
+//! login.
 //!
 //! A self-hosted Jira takes a personal access token alone, so the rule
 //! is for Cloud sites ([`on_cloud`]), and each tool keeps its own way
 //! of reading a login for any other.
 
 use crate::secret::{OFF, SecretRef, SecretStore};
+use crate::{ConfigFile, identity};
 
 /// The keyring label of a Jira token, the same for every tool
 /// ([`crate::secret::USERS`]).
@@ -33,6 +37,15 @@ const TOKEN_LABEL: &str = "sandogasa: Jira API token";
 pub struct FromEnv {
     email: Option<String>,
     token: Option<String>,
+}
+
+/// The token in a tool's config file, `[jira] access_token`, with the
+/// email of its account: the `[jira] email` in the same file, else the
+/// one the sandogasa tools share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileToken {
+    email: Option<String>,
+    token: String,
 }
 
 /// The login to use, and the tokens found that are not part of it.
@@ -54,9 +67,14 @@ pub struct Login {
 pub enum Unused {
     /// `JIRA_TOKEN`, set without `JIRA_EMAIL`.
     EnvToken,
-    /// The config file's token, saved with the email `saved` while
-    /// `JIRA_EMAIL` names `named`.
-    FileToken { saved: String, named: String },
+    /// The config file's token, saved with the email `saved`, while the
+    /// login is for `used`: the account `JIRA_EMAIL` names when
+    /// `from_env`, else the one the tool has saved.
+    FileToken {
+        saved: String,
+        used: String,
+        from_env: bool,
+    },
     /// The config file's token, with no email saved to go with it.
     FileTokenAlone,
 }
@@ -88,6 +106,40 @@ impl FromEnv {
     }
 }
 
+impl FileToken {
+    /// `token`, saved with `email` when there is one.
+    pub fn new(email: Option<&str>, token: &str) -> Self {
+        Self {
+            email: trimmed(email).map(str::to_string),
+            token: token.to_string(),
+        }
+    }
+
+    /// The token `file` holds for the Jira at `site`: the user's file's,
+    /// else `/etc`'s. The email is the one in that same file, never the
+    /// other's, which can be another account's: a tool's settings are
+    /// the two files merged ([`ConfigFile::load`]). A file with a token
+    /// alone is one `config` moved the email out of, to the shared file,
+    /// so there it is the shared one. `None` when neither has a token, or
+    /// one cannot be read.
+    pub fn read(file: &ConfigFile, site: &str) -> Option<Self> {
+        let shared = || identity::lookup(&identity::JIRA_EMAIL, &identity::host_of(site));
+        let found = file
+            .layers()
+            .ok()?
+            .iter()
+            .filter_map(|layer| layer.get("jira")?.as_table())
+            .find_map(|jira| {
+                let text = |key: &str| jira.get(key).and_then(|v| v.as_str());
+                Some(Self::new(text("email"), text("access_token")?))
+            })?;
+        Some(Self {
+            email: found.email.or_else(shared),
+            token: found.token,
+        })
+    }
+}
+
 impl Login {
     /// A login with nothing left unused: what a tool found for a Jira
     /// that is not on Atlassian Cloud.
@@ -99,44 +151,64 @@ impl Login {
         }
     }
 
-    /// One warning for each token left unused, for the Jira at `site`
-    /// and a tool whose `set_up` command saves a login.
-    pub fn warnings(&self, site: &str, set_up: &str) -> Vec<String> {
+    /// One warning for each token left unused, for the Jira at `site`:
+    /// which one, why, and what makes it count. `set_up` is the command
+    /// that saves a login the tool would use, when there is one.
+    pub fn warnings(&self, site: &str, set_up: Option<&str>) -> Vec<String> {
+        let host = identity::host_of(site);
+        let rule = format!("{host} takes a token only with its account's email");
         self.unused
             .iter()
-            .map(|unused| unused.warning(site, set_up))
+            .map(|unused| match unused {
+                Unused::EnvToken => format!(
+                    "JIRA_TOKEN is set without JIRA_EMAIL, so it is left unused: {rule}, and \
+                     this one may be another Jira's. {}",
+                    self.instead_of_the_variable(set_up)
+                ),
+                Unused::FileToken {
+                    saved,
+                    used,
+                    from_env: true,
+                } => format!(
+                    "The config file's Jira token was saved for {saved}, and JIRA_EMAIL names \
+                     {used}, so it is left unused: {rule}. Set JIRA_TOKEN to that account's \
+                     token too, or unset JIRA_EMAIL."
+                ),
+                Unused::FileToken { saved, used, .. } => format!(
+                    "The config file's Jira token was saved for {saved}, and the email saved \
+                     for this login is {used}, so it is left unused: {rule}.{}",
+                    set_up
+                        .map(|c| format!(" Run `{c}` to save a token for {used}."))
+                        .unwrap_or_default()
+                ),
+                Unused::FileTokenAlone => format!(
+                    "The config file's Jira token has no email saved with it, so it is left \
+                     unused: {rule}.{}",
+                    set_up
+                        .map(|c| format!(" Run `{c}` to save both."))
+                        .unwrap_or_default()
+                ),
+            })
             .collect()
     }
-}
 
-impl Unused {
-    /// What to tell the person: which token is left unused, why, and
-    /// what makes it count. `site` is the Jira, and `set_up` the
-    /// command that saves a login for it.
-    pub fn warning(&self, site: &str, set_up: &str) -> String {
-        let host = crate::identity::host_of(site);
-        let rule = format!("{host} takes a token only with its account's email");
-        match self {
-            Unused::EnvToken => format!(
-                "JIRA_TOKEN is set without JIRA_EMAIL, so it is left unused: {rule}, and \
-                 this one may be another Jira's. Set JIRA_EMAIL too, or run `{set_up}`."
+    /// What is used instead of a `JIRA_TOKEN` left unused, and what to
+    /// do about it: `set_up` changes nothing for a run that has a login.
+    fn instead_of_the_variable(&self, set_up: Option<&str>) -> String {
+        match (&self.email, &self.token, set_up) {
+            (Some(email), Some(_), _) => format!(
+                "The saved login for {email} is used. Set JIRA_EMAIL too to use JIRA_TOKEN, \
+                 or unset it."
             ),
-            Unused::FileToken { saved, named } => format!(
-                "The config file's Jira token was saved for {saved}, and JIRA_EMAIL names \
-                 {named}, so it is left unused: {rule}. Set JIRA_TOKEN to that account's \
-                 token too, or unset JIRA_EMAIL."
-            ),
-            Unused::FileTokenAlone => format!(
-                "The config file's Jira token has no email saved with it, so it is left \
-                 unused: {rule}. Run `{set_up}` to save both."
-            ),
+            (_, _, Some(set_up)) => format!("Set JIRA_EMAIL too, or run `{set_up}`."),
+            (_, _, None) => "Set JIRA_EMAIL too.".to_string(),
         }
     }
 }
 
 /// Whether `site` is on Atlassian Cloud, as Red Hat's Jira is.
 pub fn on_cloud(site: &str) -> bool {
-    crate::identity::host_of(site).ends_with(".atlassian.net")
+    identity::host_of(site).ends_with(".atlassian.net")
 }
 
 /// The keyring entry of the token for the Jira at `site`: the one of
@@ -159,8 +231,8 @@ pub fn token_entry(site: &str, email: Option<&str>) -> SecretRef {
 ///   another Jira's, and a saved email does not make it this one's;
 /// - the keyring (`store`) is asked only for that email's entry. Asked
 ///   for the site's alone, it answers with any account's;
-/// - `file_token`, the config file's, counts only for `saved_email`: it
-///   was saved with that one, so not beside another `JIRA_EMAIL`;
+/// - `file_token`, the config file's, counts only for the email it was
+///   saved with ([`FileToken::read`]);
 /// - with no email there is no token. Sent alone it would go out as a
 ///   bearer token, which such a site answers with 403.
 ///
@@ -174,11 +246,11 @@ pub fn cloud(
     site: &str,
     env: &FromEnv,
     saved_email: Option<&str>,
-    file_token: Option<&str>,
+    file_token: Option<&FileToken>,
 ) -> Login {
     let (named, saved_email) = (env.email(), trimmed(saved_email));
-    let off = file_token == Some(OFF);
-    let file_token = file_token.filter(|t| !t.is_empty() && !off);
+    let off = file_token.is_some_and(|f| f.token == OFF);
+    let file_token = file_token.filter(|f| !f.token.is_empty() && !off);
     let mut unused = Vec::new();
     if env.token.is_some() && named.is_none() {
         unused.push(Unused::EnvToken);
@@ -197,11 +269,13 @@ pub fn cloud(
             unused,
         };
     };
+    // Whether the variable is what makes the account another one.
+    let from_env = named.is_some() && saved_email != Some(email.as_str());
     let token = match (named, env.token()) {
         (Some(_), Some(token)) => Some(token.to_string()),
         _ if off => None,
         _ => kept(store, site, &email)
-            .or_else(|| from_file(file_token, saved_email, &email, &mut unused)),
+            .or_else(|| from_file(file_token?, &email, from_env, &mut unused)),
     };
     Login {
         email: Some(email),
@@ -222,20 +296,21 @@ fn kept(store: &dyn SecretStore, site: &str, email: &str) -> Option<String> {
 }
 
 /// The config file's token when `email`, the one in use, is the one it
-/// was saved with; otherwise it goes to `unused`.
+/// was saved with; otherwise it goes to `unused`. `from_env` is whether
+/// `JIRA_EMAIL` gave `email`, and nothing saved did.
 fn from_file(
-    file_token: Option<&str>,
-    saved_email: Option<&str>,
+    file: &FileToken,
     email: &str,
+    from_env: bool,
     unused: &mut Vec<Unused>,
 ) -> Option<String> {
-    let token = file_token?;
-    match saved_email {
-        Some(saved) if saved.eq_ignore_ascii_case(email) => Some(token.to_string()),
+    match file.email.as_deref() {
+        Some(saved) if saved.eq_ignore_ascii_case(email) => Some(file.token.clone()),
         Some(saved) => {
             unused.push(Unused::FileToken {
                 saved: saved.to_string(),
-                named: email.to_string(),
+                used: email.to_string(),
+                from_env,
             });
             None
         }
@@ -255,6 +330,19 @@ mod tests {
 
     fn env(email: Option<&str>, token: Option<&str>) -> FromEnv {
         FromEnv::new(email.map(str::to_string), token.map(str::to_string))
+    }
+
+    /// [`super::cloud`], with a config file whose token is of the saved
+    /// email's account.
+    fn cloud(
+        store: &dyn SecretStore,
+        site: &str,
+        env: &FromEnv,
+        saved_email: Option<&str>,
+        token: Option<&str>,
+    ) -> Login {
+        let file = token.map(|t| FileToken::new(saved_email, t));
+        super::cloud(store, site, env, saved_email, file.as_ref())
     }
 
     fn login(email: Option<&str>, token: Option<&str>, unused: &[Unused]) -> Login {
@@ -382,7 +470,8 @@ mod tests {
                 None,
                 &[Unused::FileToken {
                     saved: "me@example.com".to_string(),
-                    named: "ci@example.com".to_string(),
+                    used: "ci@example.com".to_string(),
+                    from_env: true,
                 }]
             )
         );
@@ -420,6 +509,94 @@ mod tests {
             )
             .unused,
             [Unused::EnvToken, Unused::FileTokenAlone]
+        );
+    }
+
+    /// The email in the file the token is in says whose it is, whatever
+    /// the shared file or the other layer has (#487).
+    #[test]
+    fn a_files_token_goes_with_the_email_in_the_same_file() {
+        let none = env(None, None);
+        let file = FileToken::new(Some("svc@example.com "), "in-file");
+        let found = |saved| super::cloud(&NoKeyring, SITE, &none, Some(saved), Some(&file));
+        assert_eq!(
+            found("svc@example.com"),
+            login(Some("svc@example.com"), Some("in-file"), &[])
+        );
+        assert_eq!(
+            found("me@example.com"),
+            login(
+                Some("me@example.com"),
+                None,
+                &[Unused::FileToken {
+                    saved: "svc@example.com".to_string(),
+                    used: "me@example.com".to_string(),
+                    from_env: false,
+                }]
+            )
+        );
+        // `JIRA_EMAIL` naming the token's account is that account.
+        assert_eq!(
+            super::cloud(
+                &NoKeyring,
+                SITE,
+                &env(Some("svc@example.com"), None),
+                Some("me@example.com"),
+                Some(&file)
+            ),
+            login(Some("svc@example.com"), Some("in-file"), &[])
+        );
+        // Naming the saved one, it is not what leaves the token out.
+        let named = env(Some("me@example.com"), None);
+        let found = super::cloud(
+            &NoKeyring,
+            SITE,
+            &named,
+            Some("me@example.com"),
+            Some(&file),
+        );
+        assert!(
+            matches!(
+                &found.unused[..],
+                [Unused::FileToken {
+                    from_env: false,
+                    ..
+                }]
+            ),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_files_token_is_read_with_the_email_of_its_own_layer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, etc) = (tmp.path().join("home"), tmp.path().join("etc"));
+        let file = ConfigFile::in_dirs(&home, &etc, "some-tool", "config.toml");
+        let write = |root: &std::path::Path, text: &str| {
+            std::fs::create_dir_all(root.join("some-tool")).unwrap();
+            std::fs::write(root.join("some-tool/config.toml"), text).unwrap();
+        };
+        assert_eq!(
+            FileToken::read(&file, "https://jira.no-such-host.test"),
+            None
+        );
+        let svc = "[jira]\nemail = \"svc@example.com\"\naccess_token = \"theirs\"\n";
+        write(&etc, svc);
+        write(&home, "[jira]\nemail = \"me@example.com\"\n");
+        assert_eq!(
+            FileToken::read(&file, "https://jira.no-such-host.test"),
+            Some(FileToken::new(Some("svc@example.com"), "theirs"))
+        );
+        // The user's token is the one, and `/etc`'s email is not its.
+        write(&home, "[jira]\naccess_token = \"mine\"\n");
+        assert_eq!(
+            FileToken::read(&file, "https://jira.no-such-host.test"),
+            Some(FileToken::new(None, "mine"))
+        );
+        write(&home, "not toml");
+        assert_eq!(
+            FileToken::read(&file, "https://jira.no-such-host.test"),
+            None
         );
     }
 
@@ -512,13 +689,19 @@ mod tests {
                 Unused::EnvToken,
                 Unused::FileToken {
                     saved: "me@example.com".to_string(),
-                    named: "ci@example.com".to_string(),
+                    used: "ci@example.com".to_string(),
+                    from_env: true,
+                },
+                Unused::FileToken {
+                    saved: "svc@example.com".to_string(),
+                    used: "me@example.com".to_string(),
+                    from_env: false,
                 },
                 Unused::FileTokenAlone,
             ],
         );
         assert_eq!(
-            found.warnings(SITE, "some-tool config"),
+            found.warnings(SITE, Some("some-tool config")),
             [
                 "JIRA_TOKEN is set without JIRA_EMAIL, so it is left unused: \
                  redhat.atlassian.net takes a token only with its account's email, and this \
@@ -527,14 +710,31 @@ mod tests {
                  names ci@example.com, so it is left unused: redhat.atlassian.net takes a \
                  token only with its account's email. Set JIRA_TOKEN to that account's token \
                  too, or unset JIRA_EMAIL.",
+                "The config file's Jira token was saved for svc@example.com, and the email \
+                 saved for this login is me@example.com, so it is left unused: \
+                 redhat.atlassian.net takes a token only with its account's email. Run \
+                 `some-tool config` to save a token for me@example.com.",
                 "The config file's Jira token has no email saved with it, so it is left \
                  unused: redhat.atlassian.net takes a token only with its account's email. \
                  Run `some-tool config` to save both.",
             ]
         );
+        // The command is named only where it gives the run a login.
+        let without = found.warnings(SITE, None);
+        assert!(without.iter().all(|w| !w.contains("Run `")), "{without:?}");
+        assert!(without[0].ends_with("another Jira's. Set JIRA_EMAIL too."));
+        let used = login(Some("me@example.com"), Some("saved"), &[Unused::EnvToken]);
+        let said = used.warnings(SITE, Some("some-tool config"));
+        assert!(
+            said[0].ends_with(
+                "The saved login for me@example.com is used. Set JIRA_EMAIL too to use \
+                 JIRA_TOKEN, or unset it."
+            ),
+            "{said:?}"
+        );
         assert!(
             Login::new(None, Some("pat".to_string()))
-                .warnings(SITE, "x")
+                .warnings(SITE, None)
                 .is_empty()
         );
     }
