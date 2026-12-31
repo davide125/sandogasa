@@ -137,6 +137,9 @@ impl Fixture {
             .args(args)
             .arg("-C")
             .arg(Path::new(&self.repo()))
+            // The stubs also run before -C applies (`gbp --version`), and
+            // one that writes must not do so in this checkout.
+            .current_dir(self.dir.path())
             .env("PATH", self.path("bin"))
             .env("HOME", self.dir.path())
             .env_remove("DEBEMAIL")
