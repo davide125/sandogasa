@@ -169,30 +169,48 @@ pub fn jira_site() -> String {
 /// tools share, which `cpu-sig-tracker config` asks for.
 pub const JIRA_SET_UP: &str = "cpu-sig-tracker config";
 
-/// The Jira email and token to post with. The email is `JIRA_EMAIL`,
-/// else the one the sandogasa tools share for the site (#259). The token
-/// is `JIRA_TOKEN`, else the keyring's for that email, else, with no
-/// email, the keyring's entry for no account (a self-hosted Jira's
-/// personal access token). cbspkg keeps neither in a file of its own:
-/// a token `cpu-sig-tracker` keeps in its file, without a keyring, is
-/// given through `JIRA_TOKEN`.
+/// The Jira email and token to post with, from [`jira_login`]. A token
+/// it found and left unused is warned about.
 pub fn jira_credentials() -> (Option<String>, Option<String>) {
+    let login = jira_login();
+    for warning in login.warnings(&jira_site(), JIRA_SET_UP) {
+        eprintln!("warning: {warning}");
+    }
+    (login.email, login.token)
+}
+
+/// The Jira login. The email is `JIRA_EMAIL`, else the one the
+/// sandogasa tools share for the site (#259). The token is `JIRA_TOKEN`,
+/// else the keyring's for that email. cbspkg keeps neither in a file of
+/// its own: a token `cpu-sig-tracker` keeps in its file, without a
+/// keyring, is given through `JIRA_TOKEN`, with its account's email in
+/// `JIRA_EMAIL`.
+///
+/// Red Hat's Jira, on Atlassian Cloud, takes a token only with the
+/// email of its account, so there `JIRA_TOKEN` counts only beside
+/// `JIRA_EMAIL`, and without an email there is no token
+/// ([`sandogasa_config::jira_login::cloud`], #478); a token left unused
+/// is in the login's `unused`. A self-hosted Jira takes a personal
+/// access token alone: `JIRA_TOKEN`, or with no email the keyring's
+/// entry for no account.
+fn jira_login() -> sandogasa_config::jira_login::Login {
+    use sandogasa_config::jira_login::{FromEnv, Login, cloud, on_cloud};
     let site = jira_site();
-    let email = std::env::var("JIRA_EMAIL")
-        .ok()
-        .filter(|e| !e.is_empty())
-        .or_else(|| {
-            sandogasa_config::identity::lookup(
-                &sandogasa_config::identity::JIRA_EMAIL,
-                &sandogasa_config::identity::host_of(&site),
-            )
-        });
+    let env = FromEnv::read();
+    let shared = sandogasa_config::identity::lookup(
+        &sandogasa_config::identity::JIRA_EMAIL,
+        &sandogasa_config::identity::host_of(&site),
+    );
+    if on_cloud(&site) {
+        return cloud(keyring(), &site, &env, shared.as_deref(), None);
+    }
+    let email = env.email().map(str::to_string).or(shared);
     let mut entry = SecretRef::for_url(&site, "sandogasa: Jira API token");
     if let Some(e) = &email {
         entry = entry.account(e);
     }
     let token = sandogasa_config::secret::resolve(keyring(), Some("JIRA_TOKEN"), &entry, None);
-    (email, token)
+    Login::new(email, token)
 }
 
 /// [`checked_gitlab_token`]'s check of `token` through `validate`
@@ -320,6 +338,67 @@ mod tests {
         keyring().store(&bare, "pat").unwrap();
         assert_eq!(jira_credentials(), (None, Some("pat".into())));
         keyring().clear(&bare).unwrap();
+    }
+
+    /// Red Hat's Jira takes a token only with the email of its account,
+    /// so `JIRA_TOKEN` alone, which may be another Jira's, is not sent
+    /// under the email the tools share (#478).
+    #[test]
+    #[serial_test::serial]
+    fn on_red_hats_jira_a_token_alone_is_left_unused() {
+        use sandogasa_config::jira_login::{Unused, token_entry};
+        let cloud = sandogasa_cbs::rhel_jira::SITE;
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().display().to_string();
+        let _env = EnvGuard::new(&[("XDG_CONFIG_HOME", &config)]).unset(&[
+            "CBSPKG_JIRA_BASE",
+            "JIRA_TOKEN",
+            "JIRA_EMAIL",
+        ]);
+        assert_eq!(jira_site(), cloud);
+        let entry = token_entry(cloud, Some("me@example.com"));
+        keyring().clear(&token_entry(cloud, None)).unwrap();
+        {
+            // With no email anywhere there is no login at all.
+            let _token = EnvGuard::new(&[("JIRA_TOKEN", "elsewhere")]);
+            assert_eq!(jira_credentials(), (None, None));
+            assert_eq!(jira_login().unused, [Unused::EnvToken]);
+        }
+        std::fs::create_dir_all(tmp.path().join("sandogasa")).unwrap();
+        std::fs::write(
+            tmp.path().join("sandogasa/config.toml"),
+            "[jira.\"redhat.atlassian.net\"]\nemail = \"me@example.com\"\n",
+        )
+        .unwrap();
+        keyring().store(&entry, "in-keyring").unwrap();
+        let shared = (
+            Some("me@example.com".to_string()),
+            Some("in-keyring".to_string()),
+        );
+        assert_eq!(jira_credentials(), shared);
+        {
+            // The shared login is used, not the token of unknown origin.
+            let _token = EnvGuard::new(&[("JIRA_TOKEN", "elsewhere")]);
+            assert_eq!(jira_credentials(), shared);
+            assert_eq!(jira_login().unused, [Unused::EnvToken]);
+            // Beside JIRA_EMAIL it is that account's, and used.
+            let _email = EnvGuard::new(&[("JIRA_EMAIL", "ci@example.com")]);
+            assert_eq!(
+                jira_credentials(),
+                (Some("ci@example.com".into()), Some("elsewhere".into()))
+            );
+            assert!(jira_login().unused.is_empty());
+        }
+        {
+            // JIRA_EMAIL alone: only that account's own entry counts.
+            let _email = EnvGuard::new(&[("JIRA_EMAIL", "ci@example.com")]);
+            assert_eq!(jira_credentials(), (Some("ci@example.com".into()), None));
+        }
+        // With no email the keyring is not asked: for the site alone it
+        // would answer with the account's token, sent as a bearer.
+        std::fs::remove_file(tmp.path().join("sandogasa/config.toml")).unwrap();
+        assert_eq!(jira_credentials(), (None, None));
+        keyring().clear(&entry).unwrap();
     }
 
     #[test]

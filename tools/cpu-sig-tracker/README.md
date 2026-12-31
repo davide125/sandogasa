@@ -85,6 +85,16 @@ environment variables override both. Anonymous JIRA
 access works for public issues. Links to issues use the
 `redhat.atlassian.net` host throughout.
 
+Red Hat's Jira takes a token only with the email of its account, so a
+token found without that email is left unused, with a warning that says
+why:
+
+- `JIRA_TOKEN` without `JIRA_EMAIL`: the saved login is used;
+- the config file's token, when `JIRA_EMAIL` names another account than
+  the one it was saved for, or when no email is saved with it: the
+  keyring's token for the email in use is taken, and without one the
+  run is not logged in.
+
 ## Subcommands
 
 ### `config`

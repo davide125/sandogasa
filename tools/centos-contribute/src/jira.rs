@@ -10,6 +10,7 @@
 //! in this tool's own config file.
 
 use sandogasa_config::identity;
+use sandogasa_config::jira_login::{self, FromEnv, Login};
 use sandogasa_config::secret::{self, ConfigSecret, SecretRef};
 use sandogasa_jira::JiraClient;
 use serde::Deserialize;
@@ -20,10 +21,10 @@ pub const TOOL: &str = "centos-contribute";
 /// The command that sets up the Jira login, as notes name it.
 pub const SET_UP: &str = "centos-contribute config";
 
+sandogasa_config::keyring_fn!();
+
 /// The keyring label of the Jira token, shared with the other tools.
 const TOKEN_LABEL: &str = "sandogasa: Jira API token";
-
-sandogasa_config::keyring_fn!();
 
 /// The tool's config file, as far as the tool reads it.
 #[derive(Debug, Default, Deserialize)]
@@ -52,55 +53,61 @@ pub fn config_file() -> sandogasa_config::ConfigFile {
     sandogasa_config::ConfigFile::for_tool(TOOL)
 }
 
-/// The email and token to log in with: `JIRA_EMAIL`, else the tool's
-/// own email, else the one the sandogasa tools share; `JIRA_TOKEN`,
-/// else the keyring's token for that email, else the config file's. An
-/// empty variable counts as unset.
+/// The login for [`site`], and the tokens found that it leaves unused.
+/// The email is `JIRA_EMAIL`, else the tool's own, else the one the
+/// sandogasa tools share; the token is `JIRA_TOKEN`, else the keyring's
+/// for that email, else the config file's. An empty variable counts as
+/// unset.
 ///
 /// On an Atlassian Cloud site, as Red Hat's Jira is, a token is used
-/// only with the email of the account it belongs to:
-///
-/// - `JIRA_TOKEN` counts only beside `JIRA_EMAIL`. Set alone it may be
-///   another Jira's, and an email that is saved does not make it this
-///   one's: the saved login is used instead ([`unused_token`] says so).
-/// - With no email at all there is no token either. Sent alone it would
-///   go out as a bearer token, which the site answers with 403.
+/// only with the email of the account it belongs to, which is
+/// [`jira_login::cloud`]'s rule: `JIRA_TOKEN` counts only beside
+/// `JIRA_EMAIL`, the config file's token only for the email saved with
+/// it, and with no email there is no token. What that leaves out is in
+/// [`Login::unused`], for the run to warn about.
 ///
 /// The keyring is asked only for an account's token. Asked for the
 /// site's alone, it answers with whichever account's another tool kept
 /// there.
-pub fn credentials() -> (Option<String>, Option<String>) {
+pub fn login() -> Login {
     let site = site();
-    let cloud = on_cloud(&site);
     let own = config_file().load::<Config>().ok().and_then(|c| c.jira);
-    let named = variable("JIRA_EMAIL");
-    let token_variable = (named.is_some() || !cloud).then_some("JIRA_TOKEN");
-    let email = named.or_else(|| {
-        let own = own.as_ref().and_then(|j| j.email.clone());
-        identity::resolve(
-            &identity::JIRA_EMAIL,
-            &identity::host_of(&site),
-            own.as_deref().unwrap_or(""),
-        )
-    });
+    let env = FromEnv::read();
+    let saved = saved_email(&site, own.as_ref());
+    let in_file = own.as_ref().map(|j| j.access_token.as_str());
+    if jira_login::on_cloud(&site) {
+        return jira_login::cloud(keyring(), &site, &env, saved.as_deref(), in_file);
+    }
+    // A self-hosted Jira takes a personal access token alone.
+    let email = env.email().map(str::to_string).or(saved);
     let store: &dyn secret::SecretStore = match email {
         Some(_) => keyring(),
         None => &secret::NoKeyring,
     };
     let token = secret::resolve(
         store,
-        token_variable,
+        Some("JIRA_TOKEN"),
         &token_entry(&site, email.as_deref()),
-        own.as_ref().map(|j| j.access_token.as_str()),
-    )
-    .filter(|_| email.is_some() || !cloud);
-    (email, token)
+        in_file,
+    );
+    Login::new(email, token)
 }
 
-/// Whether `JIRA_TOKEN` is set and left unused by [`credentials`]: on
-/// an Atlassian Cloud site, without `JIRA_EMAIL` to say whose it is.
-pub fn unused_token() -> bool {
-    on_cloud(&site()) && variable("JIRA_TOKEN").is_some() && variable("JIRA_EMAIL").is_none()
+/// The email and token of [`login`], as [`client`] takes them.
+pub fn credentials() -> (Option<String>, Option<String>) {
+    let login = login();
+    (login.email, login.token)
+}
+
+/// The account `JIRA_EMAIL` names and the one a login is saved for,
+/// when they are two. [`configure`] then cannot give the run a login:
+/// it saves one for the saved account, and the variable goes on naming
+/// the other.
+pub fn other_account() -> Option<(String, String)> {
+    let named = FromEnv::read().email()?.trim().to_string();
+    let own = config_file().load::<Config>().ok().and_then(|c| c.jira);
+    let saved = saved_email(&site(), own.as_ref())?.trim().to_string();
+    (!named.eq_ignore_ascii_case(&saved)).then_some((named, saved))
 }
 
 /// A client for [`site`], logged in with `credentials` when they hold
@@ -193,14 +200,14 @@ pub fn configure(args: &sandogasa_cli::ConfigArgs) -> Result<(), Box<dyn std::er
     Ok(())
 }
 
-/// The environment variable `name`, when it is set to something.
-fn variable(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty())
-}
-
-/// Whether `site` is on Atlassian Cloud, as Red Hat's Jira is.
-fn on_cloud(site: &str) -> bool {
-    identity::host_of(site).ends_with(".atlassian.net")
+/// The email a login is saved for: the tool's `own`, else the one the
+/// sandogasa tools share for `site`.
+fn saved_email(site: &str, own: Option<&JiraConfig>) -> Option<String> {
+    identity::resolve(
+        &identity::JIRA_EMAIL,
+        &identity::host_of(site),
+        own.and_then(|j| j.email.as_deref()).unwrap_or(""),
+    )
 }
 
 /// The Jira token's keyring entry: the site's, for the Atlassian
@@ -255,6 +262,7 @@ fn verdict(site: &str, email: &str, token: &str) -> sandogasa_cli::credential::K
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use sandogasa_config::jira_login::Unused;
     use sandogasa_config::test_support::{Answers, EnvGuard};
 
     /// Forget every token the tests' keyring holds for the Jira at
@@ -368,10 +376,10 @@ pub mod tests {
         let entry = token_entry(cloud, Some("me@example.com"));
         {
             let _env = env(tmp.path(), cloud);
-            assert!(!unused_token());
+            assert!(login().unused.is_empty());
             // Alone, with no email anywhere: no login at all.
             let _token = EnvGuard::new(&[("JIRA_TOKEN", "elsewhere")]);
-            assert!(unused_token());
+            assert_eq!(login().unused, [Unused::EnvToken]);
             assert_eq!(credentials(), (None, None));
             // With an email saved, the saved login is the one used.
             std::fs::create_dir_all(tmp.path().join("sandogasa")).unwrap();
@@ -386,10 +394,10 @@ pub mod tests {
                 credentials(),
                 (Some("me@example.com".into()), Some("saved".into()))
             );
-            assert!(unused_token());
+            assert_eq!(login().unused, [Unused::EnvToken]);
             // Beside JIRA_EMAIL it is that account's, and used.
             let _both = EnvGuard::new(&[("JIRA_EMAIL", "env@example.com")]);
-            assert!(!unused_token());
+            assert!(login().unused.is_empty());
             assert_eq!(
                 credentials(),
                 (Some("env@example.com".into()), Some("elsewhere".into()))
@@ -408,12 +416,86 @@ pub mod tests {
             )
             .unwrap();
             assert_eq!(credentials(), (None, None));
+            assert_eq!(login().unused, [Unused::FileTokenAlone]);
         }
         // A self-hosted Jira takes a personal access token alone.
         let _env = env(tmp.path(), "https://jira.example");
         let _token = EnvGuard::new(&[("JIRA_TOKEN", "pat")]);
-        assert!(!unused_token());
+        assert!(login().unused.is_empty());
         assert_eq!(credentials().1.as_deref(), Some("pat"));
+    }
+
+    /// Without a keyring the token is in the tool's own file, saved for
+    /// one account: Red Hat's Jira must not be sent it under the email
+    /// `JIRA_EMAIL` gives for another.
+    #[test]
+    #[serial_test::serial]
+    fn the_files_token_is_not_sent_under_another_accounts_email() {
+        let cloud = sandogasa_cbs::rhel_jira::SITE;
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = env(tmp.path(), cloud);
+        let own = tmp.path().join(TOOL).join("config.toml");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(
+            &own,
+            "[jira]\nemail = \"me@example.com\"\naccess_token = \"in-file\"\n",
+        )
+        .unwrap();
+        let mine = (
+            Some("me@example.com".to_string()),
+            Some("in-file".to_string()),
+        );
+        assert_eq!(credentials(), mine);
+        assert!(login().unused.is_empty());
+        assert_eq!(other_account(), None);
+        {
+            let _other = EnvGuard::new(&[("JIRA_EMAIL", "ci@example.com")]);
+            assert_eq!(
+                other_account(),
+                Some(("ci@example.com".into(), "me@example.com".into()))
+            );
+            let found = login();
+            assert_eq!(found.email.as_deref(), Some("ci@example.com"));
+            assert_eq!(found.token, None);
+            assert_eq!(
+                found.unused,
+                [Unused::FileToken {
+                    saved: "me@example.com".into(),
+                    named: "ci@example.com".into(),
+                }]
+            );
+            let warnings = found.warnings(cloud, SET_UP);
+            assert!(
+                warnings[0].contains("was saved for me@example.com")
+                    && warnings[0].contains("redhat.atlassian.net"),
+                "{warnings:?}"
+            );
+            // With that account's token beside it, the two are the login.
+            let _token = EnvGuard::new(&[("JIRA_TOKEN", "given")]);
+            assert_eq!(
+                credentials(),
+                (Some("ci@example.com".into()), Some("given".into()))
+            );
+            assert!(login().unused.is_empty());
+        }
+        // The same account named by the variable is no other one.
+        {
+            let _same = EnvGuard::new(&[("JIRA_EMAIL", "Me@Example.com")]);
+            assert_eq!(credentials(), mine);
+            assert_eq!(other_account(), None);
+        }
+        // Once the email is kept where the tools share it, that is the
+        // one the file's token was saved with.
+        std::fs::write(&own, "[jira]\naccess_token = \"in-file\"\n").unwrap();
+        std::fs::create_dir_all(tmp.path().join("sandogasa")).unwrap();
+        std::fs::write(
+            tmp.path().join("sandogasa/config.toml"),
+            "[jira.\"redhat.atlassian.net\"]\nemail = \"me@example.com\"\n",
+        )
+        .unwrap();
+        assert_eq!(credentials(), mine);
+        let _other = EnvGuard::new(&[("JIRA_EMAIL", "ci@example.com")]);
+        assert_eq!(credentials(), (Some("ci@example.com".into()), None));
     }
 
     /// The tool keeps its email where the shared identity table says.

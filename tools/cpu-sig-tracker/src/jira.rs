@@ -8,7 +8,12 @@
 //! Also owns the blocking wrappers every subcommand uses to look
 //! up an issue from synchronous code.
 
+use sandogasa_config::jira_login::{self, FromEnv, Login};
+
 use crate::utils::Check;
+
+/// The command that sets up the Jira login, as a warning names it.
+const SET_UP: &str = "cpu-sig-tracker config";
 
 /// Build a JIRA client, loading optional credentials from the
 /// environment (`JIRA_EMAIL` and `JIRA_TOKEN`) or the local config.
@@ -25,28 +30,71 @@ pub fn logged_in() -> bool {
     credentials().1.is_some()
 }
 
-/// The email and token [`client`] logs in with, as `cbspkg` reads
-/// them: `JIRA_EMAIL`, else the config's email (or the one the
-/// sandogasa tools share, #259); `JIRA_TOKEN`, else the keyring's token
-/// for that email (#79), else the file's. An empty variable counts as
-/// unset.
-fn credentials() -> (Option<String>, Option<String>) {
-    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+/// The login, as `cbspkg` reads it: `JIRA_EMAIL`, else the config's
+/// email (or the one the sandogasa tools share, #259); `JIRA_TOKEN`,
+/// else the keyring's token for that email (#79), else the file's. An
+/// empty variable counts as unset.
+///
+/// Red Hat's Jira, on Atlassian Cloud, takes a token only with the
+/// email of its account, so there [`jira_login::cloud`] decides:
+/// `JIRA_TOKEN` counts only beside `JIRA_EMAIL`, the file's token only
+/// for the email saved with it, and with no email there is no token
+/// (#478). What that leaves out is in [`Login::unused`].
+fn login() -> Login {
+    let env = FromEnv::read();
     let jira = crate::config::load().ok().and_then(|c| c.jira);
-    let email = env("JIRA_EMAIL").or_else(|| crate::config::jira_email(jira.as_ref()));
-    if let Some(token) = env("JIRA_TOKEN") {
-        return (email, Some(token));
+    let in_file = jira.as_ref().map(|j| j.access_token.as_str());
+    let site = crate::utils::jira_base();
+    if jira_login::on_cloud(&site) {
+        // The email the file's token was saved with: the tool's own,
+        // or the shared one once `config` has moved it there.
+        let saved = sandogasa_config::identity::resolve(
+            &sandogasa_config::identity::JIRA_EMAIL,
+            &crate::config::jira_host(),
+            jira.as_ref().and_then(|j| j.email.as_deref()).unwrap_or(""),
+        );
+        return jira_login::cloud(
+            crate::secrets::keyring(),
+            &site,
+            &env,
+            saved.as_deref(),
+            in_file,
+        );
+    }
+    // A self-hosted Jira takes a personal access token alone.
+    let email = env
+        .email()
+        .map(str::to_string)
+        .or_else(|| crate::config::jira_email(jira.as_ref()));
+    if let Some(token) = env.token() {
+        return Login::new(email, Some(token.to_string()));
     }
     if jira.is_none() && email.is_none() {
-        return (None, None);
+        return Login::new(None, None);
     }
     let token = sandogasa_config::secret::resolve(
         crate::secrets::keyring(),
         None,
         &crate::secrets::jira(email.as_deref()),
-        jira.as_ref().map(|j| j.access_token.as_str()),
+        in_file,
     );
-    (email, token)
+    Login::new(email, token)
+}
+
+/// The email and token [`client`] logs in with. A token [`login`]
+/// found and left unused is warned about, once in a run however often
+/// the login is read.
+fn credentials() -> (Option<String>, Option<String>) {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let login = login();
+    if !login.unused.is_empty() {
+        WARNED.call_once(|| {
+            for warning in login.warnings(&crate::utils::jira_base(), SET_UP) {
+                eprintln!("warning: {warning}");
+            }
+        });
+    }
+    (login.email, login.token)
 }
 
 /// A client for [`crate::utils::jira_base`] logged in with `email` and
@@ -675,6 +723,93 @@ mod tests {
         }
         let _email = crate::test_support::EnvGuard::new(&[("JIRA_EMAIL", "ci@example.com")]);
         assert_eq!(credentials().0.as_deref(), Some("ci@example.com"));
+    }
+
+    /// Red Hat's Jira takes a token only with the email of its account,
+    /// so one found without that email is left unused: paired with
+    /// another account's, the login is refused as if the token had
+    /// expired (#478).
+    #[test]
+    #[serial_test::serial]
+    fn on_red_hats_jira_a_token_goes_only_with_its_accounts_email() {
+        use crate::test_support::EnvGuard;
+        use sandogasa_config::jira_login::Unused;
+        let dir = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::new(&[
+            ("XDG_CONFIG_HOME", &dir.path().to_string_lossy()),
+            ("CPU_SIG_TRACKER_JIRA_BASE", sandogasa_jira::SITE),
+            ("JIRA_TOKEN", ""),
+            ("JIRA_EMAIL", ""),
+        ]);
+        let keyring = crate::secrets::keyring();
+        let entry = crate::secrets::jira(Some("ci@example.com"));
+        keyring.clear(&crate::secrets::jira(None)).unwrap();
+        // The tool's own file, as `config` writes it without a keyring.
+        let own = dir.path().join("cpu-sig-tracker/config.toml");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(
+            &own,
+            "[jira]\nemail = \"me@example.com\"\naccess_token = \"in-file\"\n",
+        )
+        .unwrap();
+        let mine = (
+            Some("me@example.com".to_string()),
+            Some("in-file".to_string()),
+        );
+        assert_eq!(credentials(), mine);
+        assert!(login().unused.is_empty());
+        {
+            // JIRA_TOKEN alone may be another Jira's: the saved login
+            // is the one used.
+            let _token = EnvGuard::new(&[("JIRA_TOKEN", "elsewhere")]);
+            assert_eq!(credentials(), mine);
+            assert_eq!(login().unused, [Unused::EnvToken]);
+        }
+        {
+            // JIRA_EMAIL alone names another account than the one the
+            // file's token was saved for.
+            let _email = EnvGuard::new(&[("JIRA_EMAIL", "ci@example.com")]);
+            let found = login();
+            assert_eq!(found.email.as_deref(), Some("ci@example.com"));
+            assert_eq!(found.token, None);
+            assert_eq!(
+                found.unused,
+                [Unused::FileToken {
+                    saved: "me@example.com".into(),
+                    named: "ci@example.com".into(),
+                }]
+            );
+            assert!(!logged_in());
+            // That account's own token, in the keyring, is its login.
+            keyring.store(&entry, "in-keyring").unwrap();
+            assert_eq!(login().token.as_deref(), Some("in-keyring"));
+            assert!(login().unused.is_empty());
+            keyring.clear(&entry).unwrap();
+            // And the two variables together are one.
+            let _token = EnvGuard::new(&[("JIRA_TOKEN", "given")]);
+            assert_eq!(
+                credentials(),
+                (Some("ci@example.com".into()), Some("given".into()))
+            );
+            assert!(login().unused.is_empty());
+        }
+        // A token with no email saved is nobody's: sent alone, such a
+        // site would answer 403.
+        std::fs::write(&own, "[jira]\naccess_token = \"in-file\"\n").unwrap();
+        assert_eq!(credentials(), (None, None));
+        assert_eq!(login().unused, [Unused::FileTokenAlone]);
+        // Once `config` has moved the email to the file the tools
+        // share, that is the one the token was saved with.
+        std::fs::create_dir_all(dir.path().join("sandogasa")).unwrap();
+        std::fs::write(
+            dir.path().join("sandogasa/config.toml"),
+            "[jira.\"redhat.atlassian.net\"]\nemail = \"me@example.com\"\n",
+        )
+        .unwrap();
+        assert_eq!(credentials(), mine);
+        assert!(login().unused.is_empty());
+        let _email = EnvGuard::new(&[("JIRA_EMAIL", "ci@example.com")]);
+        assert_eq!(credentials(), (Some("ci@example.com".into()), None));
     }
 
     /// Against a Jira that knows the token: who it is, an issue that is

@@ -740,6 +740,9 @@ override (`FORGEJO_TOKEN`, `GITLAB_TOKEN`, `GITHUB_TOKEN`,
 `SOURCEHUT_TOKEN`, plus per-host variants such as
 `FORGEJO_TOKEN_FORGE_FEDORAPROJECT_ORG`), so under systemd a
 `LoadCredential` drop-in works without any config file at all.
+`JIRA_TOKEN` needs `JIRA_EMAIL` beside it for Red Hat's Jira, which
+takes a token only with the email of its account
+(`sandogasa_config::jira_login`).
 
 ## Every tool's `--version`, help header and man page
 

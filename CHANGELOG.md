@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+### A Jira token goes to Red Hat's Jira only with its account's email (breaking)
+
+Red Hat's Jira takes an API token only with the email of the account it
+belongs to, and `cbspkg`, `centos-contribute` and `cpu-sig-tracker`
+could send a token with another account's email when only one of
+`JIRA_EMAIL` and `JIRA_TOKEN` was set. Jira then refused the login, and
+the message said that the token may have expired or been revoked, which
+it had not:
+
+- with `JIRA_EMAIL` alone and no keyring, `centos-contribute` and
+  `cpu-sig-tracker` sent the token from their config file with it,
+  though it was saved for another email;
+- with `JIRA_TOKEN` alone, `cbspkg` and `cpu-sig-tracker` sent it with
+  the saved email. A token exported for another Jira went to Red Hat's
+  that way.
+
+A token now counts only where its account is known: `JIRA_TOKEN` only
+beside `JIRA_EMAIL`, the keyring's only from the entry of the email in
+use, and the config file's only for the email it was saved with. A
+token found and left unused gets a warning that says why and what to
+set, and the run goes on with the saved login, or without one.
+`JIRA_EMAIL` naming the saved email in another case, or with spaces
+around it, is the saved account.
+
+`centos-contribute`, at a terminal with no login, no longer offers to
+set one up when `JIRA_EMAIL` names another account than the saved
+login's: `config` saves a login for the saved account, which that run
+would not use. It says to set `JIRA_TOKEN` beside the variable, or to
+unset it.
+
+Breaking:
+
+- `cbspkg` and `cpu-sig-tracker` no longer log in to Red Hat's Jira
+  with `JIRA_TOKEN` alone. Set `JIRA_EMAIL` to its account's email too:
+  this is also how `cbspkg` is given a token where there is no keyring;
+- a token written into a config file with no email saved for it is no
+  longer used beside `JIRA_EMAIL`. Run `cpu-sig-tracker config` or
+  `centos-contribute config` to save both.
+
+A self-hosted Jira, which takes a personal access token alone, is read
+as before.
+
+The rule is the new `jira_login` module of `sandogasa-config` (`cloud`,
+`Login`, `Unused`), which the three tools share (Fixes #478).
+
 ### cpu-sig-tracker jira says whether a failed filing may have filed the issue
 
 When `cpu-sig-tracker jira --file` got a timeout or a gateway's error

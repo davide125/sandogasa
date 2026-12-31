@@ -66,6 +66,17 @@ Shared config file management and interactive prompting for sandogasa CLI tools.
   copies. `FIELDS` lists where each tool keeps each identity, as
   `secret::USERS` lists who keeps each secret; each tool checks its
   entries against its config struct through `fields_of`.
+- **jira_login** — the login for a Jira on Atlassian Cloud, as Red
+  Hat's is (`on_cloud`), which takes a token only with the email of its
+  account. `cloud` gives the email and token to send (`Login`), from
+  `JIRA_EMAIL` and `JIRA_TOKEN` (`FromEnv`), the email a tool has saved,
+  the keyring and the tool's config file: `JIRA_TOKEN` counts only
+  beside `JIRA_EMAIL`, the keyring's token only from the entry of the
+  email in use (`token_entry`), and the file's only for the email saved
+  with it. `JIRA_EMAIL` naming the saved email in another case, or with
+  spaces around it, is the saved account. A token found and left out is
+  in `Login::unused`, and `Login::warnings` says of each why, and what
+  to set.
 - **prompt_field** — prompt the user for a config value with support for
   sensitive (hidden) input and optional sync validation.
   `prompt_optional_field` and `prompt_optional_field_validated` take

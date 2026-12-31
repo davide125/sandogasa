@@ -392,9 +392,12 @@ The issue gets no comment, and no question, when it is restricted (it
 has a security level, as an embargoed security issue does), when a comment there already names the build,
 whoever wrote it, or without a Jira token. The token is the one the
 sandogasa tools share in the desktop keyring, which `cpu-sig-tracker
-config` sets, with the Atlassian email they share; `JIRA_TOKEN` and
-`JIRA_EMAIL` override each, and give the token where there is no
-keyring. A failure posting is a warning, as for the tracking issue. A
+config` sets, with the Atlassian email they share; `JIRA_EMAIL` and
+`JIRA_TOKEN`, set together, override them, and give the login where
+there is no keyring. Red Hat's Jira takes a token only with the email
+of its account, so `JIRA_TOKEN` without `JIRA_EMAIL` is left unused,
+with a warning, and the shared login is used. A failure posting is a
+warning, as for the tracking issue. A
 branch named for a CVE or an advisory gets no Jira comment.
 
 Each `cbs tag-build` and `cbs untag-build` is shown in the confirmation,

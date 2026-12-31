@@ -74,8 +74,13 @@ token from the keyring. `--all` asks for both again, and
 `--token <host>` for the token alone.
 
 `JIRA_EMAIL` and `JIRA_TOKEN`, set together, override both. A token is
-used only with its account's email: `JIRA_TOKEN` without `JIRA_EMAIL`
-is left unused with a warning, and the saved login is used.
+used only with its account's email, and one found without it is left
+unused, with a warning that says why:
+
+- `JIRA_TOKEN` without `JIRA_EMAIL`: the saved login is used;
+- the config file's token, when `JIRA_EMAIL` names another account than
+  the one it was saved for: that account's token is taken from the
+  keyring, and without one the run is not logged in.
 
 ### `contribute`
 
@@ -280,7 +285,10 @@ reported in the last day to look at before filing again.
 
 Filing needs a login, which `centos-contribute config` sets up.
 Without one, at a terminal, the tool offers to set it up and carries
-on; otherwise it searches anonymously and shows the draft.
+on; otherwise it searches anonymously and shows the draft. It does not
+offer when `JIRA_EMAIL` names another account than the saved login's:
+`config` saves a login for the saved account, so the tool says to set
+`JIRA_TOKEN` beside the variable, or to unset it.
 
 #### The fork and checkout
 

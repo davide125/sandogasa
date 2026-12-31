@@ -644,14 +644,11 @@ fn public(
     let mut placed = source::place(&typed, env.rpm.as_ref(), args.verbose)?;
     // The login is read next: it is local, and a run that could not
     // file is better told before the lookups than after them.
-    let mut login = jira::credentials();
-    if jira::unused_token() {
-        eprintln!(
-            "warning: JIRA_TOKEN is set without JIRA_EMAIL, so it is left unused: Red Hat's \
-             Jira takes a token only with its account's email, and this one may be another \
-             Jira's. Set JIRA_EMAIL too, or run `{SET_UP}`."
-        );
+    let found = jira::login();
+    for warning in found.warnings(&jira::site(), SET_UP) {
+        eprintln!("warning: {warning}");
     }
+    let mut login = (found.email, found.token);
     if login.1.is_none() && args.issue.is_empty() {
         if args.file && !interactive {
             return Err(format!(
@@ -659,11 +656,22 @@ fn public(
             ));
         }
         if interactive && !args.dry_run {
-            println!("No Jira login is set up: an issue can be drafted, but not filed.");
-            if ask::yes_no("Set one up now?", true).map_err(|e| e.to_string())? {
-                match jira::configure(&sandogasa_cli::ConfigArgs::default()) {
-                    Ok(()) => login = jira::credentials(),
-                    Err(e) => eprintln!("warning: {e}; carrying on with a draft"),
+            match jira::other_account() {
+                // Setting a login up would not give this run one: it
+                // is saved for the saved account.
+                Some((named, saved)) => println!(
+                    "No Jira token is found for {named}, the account JIRA_EMAIL names, and \
+                     the saved login is for {saved}: an issue can be drafted, but not filed. \
+                     To file one, set JIRA_TOKEN to {named}'s token, or unset JIRA_EMAIL."
+                ),
+                None => {
+                    println!("No Jira login is set up: an issue can be drafted, but not filed.");
+                    if ask::yes_no("Set one up now?", true).map_err(|e| e.to_string())? {
+                        match jira::configure(&sandogasa_cli::ConfigArgs::default()) {
+                            Ok(()) => login = jira::credentials(),
+                            Err(e) => eprintln!("warning: {e}; carrying on with a draft"),
+                        }
+                    }
                 }
             }
         }
@@ -3551,6 +3559,30 @@ mod tests {
         };
         run(&dry, &env).unwrap();
         assert_eq!(answers.left(), 0);
+    }
+
+    /// `config` saves a login for the saved account, so it is not
+    /// offered to a run in which `JIRA_EMAIL` names another: the login
+    /// it saved would not be this run's.
+    #[test]
+    #[serial_test::serial]
+    fn setting_a_login_up_is_not_offered_where_it_could_not_be_used() {
+        let world = world(None);
+        world.search(json!([]));
+        let own = world.home.path().join("config").join(TOOL);
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(
+            own.join("config.toml"),
+            "[jira]\nemail = \"me@example.com\"\n",
+        )
+        .unwrap();
+        let _named = EnvGuard::new(&[("JIRA_EMAIL", "ci@example.com")]);
+        // The one question left is the upstream link's.
+        let answers = Answers::new(&[""]);
+        let outcome = run(&bugfix(), &world.env(true)).unwrap();
+        assert_eq!(answers.left(), 0);
+        assert!(outcome.draft.is_some());
+        assert_eq!(outcome.filed, None);
     }
 
     #[test]

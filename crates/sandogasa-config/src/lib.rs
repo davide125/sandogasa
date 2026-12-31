@@ -2,6 +2,7 @@
 
 pub mod credentials;
 pub mod identity;
+pub mod jira_login;
 pub mod secret;
 #[cfg(feature = "test-support")]
 pub mod test_support;

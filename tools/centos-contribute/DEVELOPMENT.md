@@ -218,17 +218,30 @@ instead of pointing to their documentation, is left for later.
 Red Hat's Jira is an Atlassian Cloud site: a token logs in with the
 email of the account it belongs to. `JiraClient::for_site` sends a token
 that comes without an email as a bearer token, which is a self-hosted
-Jira's way, and Red Hat's answers it with 403. So:
+Jira's way, and Red Hat's answers it with 403. Paired with another
+account's email it is refused with 401, which reads as a token that has
+expired. So, for an `atlassian.net` site, `jira::login` takes the rule
+from `sandogasa_config::jira_login::cloud`, which `cpu-sig-tracker` and
+`cbspkg` share:
 
-- `jira::credentials` asks the keyring only when it knows the email.
-  Asked for the site alone, libsecret answers with any account's entry,
-  such as the one `cpu-sig-tracker config` keeps while the email is
-  still in that tool's own file.
-- `JIRA_TOKEN` counts only beside `JIRA_EMAIL` for an `atlassian.net`
-  site. Set alone it is left unused, with a warning
-  (`jira::unused_token`), and the saved login is used: it may be
-  another Jira's, which Red Hat's is not to be handed, and a saved
-  email does not make it this account's.
+- The keyring is asked only for the entry of the email in use. Asked
+  for the site alone, libsecret answers with any account's entry, such
+  as the one `cpu-sig-tracker config` keeps while the email is still in
+  that tool's own file.
+- `JIRA_TOKEN` counts only beside `JIRA_EMAIL`. Set alone it is left
+  unused and the saved login is used: it may be another Jira's, which
+  Red Hat's is not to be handed, and a saved email does not make it
+  this account's.
+- The config file's token counts only for the email it was saved with:
+  the tool's own `[jira] email`, or the shared one once `config` has
+  moved it there. Beside a `JIRA_EMAIL` that names another account it
+  is left unused.
+- A token left unused is in the login's `unused`, and the run warns
+  about each one before the lookups, with what to set.
+- A run with no login offers `config` only where it could give the run
+  one. `config` keeps the saved email unasked and saves a token for
+  it, so with `JIRA_EMAIL` naming another account
+  (`jira::other_account`) the run says what to set instead.
 - An email that only another tool's file holds is not used unasked.
   `config` offers it (`sandogasa_config::identity::prompt`) and
   `settle` moves it to the shared file, as for every sandogasa tool.

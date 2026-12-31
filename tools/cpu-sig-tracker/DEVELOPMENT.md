@@ -59,3 +59,19 @@ it is certain, and after a timeout or a gateway's error the message
 gives the search for what the account reported in the last day. The
 request is sent once and never retried: a retry could file a second
 issue.
+
+## A token goes to Red Hat's Jira only with its account's email
+
+Red Hat's Jira is an Atlassian Cloud site: a token logs in with the
+email of the account it belongs to. Paired with another account's
+email, the login is refused with 401, which reads as a token that has
+expired; sent alone it goes out as a bearer token, a self-hosted Jira's
+way, and is answered with 403. `jira::login` therefore takes the rule
+for an `atlassian.net` site from `sandogasa_config::jira_login::cloud`,
+which `cbspkg` and `centos-contribute` share: `JIRA_TOKEN` counts only
+beside `JIRA_EMAIL`, the keyring is asked only for the entry of the
+email in use, and the config file's token counts only for the email
+saved with it (the tool's own `[jira] email`, or the shared one once
+`config` has moved it there). A token left unused is warned about once
+in a run. Every command gets its client from `jira::client`, so none
+reads the variables or the file for a login itself.
