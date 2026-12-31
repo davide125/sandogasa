@@ -361,9 +361,12 @@ already decides is read from its output, never re-run.
 - **test suite** — ✅ when `%check` runs `%cargo_test` with no `--skip`;
   🫤 when some tests are skipped, or the suite is disabled (`%bcond
   check 0`).
-- **latest version** — compares the spec `Version:` with the latest
-  stable on **crates.io** (`spec & crates.io: <v>`); 🫤 when a newer
-  version exists.
+- **latest version** — compares the spec's version with those on
+  **crates.io** that are not yanked (`spec & crates.io: <v>`); 🫤 when a
+  newer stable version exists. A pre-release newer than any stable
+  version is ✅, with a note, unless a newer pre-release is out. 🫤 too
+  for a version newer than any there, as it was yanked or never
+  published.
 - **license matches** — reports both the spec `License:` and the crate's
   `Cargo.toml` `license`; 🫤 on a mismatch to reconcile.
 - **license file** — ✅ when the crate ships it and it's `%license`'d;

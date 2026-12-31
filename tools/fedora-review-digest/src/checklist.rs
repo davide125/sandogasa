@@ -5,6 +5,11 @@
 //! boilerplate. Marks are *inferred* from the [`Review`] here and then
 //! finalized by the user (see `main`); all rendering is pure.
 
+use std::cmp::Ordering;
+
+use semver::Version;
+
+use crate::registry::Latest;
 use crate::review::{Generator, Issue, LicenseFile, Review};
 pub use sandogasa_review::Resolution;
 
@@ -76,13 +81,13 @@ pub fn generator_name(g: Generator) -> &'static str {
     }
 }
 
-/// The inferred checklist for a review. `latest` is the latest version
-/// the registry reports — crates.io for rust2rpm, Hackage for
+/// The inferred checklist for a review. `latest` is what the registry
+/// reports — crates.io for rust2rpm, Hackage for
 /// cabal-rpm — as evidence for the version item (`None` if not checked
 /// / unreachable). A Python spec has its own list ([`python_checklist`]).
-pub fn infer(review: &Review, latest: Option<&str>) -> Vec<Item> {
+pub fn infer(review: &Review, latest: Option<&Latest>) -> Vec<Item> {
     match review.spec.generator {
-        Generator::CabalRpm => haskell_checklist(review, latest),
+        Generator::CabalRpm => haskell_checklist(review, latest.and_then(|l| l.stable.as_deref())),
         _ => rust_checklist(review, latest),
     }
 }
@@ -188,7 +193,7 @@ pub fn python_checklist(r: &Review, e: &PythonEvidence<'_>) -> Vec<Item> {
 
 /// The Rust-SIG review criteria, with marks inferred from the review
 /// signals. The reviewer finalizes these; the inference just preselects.
-fn rust_checklist(r: &Review, crate_latest: Option<&str>) -> Vec<Item> {
+fn rust_checklist(r: &Review, crate_latest: Option<&Latest>) -> Vec<Item> {
     let (_, version) = crate::review::crate_id(&r.spec_text, &r.upstream_name, &r.spec.version);
     let mut items = vec![
         Item::new(
@@ -198,7 +203,7 @@ fn rust_checklist(r: &Review, crate_latest: Option<&str>) -> Vec<Item> {
         ),
         builds_item(r),
         tests_item(r),
-        version_item(&version, crate_latest, "crate", "crates.io"),
+        crate_version_item(&version, crate_latest),
         license_item(r, r.rust_license_source),
     ];
     // A shipped binary statically links its dependencies, so its
@@ -564,6 +569,59 @@ fn version_item(packaged: &str, latest: Option<&str>, noun: &str, registry: &str
             mark: Mark::Pass,
             note: Some(format!("spec: {packaged}; {registry}: not checked")),
         },
+    }
+}
+
+/// The version item for crates.io, compared in semver order. A
+/// pre-release newer than any stable version is only behind a newer
+/// pre-release; one older than the stable version is behind that. A
+/// version newer than any crates.io has was yanked, or never there.
+fn crate_version_item(packaged: &str, latest: Option<&Latest>) -> Item {
+    let plain = |v: Option<&str>| version_item(packaged, v, "crate", "crates.io");
+    let Some(latest) = latest else {
+        return plain(None);
+    };
+    let stable = latest.stable.as_deref();
+    let pre_release = latest.pre_release.as_deref();
+    let parsed = |v: &str| Version::parse(v).ok();
+    let (Some(ours), Some(newest)) = (parsed(packaged), pre_release.or(stable).and_then(parsed))
+    else {
+        return plain(stable.or(pre_release));
+    };
+    let noted = |mark, note| Item {
+        label: "latest version of the crate is packaged".into(),
+        mark,
+        note: Some(note),
+    };
+    let behind_stable = stable
+        .and_then(parsed)
+        .is_some_and(|s| ours.cmp_precedence(&s).is_le());
+    if behind_stable {
+        return plain(stable);
+    }
+    let not_there = |newest: &str| {
+        noted(
+            Mark::Caveat,
+            format!("spec: {packaged}, yanked or not on crates.io; newest there: {newest} — check"),
+        )
+    };
+    // Newer than the stable version, and stable itself: not one to move
+    // to a pre-release.
+    if let (true, Some(s)) = (ours.pre.is_empty(), stable) {
+        return not_there(s);
+    }
+    match ours.cmp_precedence(&newest) {
+        Ordering::Less => plain(pre_release),
+        Ordering::Equal => noted(
+            Mark::Pass,
+            match stable {
+                Some(s) => {
+                    format!("spec & crates.io: {packaged}, a pre-release; latest stable: {s}")
+                }
+                None => format!("spec & crates.io: {packaged}, a pre-release; none is stable"),
+            },
+        ),
+        Ordering::Greater => not_there(&newest.to_string()),
     }
 }
 
@@ -1291,7 +1349,7 @@ mod tests {
         r.upstream_name = "shell-monad".into();
         r.upstream_license = Some("BSD3".into());
         r.upstream_has_tests = Some(false);
-        let items = infer(&r, Some("0.6.10"));
+        let items = infer(&r, stable("0.6.10").as_ref());
         assert_eq!(items.len(), 7);
         let block = render_review(r.spec.generator, &items, &[], &r.suggestions);
         assert!(block.contains("generated with cabal-rpm"));
@@ -1325,10 +1383,88 @@ mod tests {
         assert!(post.contains("@haskell-lang-sig"));
     }
 
+    fn stable(version: &str) -> Option<Latest> {
+        Some(Latest::stable(version.into()))
+    }
+
+    /// Every row of the table in #451.
+    #[test]
+    fn a_crate_is_compared_with_the_versions_that_are_newer() {
+        let item = |packaged: &str, stable: Option<&str>, pre: Option<&str>| {
+            let latest = Latest {
+                stable: stable.map(String::from),
+                pre_release: pre.map(String::from),
+            };
+            let item = crate_version_item(packaged, Some(&latest));
+            (item.mark, item.note.unwrap())
+        };
+        let (old, new) = (Some("6.5.4"), Some("7.0.0-rc.16"));
+        for (got, mark, note) in [
+            (
+                item("6.5.4", old, new),
+                Mark::Pass,
+                "spec & crates.io: 6.5.4",
+            ),
+            (
+                item("6.5.3", old, new),
+                Mark::Caveat,
+                "spec: 6.5.3; crates.io: 6.5.4 — update",
+            ),
+            (
+                item("6.5.4-rc.1", old, None),
+                Mark::Caveat,
+                "spec: 6.5.4-rc.1; crates.io: 6.5.4 — update",
+            ),
+            (
+                item("7.0.0-rc.16", old, new),
+                Mark::Pass,
+                "spec & crates.io: 7.0.0-rc.16, a pre-release; latest stable: 6.5.4",
+            ),
+            // In semver order, not as text: 9 is before 16.
+            (
+                item("7.0.0-rc.9", old, new),
+                Mark::Caveat,
+                "spec: 7.0.0-rc.9; crates.io: 7.0.0-rc.16 — update",
+            ),
+            (
+                item("0.1.0-a.1", None, Some("0.1.0-a.1")),
+                Mark::Pass,
+                "spec & crates.io: 0.1.0-a.1, a pre-release; none is stable",
+            ),
+            (
+                item("6.6.0", old, None),
+                Mark::Caveat,
+                "spec: 6.6.0, yanked or not on crates.io; newest there: 6.5.4 — check",
+            ),
+            // Stable and yanked: not to be replaced by a pre-release.
+            (
+                item("6.6.0", old, new),
+                Mark::Caveat,
+                "spec: 6.6.0, yanked or not on crates.io; newest there: 6.5.4 — check",
+            ),
+            (
+                item("7.0.0-rc.17", old, new),
+                Mark::Caveat,
+                "spec: 7.0.0-rc.17, yanked or not on crates.io; newest there: 7.0.0-rc.16 — check",
+            ),
+            // Not a version semver takes: compared as text, as before.
+            (
+                item("1.0", old, None),
+                Mark::Caveat,
+                "spec: 1.0; crates.io: 6.5.4 — update",
+            ),
+        ] {
+            assert_eq!(got, (mark, note.to_string()));
+        }
+        let unchecked = crate_version_item("1.0.0", None);
+        assert_eq!(unchecked.mark, Mark::Pass);
+        assert!(unchecked.note.unwrap().ends_with("not checked"));
+    }
+
     #[test]
     fn clean_review_is_all_pass_and_approved() {
         let r = review(true, true, true, vec![]);
-        let items = infer(&r, Some("1.0"));
+        let items = infer(&r, stable("1.0").as_ref());
         assert_eq!(items.len(), 7);
         assert!(items.iter().all(|i| i.mark == Mark::Pass));
         assert!(approved(&items, &reviewed(&r.issues)));
@@ -1351,7 +1487,7 @@ mod tests {
     #[test]
     fn disabled_tests_and_no_license_become_caveats() {
         let r = review(false, false, true, vec![]);
-        let items = infer(&r, Some("1.0"));
+        let items = infer(&r, stable("1.0").as_ref());
         let tests = &items[2];
         assert_eq!(tests.mark, Mark::Caveat);
         assert!(tests.note.is_some());
@@ -1375,7 +1511,7 @@ mod tests {
         let mut r = review(true, true, true, vec![]);
         r.spec.version = "7.0.0~rc.15".to_string();
         r.spec_text = "%global crate_version 7.0.0-rc.15\n".to_string();
-        let items = infer(&r, Some("7.0.0-rc.15"));
+        let items = infer(&r, stable("7.0.0-rc.15").as_ref());
         assert_eq!(items[3].mark, Mark::Pass);
         let note = items[3].note.as_deref();
         assert_eq!(note, Some("spec & crates.io: 7.0.0-rc.15"));
@@ -1384,7 +1520,7 @@ mod tests {
     #[test]
     fn version_behind_crates_io_is_a_caveat() {
         let r = review(true, true, true, vec![]);
-        let items = infer(&r, Some("2.0"));
+        let items = infer(&r, stable("2.0").as_ref());
         let ver = &items[3];
         assert_eq!(ver.mark, Mark::Caveat);
         assert_eq!(
@@ -1405,7 +1541,7 @@ mod tests {
     fn skipped_tests_are_a_caveat() {
         let mut r = review(true, true, true, vec![]); // enabled
         r.spec.tests_skipped = true;
-        let items = infer(&r, Some("1.0"));
+        let items = infer(&r, stable("1.0").as_ref());
         assert_eq!(items[2].mark, Mark::Caveat);
         assert_eq!(
             items[2].note.as_deref(),
@@ -1418,7 +1554,7 @@ mod tests {
         let mut r = review(true, true, true, vec![]); // has_license_file
         r.spec.license_manual = true;
         r.spec.license_fix_submitted = true;
-        let items = infer(&r, Some("1.0"));
+        let items = infer(&r, stable("1.0").as_ref());
         assert_eq!(items[5].mark, Mark::Caveat);
         assert_eq!(
             items[5].note.as_deref(),
@@ -1426,7 +1562,7 @@ mod tests {
         );
         // No PR comment → no "fix submitted".
         r.spec.license_fix_submitted = false;
-        let items = infer(&r, Some("1.0"));
+        let items = infer(&r, stable("1.0").as_ref());
         assert_eq!(items[5].note.as_deref(), Some("included manually"));
     }
 
@@ -1434,7 +1570,7 @@ mod tests {
     fn license_mismatch_between_spec_and_cargo_is_a_caveat() {
         let mut r = review(true, true, true, vec![]);
         r.upstream_license = Some("MIT OR Apache-2.0".to_string());
-        let items = infer(&r, Some("1.0"));
+        let items = infer(&r, stable("1.0").as_ref());
         let lic = &items[4];
         assert_eq!(lic.mark, Mark::Caveat);
         assert_eq!(
@@ -1448,7 +1584,7 @@ mod tests {
         let mut r = review(true, true, true, vec![]);
         r.spec.license = "MIT OR Apache-2.0".to_string();
         r.upstream_license = Some("MIT/Apache-2.0".to_string()); // deprecated Cargo form
-        let items = infer(&r, Some("1.0"));
+        let items = infer(&r, stable("1.0").as_ref());
         let lic = &items[4];
         assert_eq!(lic.mark, Mark::Pass);
         assert_eq!(
@@ -1461,7 +1597,7 @@ mod tests {
     fn binary_adds_the_static_deps_check() {
         let mut r = review(true, true, true, vec![]);
         r.spec.ships_binary = true;
-        let items = infer(&r, Some("1.0"));
+        let items = infer(&r, stable("1.0").as_ref());
         assert_eq!(items.len(), 8);
         let extra = &items[5]; // right after the license-match item
         assert!(
@@ -1471,7 +1607,7 @@ mod tests {
         );
         // A library crate has no such item.
         r.spec.ships_binary = false;
-        assert_eq!(infer(&r, Some("1.0")).len(), 7);
+        assert_eq!(infer(&r, stable("1.0").as_ref()).len(), 7);
     }
 
     #[test]
@@ -1484,7 +1620,7 @@ mod tests {
             spec_listed: vec!["MIT".into(), "Apache-2.0 OR MIT".into()],
             spec_section: "# MIT\n# Apache-2.0 OR MIT\nLicense: MIT AND (Apache-2.0 OR MIT)".into(),
         });
-        let item = &infer(&r, Some("1.0"))[5];
+        let item = &infer(&r, stable("1.0").as_ref())[5];
         assert_eq!(item.mark, Mark::Pass);
         assert_eq!(
             item.note.as_deref(),
@@ -1496,7 +1632,7 @@ mod tests {
             spec_listed: vec!["MIT".into()],
             spec_section: "# MIT\nLicense: MIT".into(),
         });
-        let item = &infer(&r, Some("1.0"))[5];
+        let item = &infer(&r, stable("1.0").as_ref())[5];
         assert_eq!(item.mark, Mark::Caveat);
         assert!(item.note.as_deref().unwrap().contains("MPL-2.0"));
     }
@@ -1504,7 +1640,7 @@ mod tests {
     #[test]
     fn build_failure_fails_and_blocks_approval() {
         let r = review(true, true, false, vec![]);
-        let items = infer(&r, Some("1.0"));
+        let items = infer(&r, stable("1.0").as_ref());
         assert_eq!(items[1].mark, Mark::Fail);
         assert!(!approved(&items, &reviewed(&r.issues)));
         let block = render_review(
@@ -1526,7 +1662,7 @@ mod tests {
             note: Some("Installation errors (see attachment)".to_string()),
         };
         let r = review(true, true, true, vec![issue]);
-        let items = infer(&r, Some("1.0"));
+        let items = infer(&r, stable("1.0").as_ref());
         assert_eq!(items[1].mark, Mark::Fail);
         assert_eq!(
             items[1].note.as_deref(),
@@ -1543,7 +1679,7 @@ mod tests {
             note: Some("warning: File listed twice: /usr/.../LICENSE.txt".to_string()),
         };
         let r = review(true, true, true, vec![issue]);
-        let items = infer(&r, Some("1.0"));
+        let items = infer(&r, stable("1.0").as_ref());
         assert!(!approved(&items, &reviewed(&r.issues)));
         let block = render_review(
             r.spec.generator,
@@ -1568,7 +1704,7 @@ mod tests {
             resolution: Resolution::Explained("re-review of the retired package".to_string()),
         }];
         let r = review(true, true, true, vec![]);
-        let items = infer(&r, Some("1.0"));
+        let items = infer(&r, stable("1.0").as_ref());
         // An explained issue no longer blocks (no failing item either).
         assert!(approved(&items, &reviewed));
         let block = render_review(r.spec.generator, &items, &reviewed, &[]);
@@ -1585,7 +1721,7 @@ mod tests {
         // "Remove" is modeled as dropping the issue from the list, so an
         // empty list approves and shows no issues section.
         let r = review(true, true, true, vec![]);
-        let items = infer(&r, Some("1.0"));
+        let items = infer(&r, stable("1.0").as_ref());
         let block = render_review(r.spec.generator, &items, &[], &r.suggestions);
         assert!(approved(&items, &[]));
         assert!(!block.contains("Issues to address"));
@@ -1616,7 +1752,7 @@ mod tests {
     fn suggestions_are_listed_and_do_not_hold_approval() {
         let mut r = review(true, true, true, vec![]);
         r.suggestions = vec!["cmake comes from rust-cmake-devel".to_string()];
-        let items = infer(&r, Some("1.0"));
+        let items = infer(&r, stable("1.0").as_ref());
         let block = render_review(
             r.spec.generator,
             &items,

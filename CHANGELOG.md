@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### fedora-review-digest no longer asks to update a pre-release crate to an older version
+
+A review of a package of `7.0.0-rc.15`, while the latest stable version
+on crates.io was 6.5.4, said "spec: 7.0.0-rc.15; crates.io: 6.5.4 —
+update", and `--post` put that on the bug. It said nothing about a newer
+pre-release, either.
+
+The versions are now compared in semver order, out of all those on
+crates.io that are not yanked. A pre-release newer than any stable
+version is the latest if no newer one is out, with a note that it is a
+pre-release; otherwise the newest pre-release is the one to update to. A
+packaged version newer than any on crates.io is pointed out, as it was
+yanked or never published (Fixes #451).
+
 ### hs-relmon's checks no longer report "none found" when CBS can't be read (breaking CLI)
 
 With CBS unreachable, `hs-relmon dupe-subpkgs` printed "No duplicate

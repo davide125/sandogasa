@@ -4,16 +4,36 @@
 //! version is packaged" item: one `curl` invocation, its exit status
 //! checked, its output handed to the registry's parser.
 
+/// The versions a registry has that a packaged one is compared with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Latest {
+    /// The latest stable version; `None` when there are only
+    /// pre-releases.
+    pub stable: Option<String>,
+    /// The newest pre-release, when it is newer than any stable version.
+    pub pre_release: Option<String>,
+}
+
+impl Latest {
+    /// The latest stable version alone, from a registry that isn't asked
+    /// about pre-releases.
+    pub fn stable(version: String) -> Self {
+        Self {
+            stable: Some(version),
+            pre_release: None,
+        }
+    }
+}
 /// Run `argv` (a `curl` command line for `registry`), and parse what it
 /// prints with `parse`. `Ok(None)` when the response carried no version;
 /// `Err` when the command is missing or fails (network down, HTTP
 /// error, unknown project).
-pub fn fetch(
+pub fn fetch<T>(
     argv: &[String],
     registry: &str,
     name: &str,
-    parse: impl FnOnce(&str) -> Option<String>,
-) -> Result<Option<String>, String> {
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Result<Option<T>, String> {
     let out = command(&argv[0])
         .args(&argv[1..])
         .output()

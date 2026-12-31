@@ -16,6 +16,7 @@ sandogasa-bugzilla = { workspace = true }
 sandogasa-cli = { workspace = true }
 sandogasa-config = { workspace = true }
 sandogasa-review = { workspace = true }
+semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

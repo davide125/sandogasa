@@ -9,6 +9,7 @@ use sandogasa_config::{ConfigFile, identity};
 
 use fedora_review_digest::bugzilla::{self, Verdict};
 use fedora_review_digest::checklist::{self, Item, Mark, Resolution, ReviewedIssue};
+use fedora_review_digest::registry::Latest;
 use fedora_review_digest::review::{Generator, Issue, Review};
 use fedora_review_digest::service::Found;
 use fedora_review_digest::service::linked::Current;
@@ -773,11 +774,13 @@ fn run(cli: &DigestArgs, allow_service: bool) -> Result<String, String> {
         None
     } else {
         let looked_up = match review.spec.generator {
-            Generator::CabalRpm => hackage::fetch_latest_version(&review.upstream_name),
+            Generator::CabalRpm => {
+                hackage::fetch_latest_version(&review.upstream_name).map(|v| v.map(Latest::stable))
+            }
             Generator::Rust2Rpm if review.from_service && review.upstream_license.is_none() => {
                 cratesio::fetch_service_metadata(&mut review)
             }
-            _ => cratesio::fetch_max_stable_version(&review.upstream_name),
+            _ => cratesio::fetch_latest(&review.upstream_name),
         };
         match looked_up {
             Ok(v) => v,
@@ -788,7 +791,7 @@ fn run(cli: &DigestArgs, allow_service: bool) -> Result<String, String> {
         }
     };
 
-    let mut items = checklist::infer(&review, crate_latest.as_deref());
+    let mut items = checklist::infer(&review, crate_latest.as_ref());
     let mut issues = checklist::reviewed(&review.issues);
 
     // Finalize the marks: interactively by default, or accept the

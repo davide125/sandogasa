@@ -675,6 +675,7 @@ dependencies = [
  "sandogasa-cli",
  "sandogasa-config",
  "sandogasa-review",
+ "semver",
  "serde",
  "serde_json",
  "serial_test",
