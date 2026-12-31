@@ -1370,7 +1370,9 @@ mod tests {
         }
     }
 
+    /// Serial, as it reads the Jira address twice, and other tests set it.
     #[test]
+    #[serial_test::serial]
     fn found_issues_are_shown_and_keyed_once() {
         let looked =
             |cve: Option<&str>, issues: Vec<Issue>| Lookup::new(cve.map(str::to_string), issues, 9);
