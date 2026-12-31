@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### cpu-sig-tracker jira says whether a failed filing may have filed the issue
+
+When `cpu-sig-tracker jira --file` got a timeout or a gateway's error
+from Red Hat's Jira, the run stopped with only the error, such as "Jira
+failed while filing the issue (502 Bad Gateway)". Jira may have created
+the issue all the same, and an issue there cannot be edited or taken
+back, so running the command again could file a second one.
+
+The error now says which it is, as `centos-contribute` does:
+
+- not filed, when Jira refused the issue or was never reached;
+- may have been filed, when no answer came or a server error or a
+  timeout did, with the page listing the RHEL issues the account
+  reported in the last day, to look at before filing again;
+- filed, when the answer carrying the key could not be read, with the
+  same page.
+
+The request is sent once and never retried.
+
+`sandogasa-rhel-jira` gains `issue::filing_failure`, which words the
+failure from `sandogasa_jira::CreateError`, and `issue::recent_link`,
+the page to look at. `centos-contribute` builds its own message on
+them, and says what it said before but for one word: "The draft was not
+filed" no longer says "the draft above", as a run with `--json` prints
+no draft (Fixes #477).
+
 ### dbranch says why a git step failed (breaking)
 
 When a git step failed, `dbranch`'s error gave only the command and

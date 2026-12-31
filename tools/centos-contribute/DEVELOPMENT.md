@@ -242,9 +242,12 @@ certain: Jira refused the issue, or was never reached
 (`sandogasa_jira::CreateError::NotFiled`). After any other failure (a
 timeout once the request was sent, a gateway's error, an answer that
 does not parse) the message says the issue may exist, and gives the
-search for what the person reported in the last day
-(`jira::recent_link`) ahead of the link that files by hand
-(`flow::filing_failure`). The request is sent once and never retried.
+search for what the person reported in the last day ahead of the link
+that files by hand. The wording up to that search is
+`sandogasa_rhel_jira::issue::filing_failure`'s, shared with
+`cpu-sig-tracker jira`; `flow::filing_failure` adds how to come back
+with the key and the link that files by hand. The request is sent once
+and never retried.
 
 ## The printed steps are enough to do the work by hand
 

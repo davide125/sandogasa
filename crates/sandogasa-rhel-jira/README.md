@@ -40,7 +40,13 @@ an issue, with `sandogasa-cve`'s sources to fill it in.
     versions Jira's create metadata says the project takes;
   - `render_draft` shows the draft field by field, exactly as it would
     be filed. An issue in Red Hat's Jira cannot be edited once filed,
-    only commented on, so a caller shows this before filing.
+    only commented on, so a caller shows this before filing;
+  - `filing_failure` words a filing that failed, from
+    `sandogasa_jira::CreateError`: the error, then whether the issue was
+    not filed, may have been, or was. For an issue that may exist it
+    gives `recent_link`, the page listing the RHEL issues the account
+    reported in the last day, to look at before filing again. A caller
+    adds its own lines after it.
 
 The types a caller fills in (`Search`, `SummaryParts`, `CveBlock`,
 `CveLookup`) are made with their `new`, which takes what each cannot do
@@ -52,8 +58,10 @@ what.logged_in = true;
 ```
 
 The caller logs in, decides which package, release and CVEs, and files
-the issue with `sandogasa_jira::JiraClient::create_issue`.
-`cpu-sig-tracker`'s `jira` command is built on it.
+the issue with `sandogasa_jira::JiraClient::try_create_issue`, which
+tells a refused request from one whose outcome is not known.
+`cpu-sig-tracker`'s `jira` command and `centos-contribute` are built on
+it.
 
 ## Installation
 

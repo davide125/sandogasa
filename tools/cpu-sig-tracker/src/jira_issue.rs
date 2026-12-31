@@ -31,8 +31,8 @@ use sandogasa_jira::{Issue, NewIssue};
 use sandogasa_rhel_jira::issue::{
     Confirm, CveBlock, CveFacts, CveLookup, Lookup, PROJECT, RhelState, SUMMARY_MAX, Search,
     SummaryParts, affected_version, check_against_metadata, compose_description, cve_summary,
-    cves_facts, empty_search_notes, found_keys, render_draft, render_search, rhel_state, search,
-    settle_priority, strongest, summary_for, with_not_counted, with_upstream,
+    cves_facts, empty_search_notes, filing_failure, found_keys, render_draft, render_search,
+    rhel_state, search, settle_priority, strongest, summary_for, with_not_counted, with_upstream,
 };
 // What `triage`, `file-issue` and `status` use of the drafting.
 pub(crate) use sandogasa_rhel_jira::issue::{Nvd, priority_for};
@@ -480,7 +480,10 @@ fn run_inner(args: &JiraArgs) -> Result<(), Box<dyn std::error::Error>> {
             return Err("filing needs a terminal to confirm at, or --yes with --file".into());
         };
         if go {
-            let created = runtime.block_on(client.create_issue(&issue))?;
+            // Sent once: a filing that failed may have filed the issue.
+            let created = runtime
+                .block_on(client.try_create_issue(&issue))
+                .map_err(|e| filing_failure(&e).trim_end().to_string())?;
             Some(created.key)
         } else {
             None
@@ -1144,6 +1147,57 @@ mod tests {
         run_inner(&a).expect("files and prints the issue");
         a.json = true;
         run_inner(&a).expect("files and answers JSON");
+    }
+
+    /// An issue in Red Hat's Jira cannot be taken back, so a filing that
+    /// got no clear answer must not read as one that filed nothing: a
+    /// second run would file a duplicate. The message is the same when
+    /// the run answers in JSON, which prints no draft.
+    #[test]
+    #[serial_test::serial]
+    fn a_filing_that_fails_says_whether_the_issue_may_exist() {
+        let recent = sandogasa_rhel_jira::issue::recent_link();
+        for (status, json) in [(502, false), (502, true), (400, false), (400, true)] {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let server = runtime.block_on(MockServer::start());
+            runtime.block_on(async {
+                mount_search(&server, vec![]).await;
+                Mock::given(method("GET"))
+                    .and(path("/rest/api/2/issue/createmeta/RHEL/issuetypes"))
+                    .respond_with(ResponseTemplate::new(404))
+                    .mount(&server)
+                    .await;
+                // Sent once, whatever comes back.
+                Mock::given(method("POST"))
+                    .and(path("/rest/api/2/issue"))
+                    .respond_with(ResponseTemplate::new(status).set_body_string("no"))
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+            });
+            let home = tempfile::tempdir().unwrap();
+            let _g = guard(&server, home.path(), None);
+            let mut a = args("rsync");
+            a.branch = Some("c8s".into());
+            a.summary = Some("rsync: fix a crash".into());
+            a.description = Some("It crashes.".into());
+            a.file = true;
+            a.yes = true;
+            a.json = json;
+            let err = run_inner(&a).unwrap_err().to_string();
+            assert!(err.contains(&status.to_string()), "{err}");
+            assert!(!err.ends_with('\n'), "{err:?}");
+            let may_exist =
+                err.contains("whether the issue was filed is not known: it may have been");
+            let look = err.contains("Look for it before filing it again") && err.ends_with(&recent);
+            let not_filed = err.ends_with("\nThe draft was not filed.");
+            match status {
+                // A gateway can answer so while Jira is still at work.
+                502 => assert!(may_exist && look && !not_filed, "{err}"),
+                // Jira said no: nothing was filed, and nothing to look for.
+                _ => assert!(not_filed && !may_exist && !look, "{err}"),
+            }
+        }
     }
 
     #[test]

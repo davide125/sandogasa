@@ -339,6 +339,13 @@ checked against the fields RHEL requires and the versions it offers.
 without asking, for scripts. `file` is refused as a `[defaults]` entry
 of the config file. A public MR is read without a GitLab token.
 
+The filing request is sent once. When it fails, the error says whether
+the issue was not filed (Jira refused it, or was not reached), may have
+been (no answer came, or a gateway's error did) or was, with its key
+unread. For an issue that may exist it gives the page listing the RHEL
+issues reported from the account in the last day, to look at before
+filing again.
+
 ### `list-issues`
 
 ```sh

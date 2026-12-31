@@ -1329,24 +1329,13 @@ fn issue_for(
 /// the page that files the draft by hand, and `come_back` the command
 /// that takes an issue's key.
 fn filing_failure(error: &CreateError, link: &str, come_back: &str) -> String {
+    let said = sandogasa_rhel_jira::issue::filing_failure(error);
     if !error.may_have_filed() {
-        return format!(
-            "{error}\nThe draft above was not filed.\n{}",
-            by_hand(link, come_back)
-        );
+        return format!("{said}{}", by_hand(link, come_back));
     }
-    let state = match error {
-        CreateError::Filed(_) => "The issue was filed, and its key could not be read.",
-        _ => {
-            "The request was sent, and whether the issue was filed is not known: it may \
-             have been."
-        }
-    };
     format!(
-        "{error}\n{state}\nLook for it before filing it again, as an issue cannot be taken \
-         back:\n    {}\nWhen it is there, come back with its key for the merge request \
-         steps:\n    {come_back}\nOnly when it is not there, file it by hand: {link}\n",
-        jira::recent_link(),
+        "{said}When it is there, come back with its key for the merge request steps:\n    \
+         {come_back}\nOnly when it is not there, file it by hand: {link}\n"
     )
 }
 
@@ -2631,7 +2620,7 @@ mod tests {
         assert!(err.contains("--package zlib --type bugfix --branch c10s --issue RHEL-<number>"));
         // Refused is the one failure that is certain to have filed
         // nothing.
-        assert!(err.contains("\nThe draft above was not filed.\n"), "{err}");
+        assert!(err.contains("\nThe draft was not filed.\n"), "{err}");
     }
 
     /// An issue cannot be taken back: after a filing with no clear
@@ -2687,7 +2676,7 @@ mod tests {
         );
         assert_eq!(
             unsent,
-            "could not reach Jira: refused\nThe draft above was not filed.\nTo file it by \
+            "could not reach Jira: refused\nThe draft was not filed.\nTo file it by \
              hand: https://jira.example/create\nThen come back for the merge request \
              steps:\n    centos-contribute contribute --issue RHEL-<number>\n"
         );

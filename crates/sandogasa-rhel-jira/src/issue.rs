@@ -18,10 +18,12 @@
 //!
 //! Red Hat's Jira cannot be edited once an issue is filed, only
 //! commented on, so [`render_draft`] shows a draft exactly as it would
-//! be filed, for the caller to show before it files anything. Which
-//! package, release and CVEs, logging in, and the filing itself stay
-//! with the caller: the release is given as its RHEL major, which the
-//! caller reads from the branch (`sandogasa_cbs::stream_major`).
+//! be filed, for the caller to show before it files anything, and
+//! [`filing_failure`] says of a filing that failed whether the issue
+//! may exist all the same, with where to look before filing again.
+//! Which package, release and CVEs, logging in, and the filing itself
+//! stay with the caller: the release is given as its RHEL major, which
+//! the caller reads from the branch (`sandogasa_cbs::stream_major`).
 //!
 //! The types a caller fills in ([`Search`], [`SummaryParts`],
 //! [`CveBlock`], [`CveLookup`]) are made with their `new` and then set
@@ -29,7 +31,7 @@
 
 use sandogasa_cve::severity::{Level, Rating};
 use sandogasa_cve::sources::Endpoints;
-use sandogasa_jira::{Issue, JiraClient, NewIssue};
+use sandogasa_jira::{CreateError, Issue, JiraClient, NewIssue};
 
 /// The Jira project CentOS Stream changes are filed in.
 pub const PROJECT: &str = "RHEL";
@@ -850,6 +852,45 @@ pub fn render_draft(issue: &NewIssue, priority_note: Option<&str>) -> String {
         }
     }
     o
+}
+
+/// The page listing the issues the person logged in reported in the
+/// RHEL project over the last day, newest first: where to look for an
+/// issue whose filing got no clear answer, before filing it again.
+pub fn recent_link() -> String {
+    format!(
+        "{}/issues/?jql=project%20%3D%20{PROJECT}%20AND%20reporter%20%3D%20currentUser()\
+         %20AND%20created%20%3E%3D%20-1d%20ORDER%20BY%20created%20DESC",
+        sandogasa_jira::SITE
+    )
+}
+
+/// What to say of a filing that failed with `error`: the error, then
+/// whether the issue was certainly not filed, may have been, or was. An
+/// issue cannot be taken back, so when it may exist the text gives
+/// [`recent_link`] to look at before filing again. The request is sent
+/// once ([`JiraClient::try_create_issue`]), and nothing here sends it
+/// again. The text does not count on the draft having been shown, as a
+/// run that answers in JSON shows none.
+///
+/// Every line ends with a newline, for a caller to add its own after:
+/// how to file by hand, or what to do with the issue once found.
+pub fn filing_failure(error: &CreateError) -> String {
+    if !error.may_have_filed() {
+        return format!("{error}\nThe draft was not filed.\n");
+    }
+    let state = match error {
+        CreateError::Filed(_) => "The issue was filed, and its key could not be read.",
+        _ => {
+            "The request was sent, and whether the issue was filed is not known: it may \
+             have been."
+        }
+    };
+    format!(
+        "{error}\n{state}\nLook for it before filing it again, as an issue cannot be taken \
+         back:\n    {}\n",
+        recent_link()
+    )
 }
 
 impl std::fmt::Display for RhelState {
@@ -1879,6 +1920,51 @@ mod tests {
             parts.rfe = true;
             assert_eq!(summary_for(&parts).as_deref(), Some(own));
         }
+    }
+
+    #[test]
+    fn the_recent_link_searches_what_the_person_reported_today() {
+        let link = recent_link();
+        assert!(
+            link.starts_with("https://redhat.atlassian.net/issues/?jql=project%20%3D%20RHEL%20"),
+            "{link}"
+        );
+        assert!(link.contains("reporter%20%3D%20currentUser()"), "{link}");
+        assert!(!link.contains(' '), "{link}");
+    }
+
+    /// An issue cannot be taken back, so "not filed" is said only when
+    /// it is certain.
+    #[test]
+    fn a_failed_filing_says_whether_the_issue_may_exist() {
+        let refused = CreateError::NotFiled("Jira refused the issue (400): no".to_string());
+        assert_eq!(
+            filing_failure(&refused),
+            "Jira refused the issue (400): no\nThe draft was not filed.\n"
+        );
+        let unknown = filing_failure(&CreateError::Unknown("no answer came".to_string()));
+        assert_eq!(
+            unknown,
+            format!(
+                "no answer came\nThe request was sent, and whether the issue was filed is not \
+                 known: it may have been.\nLook for it before filing it again, as an issue \
+                 cannot be taken back:\n    {}\n",
+                recent_link()
+            )
+        );
+        assert!(!unknown.contains("was not filed"), "{unknown}");
+        let filed = filing_failure(&CreateError::Filed("the answer was no JSON".to_string()));
+        assert!(
+            filed.starts_with(
+                "the answer was no JSON\nThe issue was filed, and its key could not be \
+                 read.\nLook for it before filing it again"
+            ),
+            "{filed}"
+        );
+        assert!(
+            filed.ends_with(&format!("    {}\n", recent_link())),
+            "{filed}"
+        );
     }
 
     #[test]

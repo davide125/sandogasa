@@ -48,3 +48,14 @@ declined for `Won't Do`, `Not a Bug`, `Obsolete` and the like; a
 duplicate judged by what it duplicates. Only fixed counts as landed;
 declined and unverified suggest `retire`'s `declined` and `unanswered`
 reasons.
+
+## A filing that fails says whether the issue may exist
+
+`jira --file` files with `JiraClient::try_create_issue`, never
+`create_issue`, and words a failure with
+`sandogasa_rhel_jira::issue::filing_failure`, as `centos-contribute`
+does. An issue cannot be taken back, so "not filed" is said only when
+it is certain, and after a timeout or a gateway's error the message
+gives the search for what the account reported in the last day. The
+request is sent once and never retried: a retry could file a second
+issue.

@@ -129,17 +129,6 @@ pub fn create_link(major: u32) -> String {
     }
 }
 
-/// The page listing the issues the person logged in reported in the
-/// RHEL project over the last day, newest first: where to look for an
-/// issue whose filing got no clear answer, before filing it again.
-pub fn recent_link() -> String {
-    format!(
-        "{}/issues/?jql=project%20%3D%20RHEL%20AND%20reporter%20%3D%20currentUser()\
-         %20AND%20created%20%3E%3D%20-1d%20ORDER%20BY%20created%20DESC",
-        sandogasa_cbs::rhel_jira::SITE
-    )
-}
-
 /// `config`: ask for the Atlassian email and API token, check them
 /// with Jira, and save them where the sandogasa tools share them.
 /// `--all` asks about both again, and `--token <host>` for the token
@@ -442,17 +431,6 @@ pub mod tests {
             toml::to_string(&own_email_table("me@example.com")).unwrap(),
             fields[0].toml("me@example.com")
         );
-    }
-
-    #[test]
-    fn the_recent_link_searches_what_the_person_reported_today() {
-        let link = recent_link();
-        assert!(
-            link.starts_with("https://redhat.atlassian.net/issues/?jql=project%20%3D%20RHEL%20"),
-            "{link}"
-        );
-        assert!(link.contains("reporter%20%3D%20currentUser()"), "{link}");
-        assert!(!link.contains(' '), "{link}");
     }
 
     #[test]
