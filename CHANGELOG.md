@@ -2,6 +2,79 @@
 
 ## Unreleased
 
+### centos-contribute proposes an update to the Proposed Updates SIG
+
+A change waiting in a CentOS Stream merge request reaches machines only
+once it is merged and shipped. The CentOS Proposed Updates SIG builds
+such changes in the meantime, but asking it to meant writing an issue by
+hand, in the form the SIG's tools read, and `centos-contribute` stopped
+at the merge request.
+
+`centos-contribute propose-update [<merge request URL>]` files that
+request in the SIG's tracker, `CentOS/proposed_updates/sig`:
+
+- The merge request is the one given, or, run in the package's checkout,
+  the open one from a branch of the checkout's name. When several forks
+  use that name, the one at the checkout's commit is taken, and several
+  that the commit does not tell apart are chosen from at a terminal or
+  listed in an error. A single one at another commit is taken with a
+  note, and `--yes` does not file a request for it: only the branch's
+  name says it is the checkout's, and another fork can have a branch of
+  that name (`c10s`, most of all). It has to be a public merge request of
+  a CentOS Stream package into a release's branch, and not closed. A
+  merged one and a draft are proposed with a note, and the request's
+  title leaves a draft's `Draft:` mark out. When `git` fails in the
+  checkout, the error has what it printed, and each `git` command is
+  stopped after 30 seconds.
+- The request names the merge request, the RHEL issues it resolves with
+  their status, the CVEs it fixes with their severity, and the release,
+  after `--note`, the reason, which is asked for at a terminal. What is
+  left out is said: a RHEL issue that is not public has no status, a CVE
+  only the merge request's description names is not listed, and a merge
+  request naming no RHEL issue is pointed to `contribute`.
+- What could not be read is said as that, not as an empty answer: a Red
+  Hat Jira that does not answer leaves the issues without a status and
+  the request without the CVEs only they name, and a CVE no source
+  answers about reads "not rated yet". `--yes` does not file such a
+  request, which a later run would find and leave as it is: it shows
+  the request, and the error lists what was not read.
+- A merge request the SIG tracks already, or that was requested already,
+  is not filed again: the run ends with the issue whose `MR` line names
+  it, an open one before a closed one. An issue that only mentions the
+  merge request, as one for another package that waits for it does, is
+  not for it.
+- The request is shown as it would be filed, and filing is confirmed,
+  with Enter answering no. `--yes` files without asking, `--dry-run`
+  shows it and stops, and `--json` prints the outcome.
+- A filing that fails says what became of the request. "Not filed, file
+  it by hand" is said only when GitLab refused the request or was never
+  reached. After a timeout or a server error the request may be there,
+  so the error names the tracker to look in first, and running the
+  command again finds a request that was filed.
+
+The request goes to the SIG's tracker whatever the package, never to the
+SIG's repository for it, which may not exist and whose issues carry
+labels and dates only the SIG sets; it is filed without labels. Its
+title and body are the ones `cpu-sig-tracker file-issue` writes
+(`sandogasa_cbs::tracking_body`).
+
+Everything in it is read anonymously, Red Hat's Jira included, so a
+request never copies into a public tracker what only a login can read.
+
+Filing needs a GitLab token with the `api` scope: `GITLAB_TOKEN`, else
+the keyring entry the sandogasa tools share, else `[gitlab]
+access_token` in the tool's config file. A run that would file looks
+for it, and checks it with GitLab, before it reads or asks anything, so
+an expired token is found in a second and not after a typed reason. A
+dry run needs none.
+`centos-contribute config` now asks for it after the Jira login,
+optionally, and `config --token <host>` asks for one service's token
+alone, so `config --token gitlab.com` needs no Jira login.
+
+`--yes` alone files here, where `contribute` also takes `--file`: the
+author of a GitLab issue can edit it afterwards, and an issue in Red
+Hat's Jira cannot be edited once filed.
+
 ### sandogasa-gitlab finds a branch's merge requests, searches issues, and says whether a failed filing filed
 
 A checkout knows the branch it is on, not the merge request opened from

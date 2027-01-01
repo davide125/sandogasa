@@ -175,6 +175,11 @@ pub const SERVICES: &[Service] = &[
                 why: "creates SIG repositories, comments on and labels tracking issues",
             },
             Use {
+                tool: "centos-contribute",
+                needs: "api, for propose-update alone",
+                why: "files a request in the Proposed Updates SIG's tracker",
+            },
+            Use {
                 tool: "cpu-sig-tracker",
                 needs: "api, in a legacy (not fine-grained) token",
                 why: "files, labels and comments on tracking issues, opens merge requests",
@@ -750,6 +755,7 @@ mod tests {
                 "  What to grant:\n\
                  \x20 - sandogasa-report (this tool): read_api\n\
                  \x20 - cbspkg: api; Maintainer in the SIG's group for sig-repo\n\
+                 \x20 - centos-contribute: api, for propose-update alone\n\
                  \x20 - cpu-sig-tracker: api, in a legacy (not fine-grained) token\n\
                  \x20 - hs-relmon: api\n\
                  \x20 For all of them:\n\

@@ -22,17 +22,19 @@ at a terminal, else an error naming the flag. `--json` counts as no
 terminal. Adding a question means adding its flag in the same change,
 and a row to the README's table.
 
-`--yes` answers confirmations only, and never one that writes: filing
-takes `--file` as well, and forking takes `--fork`. Neither can be a
-config default, so `[defaults.contribute]` cannot file or fork on every
-run: `--fork` is in `sandogasa_cli`'s `NEVER_DEFAULTED`, and `--file`
-in its `NEVER_DEFAULTED_SWITCHES`, as other tools have a `--file` that
-takes a path.
+In `contribute`, `--yes` answers confirmations only, and never one that
+writes: filing takes `--file` as well, and forking takes `--fork`.
+Neither can be a config default, so `[defaults.contribute]` cannot file
+or fork on every run: `--fork` is in `sandogasa_cli`'s `NEVER_DEFAULTED`,
+and `--file` in its `NEVER_DEFAULTED_SWITCHES`, as other tools have a
+`--file` that takes a path. `propose-update --yes` does file: see "A
+request is filed with `--yes`, and the token is checked first".
 
 Enter never writes outside this machine either. The questions that
-file an issue and make a fork answer no to it: an Enter typed ahead, or
-one meant for the question before, must not publish anything. A new
-question that writes somewhere others can see follows them.
+file an issue, make a fork and file a request for an update answer no
+to it: an Enter typed ahead, or one meant for the question before, must
+not publish anything. A new question that writes somewhere others can
+see follows them.
 
 These rules keep a person from typing for nothing:
 
@@ -263,6 +265,14 @@ that files by hand. The wording up to that search is
 with the key and the link that files by hand. The request is sent once
 and never retried.
 
+`propose-update` follows the same rule for its request in GitLab
+(`propose::filing_failure`, over `sandogasa_gitlab::CreateError`): only
+a request GitLab refused, or never got, is to be filed by hand. After
+any other failure the message names the tracker to look in, and says
+that running the command again finds a request that is there. A 401 or
+403 says how to replace the token, by where the one in use is from
+(`gitlab::replace`).
+
 ## The printed steps are enough to do the work by hand
 
 `guide::steps` is what the person follows once the tool is done, so
@@ -319,6 +329,109 @@ Keep these when changing it:
   (`sandogasa_cbs::SourceGitProject::Release`) and no branch to weigh:
   it is refused whatever the branch, before its branches are read.
 
+## A proposed update is requested in the SIG's tracker, in the SIG's form
+
+`propose-update` files in `CentOS/proposed_updates/sig`
+(`propose::TRACKER`), never in the SIG's repository for the package.
+That repository may not exist yet, and its issues are the SIG's
+tracking issues, with the labels, assignee, status and dates a SIG
+member sets. The request sends none of those: someone outside the SIG
+cannot set them, and a label that does not exist would be created.
+
+The title and body are `sandogasa_cbs::tracking_body`'s, which
+`cpu-sig-tracker file-issue` writes too. What a request says is changed
+there, for both tools, and nothing here writes a line of its own. What
+is here is which merge request, what is noted, and the filing.
+
+The SIG's repository for the package is still read, to find a merge
+request the SIG tracks already. The search is by the merge request's
+URL, in that project and in the tracker: the same search over the whole
+`CentOS/proposed_updates` group is one GitLab answers with an error.
+
+An issue is for the merge request when its `- **MR**:` line names it
+(`sandogasa_cbs::tracking::tracked_mr_url`). One that mentions the URL
+elsewhere is not: an issue for another package can say that it waits
+for this merge request. A request someone wrote by hand without that
+line is not found either. An open issue comes before a closed one,
+wherever it is (`propose::already`), so a closed tracking issue does
+not hide an open request.
+
+A draft merge request is proposed with a note, as a merged one is. The
+request's title leaves the `Draft:` mark out
+(`sandogasa_gitlab::without_draft_prefix`), and its `MR` line keeps the
+merge request's own title.
+
+## What a request says is read anonymously
+
+The merge request, the SIG's issues, the RHEL issues and the CVE
+sources are read without a login, the tool's Jira login included
+(`propose::rhel_issues`). The request is public, so it may hold only
+what anyone can read: a RHEL issue Jira does not show an anonymous
+reader is named without its status, and its CVEs are not read. Logging
+in to read more would copy what is not public into a public tracker.
+
+The RHEL issues are read in one search, `key in (…)`: Jira's
+`search/jql` answers with the issues its reader may see and leaves the
+others out, so one that is not public does not fail the search.
+
+## A lookup that failed is not an empty answer
+
+A Jira that could not be asked leaves the request without the issues'
+statuses and without the CVEs only those issues name. CVE sources that
+did not answer leave a line that says "not rated yet"
+(`CveFacts::answered`). Each is noted in its own words, and no note
+says that a source has nothing when the source was not read.
+
+`--yes` does not file such a request (`unread` in `propose::run`): the
+next run finds it and files nothing, so it would stay incomplete. The
+request is shown, and the error lists what was not read. At a terminal
+the same list comes before the question.
+
+`CveFacts` tells only whether any source answered. A CVE one source
+failed on, and another has no rating for, still reads "not rated yet"
+without a note.
+
+## A request is filed with `--yes`, and the token is checked first
+
+`--yes` alone files a request, where `contribute` needs `--file` too.
+The workspace rule is about a place the author cannot edit afterwards,
+which Red Hat's Jira is; the author of a GitLab issue can edit and
+close it.
+
+`--yes` does not file for a merge request that nothing but the name of
+its branch ties to the checkout (`propose::from_checkout`): the only
+open one from a branch of that name, at another commit than the
+checkout's. Forks share branch names, `c10s` most of all, so it can be
+someone else's, and a request asks the SIG to act on it. It is
+`contribute`'s rule for a package nothing confirmed: only a person who
+is asked files it. A merge request at the checkout's commit, one given
+by its URL and one picked among several have the person's word, and
+`--yes` files those. The refusal comes at the listing, before anything
+else is read, and names the URL to give.
+
+What a run that files needs is checked before anything is read or
+asked (`propose::filer`): somebody to confirm, or `--yes`, and a GitLab
+token that GitLab takes (`sandogasa_gitlab::token_verdict`). A run that
+could not file stops at once, not after the CVE sources' pace or a
+typed reason. A GitLab that cannot be asked says nothing about the
+token, so the run goes on. `--dry-run` looks for neither, and reads no
+credential at all.
+
+The token is the one the sandogasa tools share (`gitlab.rs`):
+`GITLAB_TOKEN`, the keyring entry for the GitLab instance, then
+`[gitlab] access_token` in this tool's file. `config` asks for it
+without requiring it, and `config.rs` runs the Jira part and the GitLab
+part, each only when `--token` names no other host.
+
+## `git` gets a time limit, and its own words are kept
+
+`propose-update` asks `git` for the branch, the remotes and the commit
+(`propose::git`). Each command is stopped after `propose::GIT_LIMIT`,
+and both its outputs are read while it runs. When `git` fails, the
+error has what it printed: "not a git repository" and "detected dubious
+ownership" need different fixes. Only `git rev-parse HEAD` may fail, on
+a branch nothing is committed to.
+
 ## The Jira drafting is shared
 
 What Red Hat expects of an issue (one affected version per branch, the
@@ -340,6 +453,10 @@ keyring `sandogasa_config::keyring_fn!` gives its tests is in memory.
 A stand-in that runs the real `git` keeps the developer's config out
 (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`): with
 `commit.gpgsign` set there, its commit would ask for their key.
+
+`propose-update`'s tests run `propose::run` against a server of the
+same kind, with `git` replaced by a script that answers for the branch,
+the commit and the remote (`propose::tests::World::checkout`).
 
 Neither `fedrq` nor `rpm` is run by a test. `flow::Env` carries both:
 `lookup`, which `source::tests::Repositories` replaces with a table of
