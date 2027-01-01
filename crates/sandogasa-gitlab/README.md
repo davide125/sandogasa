@@ -9,6 +9,15 @@ management and work-item status tracking.
 - Add comments (notes) to issues
 - Query and set work-item status via GraphQL
 - Group-level issue listing with pagination
+- List a project's issues by any filter GitLab takes
+  (`Client::list_issues_where`), such as a search of their descriptions,
+  and its open merge requests from a source branch
+  (`Client::open_merge_requests_from`)
+- File an issue with an error that says whether the issue may exist all
+  the same (`Client::try_create_issue`, `CreateError`): refused, so not
+  filed; sent with no clear answer; or filed with its answer unread
+- Whether a merge request is a draft (`MergeRequest::draft`), and its
+  title without the mark (`without_draft_prefix`)
 - Create a project in a group (`GroupClient::create_project`) and make
   it a pull mirror of another repository (`set_pull_mirror` with
   `PullMirror::alongside`, or `PullMirror::branches_matching` for a

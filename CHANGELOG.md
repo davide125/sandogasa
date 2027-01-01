@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### sandogasa-gitlab finds a branch's merge requests, searches issues, and says whether a failed filing filed
+
+A checkout knows the branch it is on, not the merge request opened from
+it, and a project's issues could be listed by label only, so nothing
+could find the one that names a given URL. `Client` gains
+`open_merge_requests_from`, the project's open merge requests whose
+source branch has a given name (a fork's branch counts, so the head
+commit or the author tells several apart), and `list_issues_where`, the
+project's issues by any filter GitLab's API takes, as `GroupClient`
+already had for a group.
+
+An issue whose filing ends in a timeout or a 502 may have been filed all
+the same, and `create_issue` reports every failure alike, so a caller
+that says "not filed, do it by hand" gets the project the issue twice.
+`Client::try_create_issue` sends the request once and answers a
+`CreateError` that tells the cases apart, as `sandogasa-jira`'s does:
+`Denied` (a 401 or 403: the token, or what its account may do),
+`NotFiled` (no connection, another 4xx but 408, or a bot check that
+answered in GitLab's place), `Unknown` (no answer, a 5xx or 408, or a
+success that is not GitLab's 201 and holds no issue) and `Filed` (a 201
+whose answer did not parse), with `may_have_filed` true for the last
+two. `create_issue` and `create_issue_confidential` are unchanged.
+
+`token_verdict` no longer reads a bot check's 403 as GitLab refusing the
+token: a network that GitLab's front end challenges was told to replace
+a token that nothing is wrong with. Such an answer is `Unknown`, like
+any other that is not GitLab's.
+
+`MergeRequest` gains `draft`, and `without_draft_prefix` gives a title
+without the `[Draft]`, `Draft:` or `(Draft)` that marks one.
+
 ### fedora-cve-triage and poi-tracker no longer overwrite a bug's Fixed In Version
 
 When `fedora-cve-triage`'s `bodhi-check` closed a bug that an update had

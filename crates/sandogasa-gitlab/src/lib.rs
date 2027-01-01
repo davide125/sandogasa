@@ -308,6 +308,9 @@ pub struct MergeRequest {
     #[serde(default)]
     pub description: Option<String>,
     pub state: String,
+    /// Whether it is marked as a draft, which GitLab does not merge.
+    #[serde(default)]
+    pub draft: bool,
     pub web_url: String,
     pub source_branch: String,
     pub target_branch: String,
@@ -393,6 +396,65 @@ pub struct RepoCommit {
     #[serde(default)]
     pub author_email: String,
 }
+
+/// Why [`Client::try_create_issue`] answered no issue, by what the
+/// request may have left behind. Whoever files again after an error has
+/// to know whether the first request went through, or the project gets
+/// the issue twice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CreateError {
+    /// Nothing was filed: GitLab does not take the token (a 401
+    /// status), or does not let its account file in the project (403).
+    Denied(String),
+    /// Nothing was filed: no connection could be made, GitLab answered
+    /// that it does not take the request (another 4xx status but 408),
+    /// with its own complaint, or a bot check answered in GitLab's
+    /// place, whatever its status
+    /// ([`sandogasa_cli::http::is_bot_check`]).
+    NotFiled(String),
+    /// The request was sent and what became of it is not known: no
+    /// answer came, a server error or a timeout did (a 5xx status, or
+    /// 408), which a proxy also answers with while GitLab is still at
+    /// work, or a success that is not GitLab's answer to a new issue.
+    Unknown(String),
+    /// GitLab filed the issue (a 201 status), and the answer describing
+    /// it could not be read.
+    Filed(String),
+}
+
+impl CreateError {
+    /// Whether the issue may exist all the same: true for
+    /// [`Self::Unknown`] and [`Self::Filed`].
+    pub fn may_have_filed(&self) -> bool {
+        matches!(self, Self::Unknown(_) | Self::Filed(_))
+    }
+
+    /// The error for an answer of `status`, which is no success, that
+    /// `why` describes.
+    fn answered(status: reqwest::StatusCode, why: String) -> Self {
+        use reqwest::StatusCode;
+        match status {
+            // A bot check answers in GitLab's place, which never saw
+            // the request; its 403 says nothing of the token.
+            _ if sandogasa_cli::http::is_refusal(&why) => Self::NotFiled(why),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Self::Denied(why),
+            StatusCode::REQUEST_TIMEOUT => Self::Unknown(why),
+            status if status.is_client_error() => Self::NotFiled(why),
+            _ => Self::Unknown(why),
+        }
+    }
+}
+
+impl std::fmt::Display for CreateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Denied(why) | Self::NotFiled(why) | Self::Unknown(why) | Self::Filed(why)) =
+            self;
+        f.write_str(why)
+    }
+}
+
+impl std::error::Error for CreateError {}
 
 /// What `/repository/compare?from=<branch>&to=<sha>` answers: the
 /// commits the branch lacks. Only their presence matters here.
@@ -837,6 +899,23 @@ impl Client {
         Ok(blocking_json_ok(resp, &format!("GitLab GET {url}"))?)
     }
 
+    /// The project's open merge requests from a branch named
+    /// `source_branch`, every page of them. The branch may be a fork's,
+    /// so forks that use one name give a merge request each: the head
+    /// commit (`sha`) or the author tells them apart.
+    pub fn open_merge_requests_from(
+        &self,
+        source_branch: &str,
+    ) -> Result<Vec<MergeRequest>, Box<dyn std::error::Error>> {
+        let url = format!("{}/merge_requests", self.project_url());
+        get_all_pages(
+            &self.http,
+            &url,
+            &[("state", "opened"), ("source_branch", source_branch)],
+            &[],
+        )
+    }
+
     /// Open a merge request from this project (a fork) into another.
     pub fn create_merge_request(
         &self,
@@ -877,20 +956,53 @@ impl Client {
         labels: Option<&str>,
         confidential: bool,
     ) -> Result<Issue, Box<dyn std::error::Error>> {
-        let mut body = serde_json::json!({"title": title});
-        if confidential {
-            body["confidential"] = true.into();
-        }
-        if let Some(desc) = description {
-            body["description"] = desc.into();
-        }
-        if let Some(labels) = labels {
-            body["labels"] = labels.into();
-        }
-
+        let body = new_issue_body(title, description, labels, confidential);
         let url = self.issues_url();
         let resp = self.http.post(&url).json(&body).send()?;
         Ok(blocking_json_ok(resp, &format!("GitLab POST {url}"))?)
+    }
+
+    /// [`create_issue`](Self::create_issue), with an error that tells a
+    /// request GitLab refused, which filed nothing, from one whose
+    /// outcome is not known, and from an issue that was filed with its
+    /// answer unread. The request is sent once.
+    pub fn try_create_issue(
+        &self,
+        title: &str,
+        description: Option<&str>,
+        labels: Option<&str>,
+    ) -> Result<Issue, CreateError> {
+        let body = new_issue_body(title, description, labels, false);
+        let url = self.issues_url();
+        let resp = match self.http.post(&url).json(&body).send() {
+            Ok(resp) => resp,
+            // No connection: the request never left.
+            Err(e) if e.is_connect() => {
+                return Err(CreateError::NotFiled(format!(
+                    "could not reach GitLab: {e}"
+                )));
+            }
+            Err(e) => {
+                return Err(CreateError::Unknown(format!(
+                    "no answer came from GitLab: {e}"
+                )));
+            }
+        };
+        let status = resp.status();
+        blocking_ok(resp, &format!("GitLab POST {url}"))
+            .map_err(|why| CreateError::answered(status, why))?
+            .json()
+            .map_err(|e| match status {
+                reqwest::StatusCode::CREATED => CreateError::Filed(format!(
+                    "GitLab filed the issue but its answer did not parse: {e}"
+                )),
+                // GitLab answers a new issue with 201. Another success
+                // is someone else's, or the answer to another request:
+                // a redirect is followed as a GET.
+                _ => CreateError::Unknown(format!(
+                    "GitLab POST {url}: HTTP {status}, with no issue in the answer ({e})"
+                )),
+            })
     }
 
     /// The names of the labels the project's issues can take: its own
@@ -920,7 +1032,19 @@ impl Client {
         if let Some(s) = state {
             query.push(("state", s));
         }
-        get_all_pages(&self.http, &self.issues_url(), &query, &[])
+        self.list_issues_where(&query)
+    }
+
+    /// List the project's issues matching arbitrary [issue list
+    /// filters](https://docs.gitlab.com/api/issues/#list-project-issues),
+    /// every page of them: `("search", url)` with `("in",
+    /// "description")` gives those whose description holds a URL,
+    /// whatever their state unless `("state", …)` says.
+    pub fn list_issues_where(
+        &self,
+        filters: &[(&str, &str)],
+    ) -> Result<Vec<Issue>, Box<dyn std::error::Error>> {
+        get_all_pages(&self.http, &self.issues_url(), filters, &[])
     }
 
     /// Every branch of the project, paged a hundred at a time.
@@ -1147,6 +1271,26 @@ impl Client {
     fn graphql_url(&self) -> String {
         format!("{}/api/graphql", self.base_url)
     }
+}
+
+/// The body of the request that files an issue.
+fn new_issue_body(
+    title: &str,
+    description: Option<&str>,
+    labels: Option<&str>,
+    confidential: bool,
+) -> serde_json::Value {
+    let mut body = serde_json::json!({"title": title});
+    if confidential {
+        body["confidential"] = true.into();
+    }
+    if let Some(desc) = description {
+        body["description"] = desc.into();
+    }
+    if let Some(labels) = labels {
+        body["labels"] = labels.into();
+    }
+    body
 }
 
 /// Extract the status name from a GraphQL work-item response.
@@ -1497,21 +1641,31 @@ pub fn validate_token(base_url: &str, token: &str) -> Result<bool, Box<dyn std::
 /// [`sandogasa_cli::credential::validated_key_blocking`]: taken; refused
 /// (401, or 403 for a token without the scope to read its user); or
 /// unknown when GitLab could not be asked or answered otherwise, which
-/// says nothing about the token.
+/// says nothing about the token. A bot check that answers 403 in
+/// GitLab's place is such an answer.
 pub fn token_verdict(base_url: &str, token: &str) -> sandogasa_cli::credential::KeyVerdict {
     use sandogasa_cli::credential::KeyVerdict;
-    let status = (|| -> Result<reqwest::StatusCode, Box<dyn std::error::Error>> {
+    type Answer = (reqwest::StatusCode, Option<String>);
+    let answer = (|| -> Result<Answer, Box<dyn std::error::Error>> {
         sandogasa_cli::ensure_secure_url(base_url)?;
         let client = build_http_client(token)?;
         let url = format!("{}/api/v4/user", base_url.trim_end_matches('/'));
-        Ok(client.get(&url).send()?.status())
+        let resp = client.get(&url).send()?;
+        let status = resp.status();
+        let check = blocking_ok(resp, "GitLab GET /api/v4/user")
+            .err()
+            .filter(|why| sandogasa_cli::http::is_refusal(why));
+        Ok((status, check))
     })();
-    match status {
-        Ok(s) if s.is_success() => KeyVerdict::Accepted("valid.".to_string()),
-        Ok(s) if s == reqwest::StatusCode::UNAUTHORIZED || s == reqwest::StatusCode::FORBIDDEN => {
+    match answer {
+        Ok((_, Some(check))) => KeyVerdict::Unknown(format!("could not check: {check}")),
+        Ok((s, _)) if s.is_success() => KeyVerdict::Accepted("valid.".to_string()),
+        Ok((s, _))
+            if s == reqwest::StatusCode::UNAUTHORIZED || s == reqwest::StatusCode::FORBIDDEN =>
+        {
             KeyVerdict::Refused(format!("not accepted (HTTP {s})."))
         }
-        Ok(s) => KeyVerdict::Unknown(format!("could not check: HTTP {s}")),
+        Ok((s, _)) => KeyVerdict::Unknown(format!("could not check: HTTP {s}")),
         Err(e) => KeyVerdict::Unknown(format!("could not check: {e}")),
     }
 }
@@ -1707,6 +1861,21 @@ pub fn parse_issue_url(url: &str) -> Result<(String, String, u64), String> {
         "not an issue or work-item URL",
         "invalid issue IID in URL",
     )
+}
+
+/// A merge request's `title` without what marks it as a draft:
+/// `[Draft]`, `Draft:` or `(Draft)` at its start, in any case and as
+/// often as it is there.
+pub fn without_draft_prefix(title: &str) -> &str {
+    const MARKS: [&str; 3] = ["[draft]", "draft:", "(draft)"];
+    let mut rest = title.trim_start();
+    while let Some(mark) = MARKS.iter().find(|mark| {
+        rest.get(..mark.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(mark))
+    }) {
+        rest = rest[mark.len()..].trim_start();
+    }
+    rest
 }
 
 /// A GitLab user as returned by `/users?username=<name>`.
@@ -2063,6 +2232,20 @@ mod tests {
         match token_verdict("http://gitlab.example.com", "good") {
             KeyVerdict::Unknown(why) => assert!(why.starts_with("could not check: "), "{why}"),
             _ => panic!("an insecure URL is not asked"),
+        }
+        // A bot check answers 403 in GitLab's place: no verdict either.
+        server
+            .mock("GET", "/api/v4/user")
+            .match_header("PRIVATE-TOKEN", "challenged")
+            .with_status(403)
+            .with_header("content-type", "text/html")
+            .with_body("<html><title>Just a moment...</title></html>")
+            .create();
+        match token_verdict(&base, "challenged") {
+            KeyVerdict::Unknown(why) => {
+                assert!(sandogasa_cli::http::is_refusal(&why), "{why}")
+            }
+            _ => panic!("a bot check does not judge the token"),
         }
     }
 
@@ -3085,6 +3268,156 @@ mod tests {
     }
 
     #[test]
+    fn a_filing_that_fails_says_whether_the_issue_may_exist() {
+        // What the one request was answered with.
+        let answered = |status: usize, kind: &str, body: &str| {
+            let mut server = mockito::Server::new();
+            let mock = server
+                .mock("POST", "/api/v4/projects/g%2Fp/issues")
+                .match_header("private-token", "tok")
+                .match_body(mockito::Matcher::Json(serde_json::json!({
+                    "title": "new issue", "description": "desc",
+                })))
+                .with_status(status)
+                .with_header("content-type", kind)
+                .with_body(body)
+                .expect(1)
+                .create();
+            let client = Client::new(&server.url(), "g/p", "tok").unwrap();
+            let answer = client.try_create_issue("new issue", Some("desc"), None);
+            mock.assert();
+            answer
+        };
+        let filed = |status: usize, body: &str| answered(status, "application/json", body);
+        let issue = r#"{"iid":10,"title":"new issue","description":"desc","state":"opened","web_url":"https://example.com/-/issues/10"}"#;
+        assert_eq!(filed(201, issue).unwrap().iid, 10);
+
+        let complaint = r#"{"message":"no"}"#;
+        for status in [401, 403] {
+            let err = filed(status, complaint).unwrap_err();
+            assert!(matches!(err, CreateError::Denied(_)), "{status}: {err:?}");
+            assert!(!err.may_have_filed());
+            assert!(
+                err.to_string().contains(&format!("HTTP {status}"))
+                    && err.to_string().contains(complaint),
+                "{err}"
+            );
+        }
+        for status in [400, 404, 422, 429] {
+            let err = filed(status, complaint).unwrap_err();
+            assert!(matches!(err, CreateError::NotFiled(_)), "{status}: {err:?}");
+            assert!(!err.may_have_filed());
+        }
+        for status in [408, 500, 502, 503, 504] {
+            let err = filed(status, complaint).unwrap_err();
+            assert!(matches!(err, CreateError::Unknown(_)), "{status}: {err:?}");
+            assert!(err.may_have_filed());
+        }
+        let err = filed(201, "<html>a proxy's page</html>").unwrap_err();
+        assert!(matches!(err, CreateError::Filed(_)), "{err:?}");
+        assert!(err.may_have_filed());
+        assert!(err.to_string().contains("did not parse"), "{err}");
+
+        // GitLab answers a new issue with 201. Another success with the
+        // issue in it is taken; one without, such as the list a
+        // redirect followed as a GET gives, does not say it was filed.
+        assert_eq!(filed(200, issue).unwrap().iid, 10);
+        let err = filed(200, "[]").unwrap_err();
+        assert!(matches!(err, CreateError::Unknown(_)), "{err:?}");
+        assert!(err.to_string().contains("HTTP 200 OK"), "{err}");
+
+        // A bot check answers in GitLab's place, with 403 or 503: the
+        // request never got there, and it is no verdict on the token.
+        let page = "<html><title>Just a moment...</title></html>";
+        for status in [403, 503] {
+            let err = answered(status, "text/html", page).unwrap_err();
+            assert!(matches!(err, CreateError::NotFiled(_)), "{status}: {err:?}");
+            assert!(sandogasa_cli::http::is_refusal(&err.to_string()), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_filing_that_reaches_nothing_or_gets_no_answer_is_told_apart() {
+        use std::io::Read;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Nothing listens there: the request never left.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let nowhere = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let client = Client::new(&nowhere, "g/p", "tok").unwrap();
+        let err = client.try_create_issue("t", None, None).unwrap_err();
+        assert!(matches!(err, CreateError::NotFiled(_)), "{err:?}");
+        assert!(
+            err.to_string().starts_with("could not reach GitLab"),
+            "{err}"
+        );
+
+        // A server that takes the request and hangs up: it was sent,
+        // once, and no answer says what became of it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent = format!("http://{}", listener.local_addr().unwrap());
+        let taken = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = taken.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                count.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.read(&mut [0u8; 4096]);
+            }
+        });
+        let client = Client::new(&silent, "g/p", "tok").unwrap();
+        let err = client.try_create_issue("t", None, None).unwrap_err();
+        assert!(matches!(err, CreateError::Unknown(_)), "{err:?}");
+        assert!(err.may_have_filed());
+        assert!(
+            err.to_string().starts_with("no answer came from GitLab"),
+            "{err}"
+        );
+        assert_eq!(taken.load(Ordering::SeqCst), 1, "the request is sent once");
+    }
+
+    #[test]
+    fn a_draft_mark_is_left_out_of_a_title() {
+        for (title, plain) in [
+            ("Draft: Fix the crash", "Fix the crash"),
+            ("[Draft] Fix the crash", "Fix the crash"),
+            ("(Draft) Fix the crash", "Fix the crash"),
+            ("draft: DRAFT:[draft]  Fix the crash", "Fix the crash"),
+            ("  Draft:Fix", "Fix"),
+            ("Draft:", ""),
+            ("Fix the crash", "Fix the crash"),
+            ("Draft a plan", "Draft a plan"),
+            ("Drafting: a plan", "Drafting: a plan"),
+            ("Fix: Draft: x", "Fix: Draft: x"),
+            // Shorter than a mark, and one cut inside a character.
+            ("Dr", "Dr"),
+            ("Dra\u{e9}\u{e9}t", "Dra\u{e9}\u{e9}t"),
+        ] {
+            assert_eq!(without_draft_prefix(title), plain, "{title:?}");
+        }
+    }
+
+    #[test]
+    fn a_merge_request_says_whether_it_is_a_draft() {
+        let mr = |draft: Option<bool>| -> MergeRequest {
+            let mut json = serde_json::json!({
+                "iid": 3, "title": "Draft: t", "state": "opened",
+                "web_url": "https://gitlab.com/g/p/-/merge_requests/3",
+                "source_branch": "b", "target_branch": "c10s",
+            });
+            if let Some(draft) = draft {
+                json["draft"] = draft.into();
+            }
+            serde_json::from_value(json).unwrap()
+        };
+        assert!(mr(Some(true)).draft);
+        assert!(!mr(Some(false)).draft);
+        // A GitLab that does not say leaves it to the title.
+        assert!(!mr(None).draft);
+    }
+
+    #[test]
     fn test_list_issues_success() {
         let mut server = mockito::Server::new();
         let mock = server
@@ -3119,6 +3452,83 @@ mod tests {
         let err = client.list_issues("relmon", None).unwrap_err();
         assert!(err.to_string().contains("500"), "{}", err);
         mock.assert();
+    }
+
+    #[test]
+    fn issues_are_listed_by_any_filter_gitlab_takes() {
+        let url = "https://gitlab.com/g/p/-/merge_requests/9";
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("GET", "/api/v4/projects/g%2Fp/issues")
+            .match_query(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::UrlEncoded("search".into(), url.into()),
+                mockito::Matcher::UrlEncoded("in".into(), "description".into()),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"[{"iid":4,"title":"t","description":"d","state":"closed","web_url":"u"}]"#,
+            )
+            .create();
+        let client = Client::new(&server.url(), "g/p", "").unwrap();
+        let issues = client
+            .list_issues_where(&[("search", url), ("in", "description")])
+            .unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!((issues[0].iid, issues[0].state.as_str()), (4, "closed"));
+        mock.assert();
+    }
+
+    #[test]
+    fn open_merge_requests_from_a_branch_are_read_page_by_page() {
+        let mr = |iid: u64| {
+            serde_json::json!({
+                "iid": iid, "title": "t", "state": "opened",
+                "web_url": format!("https://gitlab.com/g/p/-/merge_requests/{iid}"),
+                "source_branch": "c10s-RHEL-1", "target_branch": "c10s",
+                "sha": format!("{iid:040x}"),
+            })
+        };
+        let page = |server: &mut mockito::Server, n: &str, ids: std::ops::Range<u64>| {
+            let body: Vec<serde_json::Value> = ids.map(mr).collect();
+            server
+                .mock("GET", "/api/v4/projects/g%2Fp/merge_requests")
+                .match_query(mockito::Matcher::AllOf(vec![
+                    mockito::Matcher::UrlEncoded("state".into(), "opened".into()),
+                    mockito::Matcher::UrlEncoded("source_branch".into(), "c10s-RHEL-1".into()),
+                    mockito::Matcher::UrlEncoded("page".into(), n.into()),
+                ]))
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body(serde_json::Value::Array(body).to_string())
+                .create()
+        };
+        let mut server = mockito::Server::new();
+        let first = page(&mut server, "1", 1..101);
+        let second = page(&mut server, "2", 101..103);
+        let client = Client::new(&server.url(), "g/p", "").unwrap();
+        let found = client.open_merge_requests_from("c10s-RHEL-1").unwrap();
+        assert_eq!(found.len(), 102);
+        assert_eq!(found[101].iid, 102);
+        assert_eq!(
+            found[0].sha.as_deref(),
+            Some(format!("{:040x}", 1).as_str())
+        );
+        first.assert();
+        second.assert();
+
+        // A project GitLab will not list for is an error, not "none".
+        let mut server = mockito::Server::new();
+        let refused = server
+            .mock("GET", "/api/v4/projects/g%2Fp/merge_requests")
+            .match_query(mockito::Matcher::Any)
+            .with_status(404)
+            .with_body(r#"{"message":"404 Project Not Found"}"#)
+            .create();
+        let client = Client::new(&server.url(), "g/p", "").unwrap();
+        let err = client.open_merge_requests_from("c10s").unwrap_err();
+        assert!(err.to_string().contains("404"), "{err}");
+        refused.assert();
     }
 
     // --- parse_mr_url ---
